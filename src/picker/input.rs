@@ -12,6 +12,10 @@ pub(crate) enum PickerInput {
     /// Position in **VD coords** (compositor logical pixels). Backends
     /// translate from native window-local coords before sending.
     PointerMoved { position: (f64, f64) },
+    /// Vertical mouse-wheel / touchpad scroll, in *logical steps* (one
+    /// per wheel notch). Positive = scroll up (zoom in); negative =
+    /// scroll down (zoom out). Backends sign-normalize before sending.
+    PointerScroll { delta_steps: i32 },
     Modifiers { mods: Modifiers },
 }
 

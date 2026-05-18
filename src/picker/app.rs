@@ -3,7 +3,14 @@ use crate::image::Picture;
 use super::OutputCapture;
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
-use super::render::{PickerMode, PickerState, Uniforms};
+use super::render::{
+    MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState, Uniforms,
+};
+/// wl_fixed_t precision (24.8) → ~1/256 logical pixel. Rounding nudge
+/// deltas to this grain ensures the predicted `cursor_vd` exactly
+/// matches the position the compositor will report in its Motion echo
+/// — so the echo `cursor_vd = position` is a true no-op.
+const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
 use super::stitch::gpu_stitch;
 
 /// Result of one picker input tick. The caller decides how to react: the
@@ -85,6 +92,20 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             update_uniforms_and_redraw(state);
             PickerOutcome::Continue
         }
+        PickerInput::PointerScroll { delta_steps } => {
+            // wheel-up (delta>0) zooms in → fewer source pixels.
+            // step of 2 keeps the viewport odd (center pixel is well-defined).
+            let step = -delta_steps * 2;
+            let cur = state.magnifier_viewport_pixels as i32;
+            let new_v = (cur + step)
+                .clamp(MIN_MAGNIFIER_VIEWPORT as i32, MAX_MAGNIFIER_VIEWPORT as i32)
+                as u32;
+            if new_v != state.magnifier_viewport_pixels {
+                state.magnifier_viewport_pixels = new_v;
+                update_uniforms_and_redraw(state);
+            }
+            PickerOutcome::Continue
+        }
         PickerInput::Modifiers { mods } => {
             // only redraw when the bits actually changed AND a drag is
             // active (the rect's shape and translate-mode depend on these)
@@ -102,6 +123,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
 fn update_uniforms_and_redraw(state: &mut PickerState) {
     let corners = state.current_corners();
     let cursor_vd = state.cursor_vd;
+    let magnifier_viewport = state.magnifier_viewport_pixels;
     for i in 0..state.windows.len() {
         let win = &mut state.windows[i];
         let pixel_size = win.pixel_size();
@@ -124,6 +146,7 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
                 pixel_size,
                 &state.placements,
             );
+            fill_magnifier(&mut uniforms, cv, placement, pixel_size, magnifier_viewport);
         }
         if win.last_uniforms == Some(uniforms) {
             continue;
@@ -246,6 +269,67 @@ fn fill_tooltip(
     uniforms.tooltip_glyphs2 = glyphs2;
 }
 
+/// Populate the magnifier fields on `uniforms`. Only fills when the
+/// cursor is over this monitor; other monitors stay magnifier-hidden.
+/// The on-screen footprint stays roughly constant across viewport sizes
+/// so per-source-pixel cell size shrinks/grows with the source rect.
+fn fill_magnifier(
+    uniforms: &mut Uniforms,
+    cursor_vd: (f64, f64),
+    placement: &OutputCapture,
+    pixel_size: [f32; 2],
+    viewport_pixels: u32,
+) {
+    let (lo_x, lo_y, lw, lh) = placement.logical_rect();
+    let rel_x = cursor_vd.0 - lo_x;
+    let rel_y = cursor_vd.1 - lo_y;
+    if rel_x < 0.0 || rel_y < 0.0 || rel_x >= lw || rel_y >= lh {
+        return;
+    }
+
+    // Cursor in screenshot-texture (physical) pixel coords.
+    let (px_per_lx, py_per_ly) = placement.physical_per_logical();
+    let cursor_phys_x = (rel_x * px_per_lx) as f32;
+    let cursor_phys_y = (rel_y * py_per_ly) as f32;
+
+    // Magnifier box size: target ~180 logical pixels per side, snapped so
+    // each source pixel maps to an integer number of screen pixels (so
+    // pixel boundaries inside the box land on clean fractional lines).
+    let display_scale = (placement.physical_size.0 as f32) / (placement.logical_size.0 as f32);
+    const TARGET_LOGICAL: f32 = 180.0;
+    let cell_size = ((TARGET_LOGICAL * display_scale) / viewport_pixels as f32)
+        .round()
+        .max(1.0);
+    let mag_size_px = cell_size * viewport_pixels as f32;
+
+    let win_w_px = 1.0 / pixel_size[0];
+    let win_h_px = 1.0 / pixel_size[1];
+    let cursor_px_x = (rel_x / lw) as f32 * win_w_px;
+    let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
+
+    let offset = 8.0 * display_scale;
+    // Prefer upper-right of the cursor; if there's no room above, flip
+    // below (covered by the tooltip — but the tooltip clamps too, and a
+    // partially overlapping magnifier near the screen edge beats one that
+    // shoves itself off-screen).
+    let mut origin_y = cursor_px_y - offset - mag_size_px;
+    if origin_y < 0.0 {
+        origin_y = cursor_px_y + offset;
+    }
+    let origin_x = (cursor_px_x + offset)
+        .clamp(0.0, (win_w_px - mag_size_px).max(0.0))
+        .round();
+    let origin_y = origin_y
+        .clamp(0.0, (win_h_px - mag_size_px).max(0.0))
+        .round();
+
+    uniforms.magnifier_visible = 1;
+    uniforms.magnifier_viewport_pixels = viewport_pixels;
+    uniforms.magnifier_origin = [origin_x / win_w_px, origin_y / win_h_px];
+    uniforms.magnifier_size = [mag_size_px / win_w_px, mag_size_px / win_h_px];
+    uniforms.magnifier_cursor_px = [cursor_phys_x, cursor_phys_y];
+}
+
 /// Encode a short text string into 16 packed 8-bit glyph indices (4 per
 /// u32). Returns (packed_glyphs, count). Unknown chars become 0xff (the
 /// shader treats anything outside its FONT table as blank background).
@@ -332,21 +416,46 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
             };
             // shift bumps step from 1 to 10. note shift is also the
             // square-shape modifier in selection_corners; both apply
-            // simultaneously and compose correctly.
-            let step = if state.modifiers.shift { 10.0 } else { 1.0 };
-            nudge(state, (dir.0 * step, dir.1 * step));
+            // simultaneously and compose correctly. step is in *physical*
+            // pixels (what the magnifier and saved PNG use) so a press is
+            // always exactly 1 source pixel of motion regardless of scale.
+            let step_physical = if state.modifiers.shift { 10.0 } else { 1.0 };
+            nudge(state, (dir.0 * step_physical, dir.1 * step_physical));
             PickerOutcome::Continue
         }
     }
 }
 
-/// Move the OS pointer by `delta` in VD coords (clamped to monitor bounds)
-/// and predictively update internal state so the rect renders on the next
-/// frame without waiting for the warp's CursorMoved to come back.
-fn nudge(state: &mut PickerState, delta: (f64, f64)) {
+/// Move the picker cursor by `delta_physical` physical pixels (clamped
+/// to monitor bounds), predictively updating `cursor_vd` and warping
+/// the OS pointer in lock-step. On HiDPI the step in logical pixels is
+/// fractional (1/scale per physical px); the wlr-virtual-pointer
+/// protocol carries that as wl_fixed (24.8), so the compositor moves
+/// its pointer to exactly the position we predicted and the resulting
+/// Motion echo lands at `cursor_vd` — no echo suppression needed.
+fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
     let Some(cursor) = state.cursor_vd else {
         return;
     };
+    // Convert physical → logical using the scale of the monitor under
+    // the cursor (falls back to the bounding-rect global max scale if
+    // the cursor is between monitors mid-nudge). Round to the wl_fixed
+    // grain so the predicted cursor_vd matches the compositor's
+    // post-warp position bit-for-bit.
+    let scale = state
+        .placements
+        .iter()
+        .find(|p| {
+            let (x, y, w, h) = p.logical_rect();
+            cursor.0 >= x && cursor.0 < x + w && cursor.1 >= y && cursor.1 < y + h
+        })
+        .map(|p| p.physical_per_logical().0)
+        .unwrap_or_else(|| OutputCapture::global_scale(&state.placements));
+    let snap = |v: f64| (v / WL_FIXED_GRAIN).round() * WL_FIXED_GRAIN;
+    let delta = (
+        snap(delta_physical.0 / scale),
+        snap(delta_physical.1 / scale),
+    );
     let translates_anchor = state.drag_start.is_some() && state.modifiers.ctrl;
 
     let delta = match OutputCapture::bounding_rect(&state.placements) {
@@ -371,13 +480,8 @@ fn nudge(state: &mut PickerState, delta: (f64, f64)) {
     if translates_anchor {
         translate_anchor(state, delta);
     }
-    if let Some(enigo) = state.os_warp.as_mut() {
-        // relative motion: on Wayland-via-enigo, `Coordinate::Abs` computes
-        // against the FIRST output's dimensions only and yanks the cursor
-        // to monitor 1 the moment we're on monitor 2. Relative deltas avoid
-        // the whole class of "which monitor does abs(x,y) mean" ambiguity.
-        use enigo::{Coordinate, Mouse};
-        let _ = enigo.move_mouse(delta.0 as i32, delta.1 as i32, Coordinate::Rel);
+    if let Some(warp) = state.cursor_warp.as_ref() {
+        warp.warp_relative(delta.0, delta.1);
     }
     update_uniforms_and_redraw(state);
 }

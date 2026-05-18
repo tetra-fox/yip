@@ -58,13 +58,18 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+};
 
 use super::OutputCapture;
 use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
 use super::geom::Modifiers;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-    BackendSurface, PickerState, Prewarmed, create_picker_state, reconfigure_surface, render_window,
+    BackendSurface, OsCursorWarp, PickerState, Prewarmed, create_picker_state,
+    reconfigure_surface, render_window,
 };
 use crate::NAME;
 use crate::image::Picture;
@@ -128,6 +133,14 @@ struct AppState {
     // hand-bound (sctk has no fractional-scale module)
     viewporter: Option<WpViewporter>,
     fractional_mgr: Option<WpFractionalScaleManagerV1>,
+    /// wlr-virtual-pointer-v1 — used by arrow-key nudges to warp the OS
+    /// cursor with sub-pixel precision (the protocol's `motion` takes
+    /// wl_fixed deltas, 24.8 fixed-point). The manager is bound at
+    /// startup; the per-seat pointer is created when the seat's
+    /// keyboard capability fires (we don't track multi-seat — first
+    /// seat with a keyboard wins, matching how we set up the keyboard).
+    virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
+    virtual_pointer: Option<ZwlrVirtualPointerV1>,
 
     loop_signal: LoopSignal,
     /// Required by `get_keyboard_with_repeat` (installs a calloop timer
@@ -168,6 +181,8 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
     })?;
     let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
     let fractional_mgr: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1> =
+        globals.bind(&qh, 1..=2, ()).ok();
 
     let event_loop: EventLoop<AppState> =
         EventLoop::try_new().context("creating calloop event loop")?;
@@ -183,6 +198,8 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
         layer_shell,
         viewporter,
         fractional_mgr,
+        virtual_pointer_mgr,
+        virtual_pointer: None,
         loop_signal,
         loop_handle,
         pointer: None,
@@ -310,6 +327,9 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
 
     let mut picker = create_picker_state(captures, warmed, backend_surfaces, toplevels)
         .context("create_picker_state")?;
+    if let Some(vp) = state.virtual_pointer.clone() {
+        picker.cursor_warp = Some(Box::new(WaylandWarp { vp }));
+    }
     mark_all_dirty(&mut picker);
     state.picker = Some(picker);
     pump_dirty(&mut state);
@@ -532,6 +552,17 @@ impl SeatHandler for AppState {
                 ) {
                     self.keyboard = Some(k);
                 }
+                // Same seat gets the virtual pointer used for arrow-key
+                // nudges. If the compositor doesn't expose
+                // wlr-virtual-pointer-v1 (KDE/GNOME), we silently skip —
+                // the picker still works; the OS cursor just won't
+                // follow arrow keys.
+                if self.virtual_pointer.is_none()
+                    && let Some(mgr) = &self.virtual_pointer_mgr
+                {
+                    self.virtual_pointer =
+                        Some(mgr.create_virtual_pointer(Some(&seat), qh, ()));
+                }
             }
             _ => {}
         }
@@ -687,6 +718,29 @@ impl PointerHandler for AppState {
                         );
                     }
                 }
+                PointerEventKind::Axis { vertical, .. } => {
+                    if self.pointer_focus.is_none() {
+                        continue;
+                    }
+                    // Prefer high-res `value120` (120 units per logical
+                    // notch); fall back to the deprecated `discrete`
+                    // count, then to absolute (continuous) scroll where
+                    // we only care about direction. Wayland's positive
+                    // = scroll-down, so negate to get "up = +1" which
+                    // we map downstream to "zoom in / fewer pixels".
+                    let steps = if vertical.value120 != 0 {
+                        -vertical.value120 / 120
+                    } else if vertical.discrete != 0 {
+                        -vertical.discrete
+                    } else if vertical.absolute != 0.0 {
+                        if vertical.absolute < 0.0 { 1 } else { -1 }
+                    } else {
+                        0
+                    };
+                    if steps != 0 {
+                        route_input(self, PickerInput::PointerScroll { delta_steps: steps });
+                    }
+                }
                 _ => {}
             }
         }
@@ -787,3 +841,27 @@ delegate_shm!(AppState);
 delegate_noop!(AppState: WpViewporter);
 delegate_noop!(AppState: WpViewport);
 delegate_noop!(AppState: WpFractionalScaleManagerV1);
+// virtual-pointer protocol: server emits no events at the manager OR
+// the per-pointer object.
+delegate_noop!(AppState: ZwlrVirtualPointerManagerV1);
+delegate_noop!(AppState: ZwlrVirtualPointerV1);
+
+/// Backend impl of [`OsCursorWarp`] that drives the OS pointer via
+/// wlr-virtual-pointer-v1's `motion` request. f64 deltas land as
+/// wl_fixed_t on the wire (24.8 fixed-point, ~1/256 logical pixel
+/// resolution), so sub-pixel-precise arrow nudges on HiDPI hit exact
+/// pixel positions — the compositor's Motion echo then matches
+/// `cursor_vd` and no echo suppression is needed.
+struct WaylandWarp {
+    vp: ZwlrVirtualPointerV1,
+}
+
+impl OsCursorWarp for WaylandWarp {
+    fn warp_relative(&self, dx_logical: f64, dy_logical: f64) {
+        // Time is monotonic-ms per protocol; we don't have a real clock
+        // here and the compositor doesn't require it for motion, so 0
+        // is fine. (sway/Hyprland ignore the field for relative motion.)
+        self.vp.motion(0, dx_logical, dy_logical);
+        self.vp.frame();
+    }
+}

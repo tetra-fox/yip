@@ -200,6 +200,19 @@ fn try_open_device_with_dmabuf_modifier(
     }
 }
 
+/// Backend-injected hook for nudging the OS pointer with sub-pixel
+/// precision. Wayland implements this via wlr-virtual-pointer-v1's
+/// `motion` request (wl_fixed deltas, 24.8 fixed-point). Future
+/// backends supply their own impl (e.g. Windows SendInput). `None` if
+/// the platform/compositor doesn't expose a warp mechanism — cursor_vd
+/// still updates internally and the rect/magnifier still respond; the
+/// OS crosshair just doesn't follow arrow keys.
+pub(crate) trait OsCursorWarp {
+    /// Move the OS pointer by `(dx, dy)` in compositor logical pixels,
+    /// sub-pixel precision preserved.
+    fn warp_relative(&self, dx_logical: f64, dy_logical: f64);
+}
+
 pub(crate) struct PickerState {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
@@ -224,9 +237,13 @@ pub(crate) struct PickerState {
     pub(super) mode: PickerMode,
     /// One-shot stderr-hint flag for backends without a toplevel source.
     pub(super) window_mode_hint_shown: bool,
-    /// `None` if enigo init failed (no virtual-pointer-v1) → arrow keys
-    /// silently no-op.
-    pub(super) os_warp: Option<enigo::Enigo>,
+    /// Backend-supplied OS pointer warp (sub-pixel precise). Set by the
+    /// backend after `create_picker_state`; `None` when the platform
+    /// doesn't support warping (cursor_vd still updates internally).
+    pub(crate) cursor_warp: Option<Box<dyn OsCursorWarp>>,
+    /// Magnifier source-rect side length, in source pixels. Adjusted by
+    /// scroll wheel; clamped at the input handler.
+    pub(super) magnifier_viewport_pixels: u32,
     /// Windows pending redraw. Push from input handler; drain between dispatches.
     pub(crate) dirty: Vec<usize>,
 }
@@ -346,6 +363,19 @@ pub(super) struct Uniforms {
     // height contracts to one row.
     pub(super) tooltip_count2: u32,
     pub(super) tooltip_glyphs2: [u32; 4],
+    // Magnifier: nearest-neighbor zoom of a few source pixels around the
+    // cursor, for pixel-precise alignment. Visible (= 1) only on the
+    // window the cursor is over; otherwise 0 and the shader skips it.
+    pub(super) magnifier_visible: u32,
+    // Side length of the source square in source pixels (e.g. 9 → 9×9).
+    // Scroll-wheel adjusts this; CPU clamps to a sane range.
+    pub(super) magnifier_viewport_pixels: u32,
+    // Box position on screen, in window UV (top-left, then size).
+    pub(super) magnifier_origin: [f32; 2],
+    pub(super) magnifier_size: [f32; 2],
+    // Cursor position in *screenshot texture* pixel coords. Shader floors
+    // this to pick the center texel; offsets out from there per cell.
+    pub(super) magnifier_cursor_px: [f32; 2],
 }
 
 impl Uniforms {
@@ -364,6 +394,11 @@ impl Uniforms {
             tooltip_font_scale: 0.0,
             tooltip_count2: 0,
             tooltip_glyphs2: [0; 4],
+            magnifier_visible: 0,
+            magnifier_viewport_pixels: 0,
+            magnifier_origin: [0.0; 2],
+            magnifier_size: [0.0; 2],
+            magnifier_cursor_px: [0.0; 2],
         }
     }
 }
@@ -416,19 +451,6 @@ pub(crate) fn create_picker_state(
             );
         }
     }
-
-    // best-effort: try to set up enigo so arrow nudges can warp the OS
-    // pointer. On Linux this requires the compositor to expose
-    // wlr-virtual-pointer-v1 (Hyprland/Sway do; KDE/GNOME don't); on
-    // backends that lack it enigo init fails and arrow nudges silently
-    // no-op. Other platforms get whatever enigo offers there.
-    let os_warp = match enigo::Enigo::new(&enigo::Settings::default()) {
-        Ok(e) => Some(e),
-        Err(e) => {
-            eprintln!("{NAME}: enigo init failed ({e}); arrow-key nudging disabled");
-            None
-        }
-    };
 
     // Materialize each output as a wgpu Texture (shm upload or dmabuf import).
     // Shared with the headless stitch path - see `upload_screenshots`.
@@ -588,10 +610,19 @@ pub(crate) fn create_picker_state(
         toplevels,
         mode: PickerMode::Drag,
         window_mode_hint_shown: false,
-        os_warp,
+        cursor_warp: None,
+        magnifier_viewport_pixels: DEFAULT_MAGNIFIER_VIEWPORT,
         dirty: Vec::new(),
     })
 }
+
+/// Default source-rect side for the magnifier (in source pixels). Odd
+/// so the center is a real pixel under the cursor.
+pub(super) const DEFAULT_MAGNIFIER_VIEWPORT: u32 = 9;
+/// Min/max viewport size — clamps scroll-wheel adjustments. Both are
+/// odd so center-pixel highlighting stays well-defined across the range.
+pub(super) const MIN_MAGNIFIER_VIEWPORT: u32 = 3;
+pub(super) const MAX_MAGNIFIER_VIEWPORT: u32 = 41;
 
 /// Apply the current `config` to the wgpu surface. The backend mutates
 /// `windows[idx].config` first; this picks up the change.

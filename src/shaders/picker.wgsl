@@ -32,6 +32,18 @@ struct Uniforms {
     tooltip_glyphs2_1: u32,
     tooltip_glyphs2_2: u32,
     tooltip_glyphs2_3: u32,
+    // Magnifier: pixel-perfect (nearest-neighbor) zoom of a small
+    // source-pixel square around the cursor. Visible only on the
+    // window containing the cursor.
+    magnifier_visible: u32,
+    // Side of the source square in source pixels (e.g. 9 → 9×9).
+    magnifier_viewport_pixels: u32,
+    // Box position on screen, in window UV (top-left + size).
+    magnifier_origin: vec2<f32>,
+    magnifier_size: vec2<f32>,
+    // Cursor in screenshot-texture pixel coords. floor() of this is the
+    // center texel; we offset out from there per magnifier cell.
+    magnifier_cursor_px: vec2<f32>,
 };
 
 @group(0) @binding(0) var t: texture_2d<f32>;
@@ -201,6 +213,90 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     return select(TOOLTIP_BG, TEXT_COLOR, on);
 }
 
+// Returns alpha=0 if the fragment is NOT covered by the magnifier; else
+// the magnifier color to draw. Nearest-neighbor by construction
+// (`textureLoad` ignores sampler filter), and the center cell — the
+// pixel directly under the cursor — gets a 1-physical-pixel red outline
+// so the user can see exactly which source pixel they're aiming at.
+fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
+    if u.magnifier_visible == 0u {
+        return vec4<f32>(0.0);
+    }
+    let local_uv = frag_uv - u.magnifier_origin;
+    if local_uv.x < 0.0 || local_uv.y < 0.0 ||
+        local_uv.x >= u.magnifier_size.x || local_uv.y >= u.magnifier_size.y {
+        return vec4<f32>(0.0);
+    }
+    let local_px = local_uv / u.pixel_size;
+    let size_px = u.magnifier_size / u.pixel_size;
+
+    // 1-physical-pixel white border around the magnifier box.
+    if local_px.x < 1.0 || local_px.y < 1.0 ||
+        local_px.x >= size_px.x - 1.0 || local_px.y >= size_px.y - 1.0 {
+        return TEXT_COLOR;
+    }
+
+    let n = f32(u.magnifier_viewport_pixels);
+    // Cell size in screen pixels (CPU snapped mag_size = cell * n, so
+    // this divides cleanly and pixel boundaries land on integers).
+    let cell_size = size_px / vec2<f32>(n, n);
+    let pixel_in_view = floor(local_px / cell_size);   // 0..N-1
+    let half = floor(n / 2.0);
+    let offset_from_cursor = pixel_in_view - vec2<f32>(half, half);
+    let center_texel = floor(u.magnifier_cursor_px);
+    let sample_texel = center_texel + offset_from_cursor;
+
+    let tex_dims = vec2<f32>(textureDimensions(t));
+    var color: vec4<f32>;
+    if sample_texel.x < 0.0 || sample_texel.y < 0.0 ||
+        sample_texel.x >= tex_dims.x || sample_texel.y >= tex_dims.y {
+        // Outside the screenshot — show black instead of clamping
+        // (clamping repeats the edge pixel, which is misleading).
+        color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    } else {
+        color = textureLoad(t, vec2<i32>(sample_texel), 0);
+    }
+
+    // Position inside this cell. Reused for the outer cell-outline
+    // (center pixel), per-cell grid lines, and accent grid emphasis.
+    let in_cell = local_px - pixel_in_view * cell_size;
+    let is_center = pixel_in_view.x == half && pixel_in_view.y == half;
+    // Center cell outline takes priority — return early so we don't
+    // overlay grid lines on top of the red box.
+    if is_center {
+        if in_cell.x < 1.0 || in_cell.y < 1.0 ||
+            in_cell.x >= cell_size.x - 1.0 || in_cell.y >= cell_size.y - 1.0 {
+            return vec4<f32>(1.0, 0.2, 0.2, 1.0);
+        }
+    }
+
+    // Subtle yellow wash on cells that share a row or column with the
+    // center pixel — the "+" crosshair through the magnifier.
+    let in_accent_row = pixel_in_view.y == half;
+    let in_accent_col = pixel_in_view.x == half;
+    let on_accent = in_accent_row || in_accent_col;
+    if on_accent {
+        color = vec4<f32>(mix(color.rgb, vec3<f32>(1.0, 0.9, 0.3), 0.18), 1.0);
+    }
+
+    // 1-physical-pixel grid lines on the top + left of each cell. Pair
+    // boundaries collapse to a single line that way. Brighter / yellow
+    // along the accent row+column so the user can sight against them.
+    if cell_size.x >= 3.0 && cell_size.y >= 3.0 {
+        let on_grid = in_cell.x < 1.0 || in_cell.y < 1.0;
+        if on_grid {
+            let grid_alpha = select(0.22, 0.6, on_accent);
+            let grid_rgb = select(
+                vec3<f32>(1.0, 1.0, 1.0),
+                vec3<f32>(1.0, 0.9, 0.3),
+                on_accent,
+            );
+            color = vec4<f32>(mix(color.rgb, grid_rgb, grid_alpha), 1.0);
+        }
+    }
+    return color;
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let color = textureSample(t, s, in.uv);
@@ -232,11 +328,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // overlay tooltip on top
+    // Overlay tooltip first, then magnifier on top (magnifier wins
+    // overlaps — the live source pixels matter more than the duplicate
+    // cursor-coord readout).
     let tt = tooltip_color(in.uv);
-    if tt.a == 0.0 {
-        return base;
+    var over = base;
+    if tt.a != 0.0 {
+        // straight over composite (TEXT_COLOR is opaque, TOOLTIP_BG is 0.85)
+        over = vec4<f32>(mix(base.rgb, tt.rgb, tt.a), 1.0);
     }
-    // straight over composite (TEXT_COLOR is opaque, TOOLTIP_BG is 0.85)
-    return vec4<f32>(mix(base.rgb, tt.rgb, tt.a), 1.0);
+    let mag = magnifier_color(in.uv);
+    if mag.a == 0.0 {
+        return over;
+    }
+    return vec4<f32>(mag.rgb, 1.0);
 }
