@@ -227,3 +227,235 @@ around it does.
 **Reference:** [windows-service crate](https://docs.rs/windows-service)
 ships a `service_dispatcher` + `ServiceControlHandler` pattern that maps
 cleanly onto our existing `run()` + main-loop shape.
+
+---
+
+## Screen recording (region + fullscreen → H.265 MP4)
+
+**Trigger:** any time. User-driven feature; sometimes wants little demo
+videos instead of still screenshots.
+
+**Why:** The current capture path is one-shot only. Adding video lets the
+same `awrf`-from-hotkey flow produce a screencast when the user wants one,
+without reaching for a second tool.
+
+Design was walked end-to-end via /grill-me; the below is the resolved
+plan, not a sketch.
+
+### CLI surface
+
+A new subcommand `awrf rec` parallel to `awrf daemon`. Recording has its
+own flag namespace so the screenshot CLI's help text stays unpolluted and
+the (largely different) output semantics — video file, not PNG, no
+clipboard, longer-lived process — don't have to coexist with screenshot
+flags.
+
+```shell
+awrf rec -o PATH                   # picker mode (default)
+awrf rec -o PATH --fullscreen      # cursor's monitor, no picker
+awrf rec -o PATH -d N              # monitor N, no picker
+awrf rec -o PATH -r X,Y,W,H        # explicit region (must fit single monitor)
+awrf rec -o PATH -r                # explicit picker (= bare default)
+```
+
+Modifiers: `--fps N` (default 60), `--encoder vaapi|nvenc|software|auto`
+(default `auto`), `--countdown N` (default 3), `--no-cursor`.
+
+- `-o PATH` is required, same strictness as the screenshot CLI. `-o -`
+  pipes the MP4 to stdout (ffmpeg `pipe:1`). Strftime expansion in `-o`
+  works the same as today.
+- `--fullscreen` resolves "cursor's monitor at invocation time" at
+  runtime; `-d N` is parse-time-explicit. Both real flags, not aliases.
+- Cursor is **on** by default for recordings (opposite default from
+  screenshots, where stills rarely want the cursor). `--no-cursor` to
+  opt out.
+
+### Output format & encoder
+
+- Default: H.265 in MP4. `--format` flag deferred; v1 ships MP4/H.265
+  only.
+- Encoder auto-probe order: **VA-API → NVENC → libx265**. VA-API is the
+  cross-vendor Linux standard, NVENC is NVIDIA-only, libx265 is the
+  always-available fallback. Quality difference between hardware
+  encoders is negligible for screen content at any sensible bitrate;
+  prefer the more-portable one and let init-fails-as-fallback do vendor
+  detection implicitly.
+- Probe = `avcodec_find_encoder_by_name` + actual `avcodec_open2` +
+  single dummy-frame encode. The "codec is listed" test alone is
+  insufficient — VA-API on a NVIDIA-only box, for example, lists but
+  fails to open.
+- Explicit `--encoder NAME` failures are **hard errors**, not silent
+  fallback. The user expressed intent; substituting a different encoder
+  silently produces wrong output.
+- If `auto` lands on `software`, print a one-line stderr note so users
+  with hardware encoders know something's off.
+
+### Frame rate / pacing
+
+- **Fixed CFR, default 60fps**, configurable via `--fps N`. Output's
+  `r_frame_rate` is the target; PTS is purely synthetic from
+  `frame_index * (1/fps)`. The encoder is configured with
+  `time_base = {1, fps}`, `framerate = {fps, 1}`.
+- A frame-pacing layer sits between capture loop and encoder. Per 1/fps
+  tick: take the most-recent compositor frame; if no new frame since
+  last tick, repeat the previous frame. Hardware encoders compress
+  repeated frames to near-zero bitrate.
+- Reasoning: VFR MP4 is a compatibility minefield with downstream
+  tooling (editors, browser players, social-media uploaders) and idle
+  desktops produce arbitrary PTS gaps that some players render as
+  "video frozen." CFR sidesteps all of it. 60fps is the right modern
+  default for screen content; sub-60 looks choppy on cursor/scroll,
+  super-60 quintuples bitrate.
+
+### UX flow
+
+The recording-mode picker is **live + undimmed** — but the way we achieve
+"live" is not by continuously capturing into a texture. We render the
+picker overlay on a **transparent** layer-shell surface; the compositor
+composites the real desktop underneath. No capture during the picker
+phase at all. The picker shader takes a `presentation_mode: u32`
+uniform: `0 = screenshot` (sample texture + dim + magnifier, existing
+behavior) or `1 = recording` (alpha-0 base, no texture, no dim, no
+magnifier). Selection rect outline + coord tooltip stay in both modes.
+
+The magnifier is disabled in recording mode because there's no
+screenshot texture to sample from, and capturing-during-picker-just-for-
+the-magnifier would defeat the simplicity gain. A 1-px-off recording
+frame is invisible; the case where pixel-perfect framing matters is the
+1% case, not v1.
+
+Phases:
+
+1. **Picker**: transparent overlay, `presentation_mode = 1`. User drags
+   to select a region. Drag rect clamps to the **monitor where mouse-down
+   happened** — no cross-monitor regions in v1. Picker's selection
+   geometry forces even-only width and height during drag (see "even
+   dimensions" below) so the user sees what will encode. Minimum size
+   16×16 to keep both the encoder block-size requirement and the "this
+   is a click, not a drag" heuristic happy.
+2. **Region committed**: picker overlay tears down. Four thin
+   layer-shell border surfaces snap into place *just outside* the
+   recording region (color: white). A floating UI surface anchors in
+   whatever outside space is available, with Abort + Stop buttons and a
+   countdown text. None of these surfaces overlap the captured region;
+   they will not appear in encoded frames.
+3. **Countdown** (default 3s, `--countdown N`, min 0): border surfaces
+   animate white → light blue. Floating UI shows "3… 2… 1…". Esc =
+   cancel session, no file written. Stop button grayed (nothing to save
+   yet). Abort = cancel session, no file written.
+4. **Recording**: encoder starts ingesting frames. Border surfaces snap
+   to green. Floating UI text becomes elapsed-time counter (`0:00.0`).
+   Esc = finalize and save. Stop = finalize and save. Abort = finalize
+   and **delete the file**.
+5. **Finalize**: `av_write_trailer`, close encoder, tear down border +
+   floating UI surfaces, exit.
+
+#### Single-monitor fullscreen special case
+
+`awrf rec --fullscreen` (or `-d N` on a single-monitor box, or any case
+where the region covers the entire output) has no outside-region space
+for the border surfaces or the floating UI. Behavior:
+
+- A transient countdown overlay shows "3… 2… 1…" centered with a small
+  hint **"(Esc) to stop recording"**. This overlay is on the same output
+  but is torn down *before* the encoder ingests its first frame, so it
+  never appears in encoded frames.
+- During recording: nothing visible on screen. Esc is the only stop
+  affordance.
+- No desktop notifications. The hint overlay during the prelude is the
+  only piece of UX teaching here.
+
+#### Esc / Stop / Abort behavior matrix
+
+| Phase     | Esc             | Stop button     | Abort button           |
+| --------- | --------------- | --------------- | ---------------------- |
+| Picker    | cancel, no file | n/a             | n/a                    |
+| Countdown | cancel, no file | grayed          | cancel, no file        |
+| Recording | finalize + save | finalize + save | finalize + delete file |
+
+The "finalize even on abort" is so the partial MP4 has a valid trailer
+on disk for the brief window before `unlink` — avoids leaving a
+corrupt half-written file if the unlink fails or races.
+
+The boundary between "no file yet" and "file exists, save partial" is
+**first frame muxed**. Esc/Stop before that threshold = no file. Esc/Stop
+after = save what's been written.
+
+### Architecture
+
+- **Process model: standalone.** `awrf rec` runs in its own process; the
+  daemon stays screenshot-only. Recording's long-lived stateful loop
+  doesn't fit the daemon's one-shot request/response IPC, and the
+  ~30–80ms wgpu cold start is round-off error against a seconds-to-
+  minutes recording.
+- **Picker abstraction.** Existing [src/picker/app.rs](src/picker/app.rs),
+  [src/picker/geom.rs](src/picker/geom.rs),
+  [src/picker/input.rs](src/picker/input.rs) keep doing selection
+  geometry / input routing as-is. The split is a single
+  `PresentationMode` enum (`Screenshot` vs `Recording`) consumed by
+  [src/picker/render.rs](src/picker/render.rs) and the picker shader.
+  Branching is shallow: shader has one `if u.presentation_mode == 1`
+  branch at the top; CPU side has a couple of conditionals for "skip
+  texture binding" and "use AlphaMode::PreMultiplied for the surface."
+  Recording mode requires explicit premultiplied-alpha surface
+  negotiation (today we take `surface_caps.alpha_modes[0]`, which is
+  typically `Opaque`).
+- **No `VideoEncoder` trait in v1.** ffmpeg covers all three encoder
+  paths through one API (`hevc_vaapi`, `hevc_nvenc`, `libx265`); a trait
+  with one impl is pure ceremony. Extract the trait when we add a
+  second non-ffmpeg pipeline (e.g. GStreamer for streaming), not before.
+- **Live capture pipeline (Linux):**
+  - `wlr-screencopy capture_output_region` in a loop. Each frame: create
+    capture frame, dmabuf-import via the existing
+    `VK_EXT_image_drm_format_modifier` path
+    ([src/picker/render.rs:65-118](src/picker/render.rs#L65-L118),
+    [src/dmabuf.rs](src/dmabuf.rs)), hand the resulting wgpu texture
+    (or raw dmabuf) to the encoder, destroy the frame. Repeat until
+    stop.
+  - Cursor is rendered into captured frames via screencopy's
+    `PaintCursors` option (today we pass `Options::empty()`); a
+    parallel option set is added for recording mode that includes it
+    by default.
+- **Encoder path:**
+  - `ffmpeg-the-third` (more actively maintained than `ffmpeg-next`),
+    dynamically linked against the system ffmpeg. The user's distro
+    ffmpeg carries their VA-API drivers and NVENC support; we don't
+    have to bundle anything.
+  - Dmabuf → encoder is zero-copy via `AV_PIX_FMT_DRM_PRIME` for VA-API
+    and the CUDA-EGL interop path for NVENC. CPU readback per frame
+    is not viable on 4K and is explicitly off-the-table.
+  - Software fallback (libx265) takes CPU frames; the dmabuf is mapped
+    and color-converted on CPU. Acceptable because if you're on the
+    software path you're already not optimizing for perf.
+- **Pacer + encoder lifecycle in one event loop.** Capture frames
+  arrive on the wayland event loop; pacer ticks come from a calloop
+  timer at 1/fps; encoder pushes happen at tick time. Single-threaded
+  is fine — frame push is microseconds.
+
+### Failure modes
+
+- **Mid-stream encoder failure** (VA-API context lost, NVENC session
+  cap, GPU reset, EIO/ENOSPC): finalize whatever's been muxed with
+  `av_write_trailer`, close the file cleanly, exit non-zero with a
+  stderr error. The user keeps what was recorded up to the failure.
+  Don't try to swap encoders mid-stream — ffmpeg has no clean path for
+  swapping codec params (SPS/PPS) mid-MP4.
+- **Disk full**: same code path as any encoder error — finalize, exit.
+  No upfront `statvfs` check; disk pressure is dynamic and the recovery
+  path handles it correctly anyway.
+- **Crash during recording** (awrf segfault / SIGKILL): file is left
+  without a trailer, most players won't open it. Punt to v1.1; possibly
+  fragmented-MP4 mode or a sidecar index file.
+- **Capture monitor unplugged mid-recording**: same as encoder failure
+  — finalize what we have, exit non-zero.
+
+### Out of scope for v1
+
+- Audio capture — opt-in flag later, separate design pass.
+- Pause/resume.
+- Multi-monitor region recording (mixed-scale → no single physical-pixel
+  coordinate system; encoder wants one fixed resolution).
+- Region across monitor seams (single-monitor enforcement covers it).
+- Streaming output (network sinks); only file/stdout for v1.
+- Daemon integration — revisit only when a streaming or long-lived
+  screencast-server use case comes up.
