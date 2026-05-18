@@ -194,6 +194,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 
 [[package]]
+name = "awrf"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "ash",
+ "bincode",
+ "bytemuck",
+ "clap",
+ "drm-fourcc",
+ "enigo",
+ "gbm",
+ "jiff",
+ "libc",
+ "memmap2 0.9.10",
+ "mtpng",
+ "pollster",
+ "raw-window-handle",
+ "rayon",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "bincode"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2364,37 +2395,6 @@ dependencies = [
  "arrayref",
  "bytemuck",
  "strict-num",
-]
-
-[[package]]
-name = "tinysnap"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "arboard",
- "ash",
- "bincode",
- "bytemuck",
- "clap",
- "drm-fourcc",
- "enigo",
- "gbm",
- "jiff",
- "libc",
- "memmap2 0.9.10",
- "mtpng",
- "pollster",
- "raw-window-handle",
- "rayon",
- "serde",
- "serde_json",
- "smithay-client-toolkit",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-wlr",
- "wgpu",
- "winit",
 ]
 
 [[package]]

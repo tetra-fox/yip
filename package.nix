@@ -10,7 +10,7 @@
 }:
 
 rustPlatform.buildRustPackage {
-  pname = "tinysnap";
+  pname = "awrf";
   version = "0.1.0";
 
   src = ./.;
@@ -33,6 +33,6 @@ rustPlatform.buildRustPackage {
     description = "lightweight gpu-accelerated wayland screen capture";
     license = lib.licenses.gpl3Only;
     platforms = lib.platforms.linux;
-    mainProgram = "tinysnap";
+    mainProgram = "awrf";
   };
 }

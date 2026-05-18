@@ -24,7 +24,7 @@ fn endpoint_path() -> PathBuf {
 }
 
 /// Human-readable endpoint identifier, for log lines like
-/// `tinysnap-daemon: listening on /run/user/1000/tinysnap.sock`.
+/// `awrf-daemon: listening on /run/user/1000/awrf.sock`.
 pub(crate) fn endpoint_display() -> String {
     endpoint_path().display().to_string()
 }

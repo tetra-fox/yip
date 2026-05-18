@@ -1,5 +1,5 @@
 {
-  description = "tinysnap - lightweight gpu-accelerated wayland screen capture";
+  description = "awrf - lightweight gpu-accelerated wayland screen capture";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -20,8 +20,8 @@
       packages = forAllSystems (
         { pkgs }:
         {
-          default = self.packages.${pkgs.system}.tinysnap;
-          tinysnap = pkgs.callPackage ./package.nix { };
+          default = self.packages.${pkgs.system}.awrf;
+          awrf = pkgs.callPackage ./package.nix { };
         }
       );
 
@@ -29,7 +29,7 @@
         { pkgs }:
         {
           default = pkgs.mkShell {
-            inputsFrom = [ self.packages.${pkgs.system}.tinysnap ];
+            inputsFrom = [ self.packages.${pkgs.system}.awrf ];
             packages = with pkgs; [
               rust-analyzer
               clippy
@@ -54,7 +54,7 @@
       );
 
       overlays.default = final: _prev: {
-        tinysnap = final.callPackage ./package.nix { };
+        awrf = final.callPackage ./package.nix { };
       };
 
       formatter = forAllSystems ({ pkgs }: pkgs.nixfmt-rfc-style);

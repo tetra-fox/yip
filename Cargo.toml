@@ -1,5 +1,5 @@
 [package]
-name = "tinysnap"
+name = "awrf"
 version = "0.1.0"
 description = "lightweight gpu-accelerated screen capture"
 license = "GPL-3.0-only"

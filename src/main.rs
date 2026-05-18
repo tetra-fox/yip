@@ -60,7 +60,7 @@ fn main() -> Result<()> {
     }
     // Require an explicit destination. A pipe/redirect on stdout counts (it
     // implies "send the bytes here"); a TTY does not. This avoids both the
-    // surprise of `tinysnap` dumping binary bytes into the user's prompt
+    // surprise of `awrf` dumping binary bytes into the user's prompt
     // AND the mess of magic-default file locations littering the filesystem.
     if cli.output.is_none()
         && !cli.clipboard
@@ -69,7 +69,7 @@ fn main() -> Result<()> {
         bail!(
             "no output destination specified.\n  \
              use -o <file> to write a file, -o - to write to stdout, \
-             -c to copy to the clipboard, or pipe stdout (e.g. `tinysnap > foo.png`)."
+             -c to copy to the clipboard, or pipe stdout (e.g. `awrf > foo.png`)."
         );
     }
     // expand strftime in the output path (`snap-%Y%m%d-%H%M%S.png` etc) so
@@ -100,7 +100,7 @@ fn main() -> Result<()> {
     let mut capturer = capture::new_for_platform()?;
     let outputs = capturer.ready_outputs();
 
-    let debug = std::env::var_os("TINYSNAP_DEBUG").is_some();
+    let debug = std::env::var_os("AWRF_DEBUG").is_some();
     if debug {
         for o in &outputs {
             eprintln!(

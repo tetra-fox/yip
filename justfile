@@ -1,4 +1,4 @@
-# tinysnap dev tasks. Run `just` (no args) to see all recipes.
+# awrf dev tasks. Run `just` (no args) to see all recipes.
 # Assumes you're already in the nix dev shell (direnv auto-loads via .envrc).
 
 # Show available recipes.
@@ -8,7 +8,7 @@ default:
 
 # ---- build ----
 
-# Dev build (target/debug/tinysnap).
+# Dev build (target/debug/awrf).
 build:
     cargo build
 
@@ -53,9 +53,9 @@ run *ARGS:
 pick:
     cargo run --quiet -- -r -c
 
-# Same, with TINYSNAP_DEBUG=1 stderr diagnostics.
+# Same, with AWRF_DEBUG=1 stderr diagnostics.
 pick-debug:
-    TINYSNAP_DEBUG=1 cargo run --quiet -- -r -c
+    AWRF_DEBUG=1 cargo run --quiet -- -r -c
 
 
 # ---- daemon ----
@@ -66,7 +66,7 @@ daemon:
 
 # Kill any running daemon. No-op if none.
 daemon-kill:
-    @pkill -f "tinysnap daemon" && echo "killed stale daemon" || echo "no daemon running"
+    @pkill -f "awrf daemon" && echo "killed stale daemon" || echo "no daemon running"
 
 # Restart the daemon (use after rebuilding — stale daemons serve old code).
 daemon-restart: daemon-kill daemon
@@ -76,34 +76,34 @@ daemon-restart: daemon-kill daemon
 
 # Sampling profiler (samply). Pass-through args, e.g. `just profile -r -c`.
 profile *ARGS: profile-build
-    samply record ./target/release-debug/tinysnap {{ARGS}}
+    samply record ./target/release-debug/awrf {{ARGS}}
 
 # samply on the common dev path (picker → clipboard).
 profile-pick: profile-build
-    samply record ./target/release-debug/tinysnap -r -c
+    samply record ./target/release-debug/awrf -r -c
 
 # samply on a no-flag full-desktop capture → file.
 profile-shoot: profile-build
-    samply record ./target/release-debug/tinysnap -o /tmp/snap-profile.png
+    samply record ./target/release-debug/awrf -o /tmp/snap-profile.png
 
 # samply on an explicit-region capture. e.g. `just profile-region 0,0,1920,1080`
 profile-region RECT: profile-build
-    samply record ./target/release-debug/tinysnap -r {{RECT}} -o /tmp/snap-profile.png
+    samply record ./target/release-debug/awrf -r {{RECT}} -o /tmp/snap-profile.png
 
 # Cold-start end-to-end latency (no daemon — full process spin-up each run).
 bench-cold: release
-    hyperfine --warmup 2 --runs 10 './target/release/tinysnap -o /tmp/snap-bench.png'
+    hyperfine --warmup 2 --runs 10 './target/release/awrf -o /tmp/snap-bench.png'
 
 # Daemon hot-path latency. Spins up a fresh daemon, benches against it, kills it.
 bench-daemon: release
     #!/usr/bin/env bash
     set -euo pipefail
     just daemon-kill >/dev/null 2>&1 || true
-    ./target/release/tinysnap daemon &
+    ./target/release/awrf daemon &
     daemon_pid=$!
     trap "kill $daemon_pid 2>/dev/null || true" EXIT
     sleep 0.3
-    hyperfine --warmup 2 --runs 10 './target/release/tinysnap -o /tmp/snap-bench.png'
+    hyperfine --warmup 2 --runs 10 './target/release/awrf -o /tmp/snap-bench.png'
 
 
 # ---- misc ----

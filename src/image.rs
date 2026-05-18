@@ -31,12 +31,12 @@ impl Destination {
     }
 
     /// Resolve the user's CLI flags into the effective output destination:
-    /// - `tinysnap`             -> stdout (default; pipes-friendly)
-    /// - `tinysnap -o -`        -> stdout (explicit)
-    /// - `tinysnap -o foo.png`  -> file
-    /// - `tinysnap -c`          -> clipboard only (returns `None` here)
-    /// - `tinysnap -c -o -`     -> clipboard + stdout
-    /// - `tinysnap -c -o foo`   -> clipboard + file
+    /// - `awrf`             -> stdout (default; pipes-friendly)
+    /// - `awrf -o -`        -> stdout (explicit)
+    /// - `awrf -o foo.png`  -> file
+    /// - `awrf -c`          -> clipboard only (returns `None` here)
+    /// - `awrf -c -o -`     -> clipboard + stdout
+    /// - `awrf -c -o foo`   -> clipboard + file
     pub fn from_cli(cli: &Cli) -> Option<Destination> {
         match (cli.output.as_deref(), cli.clipboard) {
             (Some(p), _) if p.as_os_str() == STDOUT_SENTINEL => Some(Destination::Stdout),

@@ -148,7 +148,7 @@ fn load_pipeline_cache(
     // pass `fallback: true`); the worst case is a wasted load attempt.
     let cache = unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("tinysnap-pipeline-cache"),
+            label: Some("awrf-pipeline-cache"),
             data: data.as_deref(),
             fallback: true,
         })
@@ -436,7 +436,7 @@ pub(crate) fn create_picker_state(
         source: wgpu::ShaderSource::Wgsl(PICKER_SHADER.into()),
     });
 
-    let debug = std::env::var_os("TINYSNAP_DEBUG").is_some();
+    let debug = std::env::var_os("AWRF_DEBUG").is_some();
     if debug {
         eprintln!("[diag] {} captures to place:", captures.len());
         for (i, c) in captures.iter().enumerate() {

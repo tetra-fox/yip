@@ -46,7 +46,7 @@ pub struct Cli {
     pub display: Option<usize>,
 
     /// output file path, or `-` for stdout. omit when piping stdout
-    /// (`tinysnap > foo.png`, `tinysnap | wl-copy --type image/png`). at
+    /// (`awrf > foo.png`, `awrf | wl-copy --type image/png`). at
     /// least one of -o, -c, or a piped/redirected stdout must be present —
     /// running with no destination at an interactive terminal is an error.
     /// strftime codes are expanded against local time: `-o
@@ -58,7 +58,7 @@ pub struct Cli {
 
     /// copy the captured image to the system clipboard. when this is the
     /// only destination, the PNG encode is skipped entirely — arboard
-    /// serves the raw RGBA from memory until tinysnap exits. combine with
+    /// serves the raw RGBA from memory until awrf exits. combine with
     /// -o (or `-o -`) to also write a file or pipe to stdout.
     #[arg(short, long)]
     pub clipboard: bool,

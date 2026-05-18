@@ -1,4 +1,4 @@
-# tinysnap architecture
+# awrf architecture
 
 Region-picker screen capture for Wayland. Two latency wins over the existing tooling:
 zero-copy GPU capture (compositor → wgpu texture, no CPU touch), and a GPU-rendered
@@ -7,7 +7,7 @@ start.
 
 This doc explains how the pieces fit together. For protocol/build trivia see
 [`README.md`](README.md); for cross-cutting decisions see project memory under
-`~/.claude/projects/-home-tetra-Documents-git-tinysnap/memory/`.
+`~/.claude/projects/-home-tetra-Documents-git-awrf/memory/`.
 
 ## Scope
 
@@ -25,7 +25,7 @@ This doc explains how the pieces fit together. For protocol/build trivia see
 
 ```
                         ┌── one-shot ─────┐    ┌── daemon-relayed ──┐
-$ tinysnap -r           │  cargo run path │    │  unix socket relay │
+$ awrf -r           │  cargo run path │    │  unix socket relay │
         │               └────────┬────────┘    └──────────┬─────────┘
         ▼                        ▼                        ▼
    parse Cli ─────► daemon::try_dispatch ─── socket open? ──► daemon handles it
@@ -78,8 +78,8 @@ wayland. `prewarm()` runs on a background thread to overlap vulkan-loader init
 before capture so it can query the driver's supported dmabuf modifiers — usually
 prewarm has already finished by then.
 
-**Daemon** ([`src/daemon/`](src/daemon/)): user runs `tinysnap daemon`, which
-binds `$XDG_RUNTIME_DIR/tinysnap.sock`. Subsequent invocations connect, send
+**Daemon** ([`src/daemon/`](src/daemon/)): user runs `awrf daemon`, which
+binds `$XDG_RUNTIME_DIR/awrf.sock`. Subsequent invocations connect, send
 their parsed `Cli`, and print the daemon's stdout/stderr verbatim. The daemon
 keeps the wayland connection + warmed wgpu state alive, so cold-start drops to
 ~ms.
@@ -204,7 +204,7 @@ The format mapping for sRGB-decode-on-sample matching the existing pipeline:
 
 One `zwlr_layer_surface_v1` per output on `Layer::Overlay`, anchored to all
 four edges, `KeyboardInteractivity::Exclusive`, `exclusive_zone(-1)`
-(ignore other layer-shells' exclusive zones). Namespace `tinysnap` —
+(ignore other layer-shells' exclusive zones). Namespace `awrf` —
 useful for compositor windowrules (see [`README.md`](README.md)). HiDPI is
 handled via `wp_fractional_scale_v1` + `wp_viewporter` for crisp 1:1
 sampling; if either is missing we fall back to integer `set_buffer_scale`.
@@ -269,7 +269,7 @@ When the user releases the mouse, [`gpu_stitch`](src/picker/stitch.rs):
 
 The CPU then encodes the RGBA via `mtpng` (`Compression::Fast`, parallel
 across cores). On `--clipboard`, the same RGBA also goes to the wayland
-clipboard via arboard (which serves the data until tinysnap exits — see
+clipboard via arboard (which serves the data until awrf exits — see
 [`README.md`](README.md) for `wl-clip-persist` workaround).
 
 ## Coordinate spaces

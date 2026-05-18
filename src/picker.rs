@@ -209,7 +209,7 @@ pub fn pick(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) -> Result<
 
 
 /// Stitch every captured display into one image at native resolution. No
-/// picker UI; just the GPU stitch path. Used when the user runs `tinysnap`
+/// picker UI; just the GPU stitch path. Used when the user runs `awrf`
 /// with no -d (no specific display) and no -r (no region) — the natural
 /// "screenshot of everything" intent.
 ///
@@ -259,7 +259,7 @@ pub fn capture_region(
         bail!(
             "region {},{}+{}x{} doesn't intersect any display \
              (coords are physical pixels at the display's max scale; \
-             run `tinysnap` with no args to see what's captured)",
+             run `awrf` with no args to see what's captured)",
             r.x, r.y, r.w, r.h,
         );
     }

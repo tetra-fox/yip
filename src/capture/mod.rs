@@ -2,7 +2,7 @@
 //! eventually, `windows`) do the platform-specific dirty work — wayland
 //! protocols, gbm allocation, vulkan-hal dmabuf import,
 //! Windows.Graphics.Capture, etc. Shared code calls them through the
-//! [`Capturer`] trait so tinysnap's core never sees a `wl_*` type or
+//! [`Capturer`] trait so awrf's core never sees a `wl_*` type or
 //! `HWND` directly.
 //!
 //! See memory:feedback-cross-platform-parity for the design rule.

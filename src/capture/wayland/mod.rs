@@ -153,7 +153,7 @@ pub struct WaylandCapturer {
 
 impl WaylandCapturer {
     /// Connect to the running wayland compositor and bind every global
-    /// tinysnap needs (capture managers, optional dmabuf, xdg-output).
+    /// awrf needs (capture managers, optional dmabuf, xdg-output).
     /// Blocks briefly waiting for the initial wl_output + xdg_output
     /// roundtrip so [`Self::ready_outputs`] returns a usable list on
     /// first call.
@@ -215,7 +215,7 @@ impl crate::capture::Capturer for WaylandCapturer {
         outputs: &[OutputInfo],
         warmed: &Prewarmed,
     ) -> Result<Vec<OutputCapture>> {
-        let debug = std::env::var_os("TINYSNAP_DEBUG").is_some();
+        let debug = std::env::var_os("AWRF_DEBUG").is_some();
         let t0 = std::time::Instant::now();
         let resolved = self.resolve(outputs)?;
         let device_for_query = warmed.device.clone();

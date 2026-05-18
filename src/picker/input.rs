@@ -3,7 +3,7 @@ use super::geom::Modifiers;
 /// Backend-agnostic picker event. Each backend translates its native
 /// pointer/keyboard events into this enum and feeds them to
 /// [`super::app::handle_picker_input`]. See `picker/<backend>/` for the
-/// translation; tinysnap's core picker logic only sees this enum.
+/// translation; awrf's core picker logic only sees this enum.
 ///
 /// CloseRequested / Resized / RedrawRequested aren't here: backends
 /// handle surface lifecycle on their side (window close / configure /

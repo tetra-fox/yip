@@ -1,4 +1,4 @@
-# tinysnap follow-ups
+# awrf follow-ups
 
 Deferred work with concrete trigger conditions. Not a wishlist.
 
@@ -49,7 +49,7 @@ one call. fd lifetime / cleanup-on-error is handled by wgpu-hal.
 bumps, raw-window-handle, surface API tweaks). Budget time for those, not
 just the dmabuf swap.
 
-**Validation:** `TINYSNAP_DEBUG=1 ./target/release/tinysnap -r` should
+**Validation:** `AWRF_DEBUG=1 ./target/release/awrf -r` should
 still report sub-10ms dmabuf capture on the 3× 4K Hyprland setup.
 
 ---
@@ -90,10 +90,10 @@ itself uses for shared handles
 ## Skip wgpu entirely on the single-monitor bare-capture path
 
 **Trigger:** any time. Saves ~30–80 ms cold-start on the most common
-hotkey workflow (`tinysnap -c` or `tinysnap > foo.png` on a single-monitor
+hotkey workflow (`awrf -c` or `awrf > foo.png` on a single-monitor
 system).
 
-**Why:** Today `-d X` is the only no-wgpu path. Bare `tinysnap` (no-flag,
+**Why:** Today `-d X` is the only no-wgpu path. Bare `awrf` (no-flag,
 full-desktop) routes through `produce_picture` → `Capturer::capture_all`
 → `gpu_stitch` even when there's only one output — at which point there's
 nothing to stitch, and we've paid ~30–80 ms of Vulkan-loader + wgpu init
@@ -167,21 +167,21 @@ persistence implies this is already done.
 ## Cross-platform global hotkey registration
 
 **Trigger:** when the configurable-hotkey UX becomes important — roughly,
-when there's more than a handful of users wanting "set up tinysnap once,
+when there's more than a handful of users wanting "set up awrf once,
 hotkey works everywhere," OR when the Windows port lands (Win32 has no
 "WM-exec-on-keypress" model; hotkey delivery there requires a long-lived
 process with a message loop, which is exactly what the daemon is).
 
 **Why:** Linux users today bind hotkeys via their compositor's exec
-config (Hyprland: `bind = ..., exec, tinysnap -r -c`). Workable, but
+config (Hyprland: `bind = ..., exec, awrf -r -c`). Workable, but
 per-compositor, per-user, and easy to forget. Windows users have nothing
 equivalent — the daemon owning a global hotkey is the only path to
-"install tinysnap → hotkey works."
+"install awrf → hotkey works."
 
 **Fix:** add the [`global-hotkey`](https://docs.rs/global-hotkey) crate
 (cross-platform: `RegisterHotKey` on Win32, X11 + Wayland portal on
 Linux, Cocoa on macOS). On daemon startup, read a small config (e.g.
-`$XDG_CONFIG_HOME/tinysnap/hotkeys.toml`) mapping hotkey → serialized
+`$XDG_CONFIG_HOME/awrf/hotkeys.toml`) mapping hotkey → serialized
 `Cli` args; register each with `GlobalHotKeyManager`. New `DaemonMsg`
 variant `Hotkey(Cli)` routes through the same `handle_request` as a
 socket-borne `Request`. On Linux, opt-in — the compositor-exec path
@@ -189,7 +189,7 @@ keeps working. On Windows, mandatory.
 
 **Open questions to settle before implementing:**
 
-- Config format and reload story (write `tinysnap daemon reload` to
+- Config format and reload story (write `awrf daemon reload` to
   re-read on demand? or watch-the-file? or restart the daemon?).
 - Wayland portal permission UX (some compositors prompt the user the
   first time a global-hotkey registers).
@@ -201,7 +201,7 @@ keeps working. On Windows, mandatory.
 
 ## Install the daemon as a Windows service
 
-**Trigger:** Windows port lands. Not blocking — the current `tinysnap
+**Trigger:** Windows port lands. Not blocking — the current `awrf
 daemon` foreground-process model works on Windows too — but it's not what
 Windows users expect.
 
@@ -214,7 +214,7 @@ call broken.
 
 **Fix:** add a `[target.'cfg(windows)'.dependencies]` entry for the
 [`windows-service`](https://docs.rs/windows-service) crate. Expose
-`tinysnap daemon install` / `daemon uninstall` / `daemon start` /
+`awrf daemon install` / `daemon uninstall` / `daemon start` /
 `daemon stop` subcommands on Windows that wrap the SCM APIs; the daemon
 itself dispatches through `service_dispatcher::start` instead of the
 current `run()`. Linux path stays unchanged (still a foreground process,

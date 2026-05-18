@@ -113,7 +113,7 @@ impl Bindings {
             common_dev = Some(dev);
             let Some((fourcc, mods)) = pick_dmabuf_format(&s.dmabuf_formats, driver_modifiers)
             else {
-                if std::env::var_os("TINYSNAP_DEBUG").is_some() {
+                if std::env::var_os("AWRF_DEBUG").is_some() {
                     let advertised: Vec<String> = s
                         .dmabuf_formats
                         .iter()
@@ -136,7 +136,7 @@ impl Bindings {
                 }
                 return Ok(self.dmabuf_negotiation_teardown(sessions, state, event_queue));
             };
-            if std::env::var_os("TINYSNAP_DEBUG").is_some() {
+            if std::env::var_os("AWRF_DEBUG").is_some() {
                 eprintln!(
                     "[diag] dmabuf: output {id} picked fourcc={fourcc:#x} \
                      intersection_mods=[{}]",
@@ -260,7 +260,7 @@ impl Bindings {
             });
         }
 
-        if std::env::var_os("TINYSNAP_DEBUG").is_some() {
+        if std::env::var_os("AWRF_DEBUG").is_some() {
             for p in &per_capture {
                 let advertised = &state.sessions[&p.id].dmabuf_formats;
                 let chosen_mods: Vec<u64> = advertised

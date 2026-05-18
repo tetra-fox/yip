@@ -18,7 +18,7 @@ pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
 
     let req = Request {
         cli: cli.clone(),
-        debug: std::env::var_os("TINYSNAP_DEBUG").is_some(),
+        debug: std::env::var_os("AWRF_DEBUG").is_some(),
     };
     write_msg(&mut stream, &req)?;
     let resp: Response = read_msg(&mut stream)?;

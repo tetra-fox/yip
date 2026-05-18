@@ -1,7 +1,7 @@
 //! IPC daemon. The server holds a long-lived capture backend and warmed
 //! wgpu state across invocations; the client forwards a parsed [`Cli`]
 //! over a [`transport`]-supplied stream and prints the daemon's
-//! stdout/stderr verbatim. Manual lifecycle — start with `tinysnap
+//! stdout/stderr verbatim. Manual lifecycle — start with `awrf
 //! daemon`, stop with SIGTERM. Falls back to in-process when no daemon
 //! is reachable, so daemon-less use is unchanged.
 
@@ -24,7 +24,7 @@ pub(crate) struct Request {
 }
 
 /// `stdout` is `Vec<u8>` (not `String`) so the daemon can ship raw PNG bytes
-/// back when the user pipes (`tinysnap > foo.png` etc). Summary text and
+/// back when the user pipes (`awrf > foo.png` etc). Summary text and
 /// errors stay in `stderr` as UTF-8.
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Response {

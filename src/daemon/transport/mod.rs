@@ -1,4 +1,4 @@
-//! Cross-platform IPC transport for the tinysnap daemon. The rest of the
+//! Cross-platform IPC transport for the awrf daemon. The rest of the
 //! daemon (server + client + length-prefixed message codec) talks to the
 //! [`Stream`] / [`Listener`] type aliases and the free helpers
 //! ([`connect`], [`listen`], [`endpoint_display`], [`cleanup`]) here, never
