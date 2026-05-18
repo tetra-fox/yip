@@ -18,22 +18,22 @@ Replaces ~120 lines of hand-rolled `vkCreateImage` + `vkAllocateMemory` +
 `ImportMemoryFdInfoKHR` + `bind_image_memory` + `texture_from_raw` glue with
 one call. fd lifetime / cleanup-on-error is handled by wgpu-hal.
 
-**Impact:** [src/dmabuf.rs](src/dmabuf.rs) ~550 → ~250 lines. Unsafe footprint
-~70 → ~30 lines (only the driver modifier query stays — wgpu doesn't expose
+**Impact:** [src/dmabuf.rs](src/dmabuf.rs) ~550 -> ~250 lines. Unsafe footprint
+~70 -> ~30 lines (only the driver modifier query stays - wgpu doesn't expose
 `vkGetPhysicalDeviceFormatProperties2`).
 
 **Concrete deletions:**
 
 - [src/picker/render.rs:65-118](src/picker/render.rs#L65-L118)
-  `try_open_device_with_dmabuf_modifier` — gone. Replace with
+  `try_open_device_with_dmabuf_modifier` - gone. Replace with
   `required_features: wgt::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF` in the
   `DeviceDescriptor` and let wgpu handle extension wiring.
-- [src/dmabuf.rs](src/dmabuf.rs) `import_to_wgpu` body — replace ~150 lines
+- [src/dmabuf.rs](src/dmabuf.rs) `import_to_wgpu` body - replace ~150 lines
   with one `texture_from_dmabuf_fd` call wrapped by `as_hal` /
   `create_texture_from_hal`.
-- [src/dmabuf.rs](src/dmabuf.rs) `formats_for` — drop the `vk::Format` half;
+- [src/dmabuf.rs](src/dmabuf.rs) `formats_for` - drop the `vk::Format` half;
   only need the wgpu format mapping.
-- The drop_callback dance for freeing `VkDeviceMemory` — gone, wgpu-hal
+- The drop_callback dance for freeing `VkDeviceMemory` - gone, wgpu-hal
   manages it.
 
 **What stays our problem:**
@@ -94,8 +94,8 @@ hotkey workflow (`awrf -c` or `awrf > foo.png` on a single-monitor
 system).
 
 **Why:** Today `-d X` is the only no-wgpu path. Bare `awrf` (no-flag,
-full-desktop) routes through `produce_picture` → `Capturer::capture_all`
-→ `gpu_stitch` even when there's only one output — at which point there's
+full-desktop) routes through `produce_picture` -> `Capturer::capture_all`
+-> `gpu_stitch` even when there's only one output - at which point there's
 nothing to stitch, and we've paid ~30–80 ms of Vulkan-loader + wgpu init
 just to render one quad of one texture into the same dimensions we
 already had on the CPU.
@@ -111,7 +111,7 @@ drop it unread on the fast path.
 
 **Validation:** `just bench-cold` should drop noticeably on a
 single-monitor system. No change expected on multi-monitor (still needs
-the stitch). Don't break `-r 0,0,W,H` on single-monitor either — that
+the stitch). Don't break `-r 0,0,W,H` on single-monitor either - that
 *does* need stitch for cropping.
 
 ---
@@ -125,7 +125,7 @@ the stitch). Don't break `-r 0,0,W,H` on single-monitor either — that
 imported a texture into wgpu, so the time from hotkey press to "user sees
 something" is the full capture cold-start. Camera apps solve this by
 opening the viewport instantly with a black placeholder, then filling in
-pixels asynchronously — feels instant even though the data isn't there
+pixels asynchronously - feels instant even though the data isn't there
 yet.
 
 **Fix:** in `picker/wayland/mod.rs::run()`, create the layer-shell
@@ -158,7 +158,7 @@ initialize during daemon startup after `prewarm()`. Add a method on
 stays unchanged for one-shot callers.
 
 **Pairs with** the "make the daemon own the clipboard so that it
-persists" item above — both involve `DaemonApp` owning an `arboard`
+persists" item above - both involve `DaemonApp` owning an `arboard`
 handle; pre-warming is just the prerequisite step. Implementing
 persistence implies this is already done.
 
@@ -166,7 +166,7 @@ persistence implies this is already done.
 
 ## Cross-platform global hotkey registration
 
-**Trigger:** when the configurable-hotkey UX becomes important — roughly,
+**Trigger:** when the configurable-hotkey UX becomes important - roughly,
 when there's more than a handful of users wanting "set up awrf once,
 hotkey works everywhere," OR when the Windows port lands (Win32 has no
 "WM-exec-on-keypress" model; hotkey delivery there requires a long-lived
@@ -175,16 +175,16 @@ process with a message loop, which is exactly what the daemon is).
 **Why:** Linux users today bind hotkeys via their compositor's exec
 config (Hyprland: `bind = ..., exec, awrf -r -c`). Workable, but
 per-compositor, per-user, and easy to forget. Windows users have nothing
-equivalent — the daemon owning a global hotkey is the only path to
-"install awrf → hotkey works."
+equivalent - the daemon owning a global hotkey is the only path to
+"install awrf -> hotkey works."
 
 **Fix:** add the [`global-hotkey`](https://docs.rs/global-hotkey) crate
 (cross-platform: `RegisterHotKey` on Win32, X11 + Wayland portal on
 Linux, Cocoa on macOS). On daemon startup, read a small config (e.g.
-`$XDG_CONFIG_HOME/awrf/hotkeys.toml`) mapping hotkey → serialized
+`$XDG_CONFIG_HOME/awrf/hotkeys.toml`) mapping hotkey -> serialized
 `Cli` args; register each with `GlobalHotKeyManager`. New `DaemonMsg`
 variant `Hotkey(Cli)` routes through the same `handle_request` as a
-socket-borne `Request`. On Linux, opt-in — the compositor-exec path
+socket-borne `Request`. On Linux, opt-in - the compositor-exec path
 keeps working. On Windows, mandatory.
 
 **Open questions to settle before implementing:**
@@ -201,8 +201,8 @@ keeps working. On Windows, mandatory.
 
 ## Install the daemon as a Windows service
 
-**Trigger:** Windows port lands. Not blocking — the current `awrf
-daemon` foreground-process model works on Windows too — but it's not what
+**Trigger:** Windows port lands. Not blocking - the current `awrf
+daemon` foreground-process model works on Windows too - but it's not what
 Windows users expect.
 
 **Why:** On Windows, long-lived background helpers conventionally install
@@ -221,7 +221,7 @@ current `run()`. Linux path stays unchanged (still a foreground process,
 optionally adopted by systemd-user units if the user wants it).
 
 The IPC transport is already abstracted ([src/daemon/transport/](src/daemon/transport/)),
-so the server's listener loop doesn't change — only the *lifecycle wrapper*
+so the server's listener loop doesn't change - only the *lifecycle wrapper*
 around it does.
 
 **Reference:** [windows-service crate](https://docs.rs/windows-service)

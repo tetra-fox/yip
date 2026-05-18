@@ -11,7 +11,7 @@ pub const STDOUT_SENTINEL: &str = "-";
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
 #[command(
     // `version` and `about` default to CARGO_PKG_VERSION /
-    // CARGO_PKG_DESCRIPTION — see Cargo.toml's `[package]` block.
+    // CARGO_PKG_DESCRIPTION - see Cargo.toml's `[package]` block.
     version,
     about,
     after_help = concat!(
@@ -25,7 +25,7 @@ pub struct Cli {
     /// **physical pixels** (origin at the primary display's top-left;
     /// negative x/y reach into displays to the left/above; the rect may
     /// span multiple displays). Same units the picker tooltip shows and
-    /// the same units as the saved PNG's dimensions — so
+    /// the same units as the saved PNG's dimensions - so
     /// `-r 0,0,3840,2160` on a 3840×2160 panel captures the whole panel.
     /// Pass with no value to pick interactively. Incompatible with -d.
     #[arg(
@@ -47,17 +47,17 @@ pub struct Cli {
 
     /// output file path, or `-` for stdout. omit when piping stdout
     /// (`awrf > foo.png`, `awrf | wl-copy --type image/png`). at
-    /// least one of -o, -c, or a piped/redirected stdout must be present —
+    /// least one of -o, -c, or a piped/redirected stdout must be present -
     /// running with no destination at an interactive terminal is an error.
     /// strftime codes are expanded against local time: `-o
-    /// snap-%Y%m%d-%H%M%S.png` → `snap-20260515-143208.png`. write `%%`
-    /// for a literal `%`. (avoid `%Q` and `%D` in path components — they
+    /// snap-%Y%m%d-%H%M%S.png` -> `snap-20260515-143208.png`. write `%%`
+    /// for a literal `%`. (avoid `%Q` and `%D` in path components - they
     /// can contain `/` and split your path.) summary always goes to stderr.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
 
     /// copy the captured image to the system clipboard. when this is the
-    /// only destination, the PNG encode is skipped entirely — arboard
+    /// only destination, the PNG encode is skipped entirely - arboard
     /// serves the raw RGBA from memory until awrf exits. combine with
     /// -o (or `-o -`) to also write a file or pipe to stdout.
     #[arg(short, long)]
@@ -81,7 +81,7 @@ impl Cli {
     }
 
     /// True when the requested pipeline goes through `gpu_stitch` (picker,
-    /// full-desktop, explicit region). Only `-d X` skips wgpu — and only
+    /// full-desktop, explicit region). Only `-d X` skips wgpu - and only
     /// when `-d` isn't overridden by picker mode (`-r` bare). Used by the
     /// one-shot to decide whether to spawn the wgpu prewarm thread.
     pub fn needs_wgpu(&self) -> bool {
@@ -130,7 +130,9 @@ impl FromStr for Region {
         let x = parts[0].parse::<i32>().map_err(|e| format!("x: {e}"))?;
         let y = parts[1].parse::<i32>().map_err(|e| format!("y: {e}"))?;
         let w = parts[2].parse::<u32>().map_err(|e| format!("width: {e}"))?;
-        let h = parts[3].parse::<u32>().map_err(|e| format!("height: {e}"))?;
+        let h = parts[3]
+            .parse::<u32>()
+            .map_err(|e| format!("height: {e}"))?;
         if w == 0 || h == 0 {
             return Err(format!("width and height must be positive (got {w}x{h})"));
         }

@@ -47,9 +47,9 @@ struct VertexOut {
 fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
     var positions = array<vec2<f32>, 4>(
         vec2<f32>(-1.0, -1.0),
-        vec2<f32>( 1.0, -1.0),
-        vec2<f32>(-1.0,  1.0),
-        vec2<f32>( 1.0,  1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(1.0, 1.0),
     );
     var uvs = array<vec2<f32>, 4>(
         vec2<f32>(0.0, 1.0),
@@ -106,15 +106,15 @@ fn unpack_glyph(line: u32, idx: u32) -> u32 {
     let packed_idx = idx / 4u;
     let byte_pos = (idx % 4u) * 8u;
     var packed: u32 = 0u;
-    if (line == 0u) {
-        if (packed_idx == 0u) { packed = u.tooltip_glyphs_0; }
-        else if (packed_idx == 1u) { packed = u.tooltip_glyphs_1; }
-        else if (packed_idx == 2u) { packed = u.tooltip_glyphs_2; }
+    if line == 0u {
+        if packed_idx == 0u { packed = u.tooltip_glyphs_0; }
+        else if packed_idx == 1u { packed = u.tooltip_glyphs_1; }
+        else if packed_idx == 2u { packed = u.tooltip_glyphs_2; }
         else { packed = u.tooltip_glyphs_3; }
     } else {
-        if (packed_idx == 0u) { packed = u.tooltip_glyphs2_0; }
-        else if (packed_idx == 1u) { packed = u.tooltip_glyphs2_1; }
-        else if (packed_idx == 2u) { packed = u.tooltip_glyphs2_2; }
+        if packed_idx == 0u { packed = u.tooltip_glyphs2_0; }
+        else if packed_idx == 1u { packed = u.tooltip_glyphs2_1; }
+        else if packed_idx == 2u { packed = u.tooltip_glyphs2_2; }
         else { packed = u.tooltip_glyphs2_3; }
     }
     return (packed >> byte_pos) & 0xffu;
@@ -123,13 +123,12 @@ fn unpack_glyph(line: u32, idx: u32) -> u32 {
 // Returns alpha=0 if the fragment is NOT covered by the tooltip (caller
 // uses base color); otherwise the color to draw.
 fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
-    if (u.tooltip_visible == 0u) {
+    if u.tooltip_visible == 0u {
         return vec4<f32>(0.0);
     }
     let local_uv = frag_uv - u.tooltip_origin;
-    if (local_uv.x < 0.0 || local_uv.y < 0.0 ||
-        local_uv.x >= u.tooltip_size.x || local_uv.y >= u.tooltip_size.y)
-    {
+    if local_uv.x < 0.0 || local_uv.y < 0.0 ||
+        local_uv.x >= u.tooltip_size.x || local_uv.y >= u.tooltip_size.y {
         return vec4<f32>(0.0);
     }
     // convert UV to window-local physical pixels (pixel_size = 1/window_size).
@@ -144,10 +143,9 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     let border = font_scale;
 
     // 1-font-pixel white border
-    if (local_px.x < border || local_px.y < border ||
+    if local_px.x < border || local_px.y < border ||
         local_px.x >= size_px.x - border ||
-        local_px.y >= size_px.y - border)
-    {
+        local_px.y >= size_px.y - border {
         return TEXT_COLOR;
     }
 
@@ -159,14 +157,13 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     var line: u32 = 0u;
     var row_y: f32 = 0.0;
     var line_count: u32 = 0u;
-    if (text_px.y >= 0.0 && text_px.y < glyph_h) {
+    if text_px.y >= 0.0 && text_px.y < glyph_h {
         line = 0u;
         row_y = text_px.y;
         line_count = u.tooltip_count;
-    } else if (u.tooltip_count2 > 0u
+    } else if u.tooltip_count2 > 0u
         && text_px.y >= glyph_h + line_gap
-        && text_px.y < 2.0 * glyph_h + line_gap)
-    {
+        && text_px.y < 2.0 * glyph_h + line_gap {
         line = 1u;
         row_y = text_px.y - glyph_h - line_gap;
         line_count = u.tooltip_count2;
@@ -174,29 +171,29 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
         return TOOLTIP_BG;
     }
 
-    if (text_px.x < 0.0) {
+    if text_px.x < 0.0 {
         return TOOLTIP_BG;
     }
     let glyph_idx = u32(floor(text_px.x / cell_w));
-    if (glyph_idx >= line_count) {
+    if glyph_idx >= line_count {
         return TOOLTIP_BG;
     }
     let in_cell = text_px.x - f32(glyph_idx) * cell_w;
-    if (in_cell >= glyph_w) {
+    if in_cell >= glyph_w {
         return TOOLTIP_BG;
     }
 
     let glyph_id = unpack_glyph(line, glyph_idx);
-    if (glyph_id >= GLYPH_COUNT) {
+    if glyph_id >= GLYPH_COUNT {
         return TOOLTIP_BG;
     }
     // Nearest-neighbor sample. CPU snaps font_scale to an integer and the
     // tooltip origin to integer physical pixels, so each font pixel always
-    // covers exactly N screen pixels — edges land cleanly, no AA needed,
+    // covers exactly N screen pixels - edges land cleanly, no AA needed,
     // text stays crisp.
     let col = u32(floor(in_cell / font_scale));
     let row = u32(floor(row_y / font_scale));
-    if (col >= 5u || row >= 7u) {
+    if col >= 5u || row >= 7u {
         return TOOLTIP_BG;
     }
     let row_bits = FONT[glyph_id * 7u + row];
@@ -209,7 +206,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let color = textureSample(t, s, in.uv);
     let dim = vec4<f32>(color.rgb * DIM_FACTOR, 1.0);
     var base: vec4<f32>;
-    if (u.has_selection == 0u) {
+    if u.has_selection == 0u {
         base = dim;
     } else {
         let inside = all(in.uv >= u.selection_min) && all(in.uv <= u.selection_max);
@@ -218,18 +215,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let hi = u.selection_max + hpx;
         let in_y_strip = in.uv.y >= lo.y && in.uv.y <= hi.y;
         let in_x_strip = in.uv.x >= lo.x && in.uv.x <= hi.x;
-        let near_left   = in.uv.x >= u.selection_min.x - hpx.x && in.uv.x <= u.selection_min.x + hpx.x;
-        let near_right  = in.uv.x >= u.selection_max.x - hpx.x && in.uv.x <= u.selection_max.x + hpx.x;
-        let near_top    = in.uv.y >= u.selection_min.y - hpx.y && in.uv.y <= u.selection_min.y + hpx.y;
+        let near_left = in.uv.x >= u.selection_min.x - hpx.x && in.uv.x <= u.selection_min.x + hpx.x;
+        let near_right = in.uv.x >= u.selection_max.x - hpx.x && in.uv.x <= u.selection_max.x + hpx.x;
+        let near_top = in.uv.y >= u.selection_min.y - hpx.y && in.uv.y <= u.selection_min.y + hpx.y;
         let near_bottom = in.uv.y >= u.selection_max.y - hpx.y && in.uv.y <= u.selection_max.y + hpx.y;
-        let on_edge =
-            (((u.edges & 1u) != 0u) && near_left   && in_y_strip) ||
-            (((u.edges & 2u) != 0u) && near_right  && in_y_strip) ||
-            (((u.edges & 4u) != 0u) && near_top    && in_x_strip) ||
+        let on_edge = (((u.edges & 1u) != 0u) && near_left && in_y_strip) ||
+            (((u.edges & 2u) != 0u) && near_right && in_y_strip) ||
+            (((u.edges & 4u) != 0u) && near_top && in_x_strip) ||
             (((u.edges & 8u) != 0u) && near_bottom && in_x_strip);
-        if (on_edge) {
+        if on_edge {
             base = TEXT_COLOR;
-        } else if (inside) {
+        } else if inside {
             base = color;
         } else {
             base = dim;
@@ -238,7 +234,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     // overlay tooltip on top
     let tt = tooltip_color(in.uv);
-    if (tt.a == 0.0) {
+    if tt.a == 0.0 {
         return base;
     }
     // straight over composite (TEXT_COLOR is opaque, TOOLTIP_BG is 0.85)

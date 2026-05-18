@@ -1,14 +1,5 @@
-//! Wayland-side toplevel enumeration for the picker's window-mode.
-//!
-//! No portable wayland protocol exposes window bounds, so every backend
-//! here is compositor-specific. Today: Hyprland (over its IPC socket).
-//! Sway/KDE/etc. would slot in as parallel impls behind the same
-//! [`WindowSource`] trait.
-//!
-//! Per the project's parity rule (see memory:feedback-cross-platform-parity),
-//! when no backend matches we return `None` from [`detect`] and the picker
-//! silently degrades window-mode to a no-op — never a crash, never a
-//! confusing partial feature.
+//! Compositor-specific toplevel enumeration. Today: Hyprland over its
+//! IPC socket. Sway / KDE / etc. would land as parallel impls.
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -20,24 +11,17 @@ use serde::Deserialize;
 
 use crate::picker::toplevels::{WindowRect, WindowSource};
 
-/// Subset of Hyprland's `j/clients` JSON we actually read. Everything else
-/// (pid, workspace, address, …) is ignored by serde.
+/// Subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
+/// logical pixels (= our VD coords). `focusHistoryID == 0` is topmost.
 #[derive(Deserialize)]
 struct HyprClient {
-    /// `[x, y]` in compositor logical pixels — same coord space as VD.
     at: [i32; 2],
-    /// `[w, h]` in compositor logical pixels.
     size: [i32; 2],
-    /// Wayland app_id (or X11 WM_CLASS for xwayland clients).
     class: String,
     title: String,
-    /// True when the client is on a workspace currently shown on a monitor.
     visible: bool,
-    /// True when the surface is mapped (has a buffer attached).
     mapped: bool,
-    /// True for special-workspace clients hidden off-screen, etc.
     hidden: bool,
-    /// 0 = most-recently focused. We sort ascending → topmost-first.
     #[serde(rename = "focusHistoryID")]
     focus_history_id: i64,
 }
@@ -56,14 +40,12 @@ impl HyprlandSource {
         Ok(Self { socket_path: path })
     }
 
-    /// Round-trip a command on Hyprland's request socket. The compositor
-    /// closes the connection after responding, so we just read to EOF.
     fn query(&self, cmd: &str) -> Result<Vec<u8>> {
         let mut stream = UnixStream::connect(&self.socket_path)
             .with_context(|| format!("connecting to {}", self.socket_path.display()))?;
         stream.write_all(cmd.as_bytes())?;
-        // half-close so the server flushes even on older versions that
-        // wait for EOF instead of parsing the command eagerly
+        // half-close - some older Hyprland versions wait for EOF before
+        // parsing the command instead of consuming eagerly
         let _ = stream.shutdown(Shutdown::Write);
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf)?;
@@ -95,18 +77,16 @@ impl WindowSource for HyprlandSource {
                 )
             })
             .collect();
-        // Hyprland reports `focusHistoryID` with 0 = most-recently focused.
-        // For tiled clients there's no overlap so the order is cosmetic; for
-        // floating clients (and fullscreen-over-tiled), most-recently-focused
-        // is the natural "what the user sees on top."
+        // ascending focus-history id -> topmost-first. Cosmetic for tiled
+        // clients (no overlap); meaningful for floating + fullscreen.
         paired.sort_by_key(|(id, _)| *id);
         Ok(paired.into_iter().map(|(_, r)| r).collect())
     }
 }
 
-/// Returns a `HyprlandSource` iff `HYPRLAND_INSTANCE_SIGNATURE` is set in
-/// the environment (which Hyprland always sets for its clients).
 pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
     let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    HyprlandSource::new(&instance).ok().map(|s| Box::new(s) as Box<dyn WindowSource>)
+    HyprlandSource::new(&instance)
+        .ok()
+        .map(|s| Box::new(s) as Box<dyn WindowSource>)
 }

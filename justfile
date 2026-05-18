@@ -49,7 +49,7 @@ test:
 run *ARGS:
     cargo run -- {{ARGS}}
 
-# Interactive picker → clipboard (most common dev loop).
+# Interactive picker -> clipboard (most common dev loop).
 pick:
     cargo run --quiet -- -r -c
 
@@ -64,11 +64,11 @@ pick-debug:
 daemon:
     cargo run -- daemon
 
-# Kill any running daemon. No-op if none.
+# Kill any running daemon
 daemon-kill:
-    @pkill -f "awrf daemon" && echo "killed stale daemon" || echo "no daemon running"
+    @pkill -f "[a]wrf daemon" && echo "killed stale daemon" || echo "no daemon running"
 
-# Restart the daemon (use after rebuilding — stale daemons serve old code).
+# Restart the daemon (use after rebuilding - stale daemons serve old code).
 daemon-restart: daemon-kill daemon
 
 
@@ -78,11 +78,11 @@ daemon-restart: daemon-kill daemon
 profile *ARGS: profile-build
     samply record ./target/release-debug/awrf {{ARGS}}
 
-# samply on the common dev path (picker → clipboard).
+# samply on the common dev path (picker -> clipboard).
 profile-pick: profile-build
     samply record ./target/release-debug/awrf -r -c
 
-# samply on a no-flag full-desktop capture → file.
+# samply on a no-flag full-desktop capture -> file.
 profile-shoot: profile-build
     samply record ./target/release-debug/awrf -o /tmp/snap-profile.png
 
@@ -90,7 +90,7 @@ profile-shoot: profile-build
 profile-region RECT: profile-build
     samply record ./target/release-debug/awrf -r {{RECT}} -o /tmp/snap-profile.png
 
-# Cold-start end-to-end latency (no daemon — full process spin-up each run).
+# Cold-start end-to-end latency (no daemon - full process spin-up each run).
 bench-cold: release
     hyperfine --warmup 2 --runs 10 './target/release/awrf -o /tmp/snap-bench.png'
 

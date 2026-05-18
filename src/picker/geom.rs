@@ -21,8 +21,8 @@ pub(crate) struct Modifiers {
 /// in VD coords) under the active modifiers:
 ///
 /// - default: `drag_start` is one corner, `drag_raw_end` is the other.
-/// - `shift`: 1:1 square — the longer axis sets the side length.
-/// - `alt`  : from center — `drag_start` is the rect's center; the cursor
+/// - `shift`: 1:1 square - the longer axis sets the side length.
+/// - `alt`  : from center - `drag_start` is the rect's center; the cursor
 ///   delta is the half-extent, so dragging out in one direction also expands
 ///   the opposite direction.
 /// - `shift + alt`: centered square.
@@ -42,7 +42,7 @@ pub(crate) fn selection_corners(
     if mods.shift {
         // axis-of-larger-magnitude wins; the other axis matches its length.
         // signum_or_one keeps a sensible direction when the user drags purely
-        // along one axis (zero on the other) — fall back to +1 instead of 0
+        // along one axis (zero on the other) - fall back to +1 instead of 0
         // so the square has nonzero extent on both sides.
         let signum_or_one = |v: f64| if v == 0.0 { 1.0 } else { v.signum() };
         let abs_dx = dx.abs();
@@ -90,10 +90,18 @@ pub(super) fn local_uv_for_selection(
     // it's clipped at the monitor boundary and would visually duplicate
     // against the neighbouring monitor's matching side
     let mut edges = 0u32;
-    if sel_min_x >= mon_x { edges |= 1; }
-    if sel_max_x <= mon_x + mon_w { edges |= 2; }
-    if sel_min_y >= mon_y { edges |= 4; }
-    if sel_max_y <= mon_y + mon_h { edges |= 8; }
+    if sel_min_x >= mon_x {
+        edges |= 1;
+    }
+    if sel_max_x <= mon_x + mon_w {
+        edges |= 2;
+    }
+    if sel_min_y >= mon_y {
+        edges |= 4;
+    }
+    if sel_max_y <= mon_y + mon_h {
+        edges |= 8;
+    }
 
     Some(LocalSelection {
         min_uv: ((lo_x / mon_w) as f32, (lo_y / mon_h) as f32),
@@ -101,4 +109,3 @@ pub(super) fn local_uv_for_selection(
         edges_mask: edges,
     })
 }
-

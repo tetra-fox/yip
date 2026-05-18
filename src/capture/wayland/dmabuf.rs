@@ -53,7 +53,7 @@ impl Bindings {
     /// failures, dispatch errors) still propagate as `Err`.
     ///
     /// `driver_modifiers` queries the vulkan driver's supported modifier
-    /// list for a given DRM fourcc — passed in rather than computed inside
+    /// list for a given DRM fourcc - passed in rather than computed inside
     /// because we don't have a wgpu Device handle here. Implementation:
     /// see `crate::capture::dmabuf::driver_supported_modifiers`.
     pub fn capture_outputs_dmabuf(
@@ -231,7 +231,7 @@ impl Bindings {
                 (),
             );
             params.destroy();
-            // wayland dupped the fd internally — drop ours now
+            // wayland dupped the fd internally - drop ours now
             drop(fd_for_wayland);
             // gbm BO bookkeeping no longer needed: the compositor (via its
             // wl_buffer dup) and `fd_for_import` are both independent
@@ -293,7 +293,7 @@ impl Bindings {
             event_queue.blocking_dispatch(state)?;
         }
         // capture-side failure (compositor rejected our dmabuf) is recoverable
-        // — tear down and let the caller fall back to shm. only protocol-level
+        // - tear down and let the caller fall back to shm. only protocol-level
         // failures bail.
         for p in &per_capture {
             if let Some(reason) = state.sessions[&p.id].failed {

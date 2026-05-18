@@ -39,7 +39,7 @@ pub(crate) fn connect() -> io::Result<Stream> {
 
 /// Bind the daemon listener. Unlinks any stale socket file from a prior
 /// run, locks down to user-only perms. Does not protect against two
-/// concurrent daemons starting — last writer wins; the earlier daemon's
+/// concurrent daemons starting - last writer wins; the earlier daemon's
 /// socket becomes orphaned but its process keeps running.
 pub(crate) fn listen() -> Result<Listener> {
     let path = endpoint_path();
@@ -50,7 +50,7 @@ pub(crate) fn listen() -> Result<Listener> {
     Ok(listener)
 }
 
-/// Best-effort post-exit cleanup. Errors are ignored — the socket file
+/// Best-effort post-exit cleanup. Errors are ignored - the socket file
 /// will be cleaned up on the next daemon start either way.
 pub(crate) fn cleanup() {
     let _ = std::fs::remove_file(endpoint_path());

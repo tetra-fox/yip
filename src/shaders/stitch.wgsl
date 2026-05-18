@@ -38,7 +38,7 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Force opaque alpha: XRGB / XBGR sources have an undefined X byte that
-    // the dmabuf import samples as alpha — most compositors fill it with 0xff
+    // the dmabuf import samples as alpha - most compositors fill it with 0xff
     // but the spec doesn't require it. The shm path explicitly sets alpha to
     // 0xff during the CPU swizzle (see decode_to_rgba in wayland.rs); this
     // matches that behavior for the dmabuf path. Screenshots are always

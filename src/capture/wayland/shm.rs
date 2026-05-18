@@ -1,6 +1,6 @@
 //! SHM (`wl_shm`) capture path: allocates a CPU-side memfd per output, asks
 //! the compositor to memcpy frames into it, then converts each output's
-//! buffer to RGBA on a rayon pool. Slower than the dmabuf path (forced GPU→
+//! buffer to RGBA on a rayon pool. Slower than the dmabuf path (forced GPU->
 //! CPU readback in the compositor), but works on every compositor that
 //! implements `ext-image-copy-capture-v1` and needs no driver bits.
 
@@ -126,7 +126,7 @@ impl Bindings {
         // decode is ~3-5ms on its own thread; multi-monitor goes from
         // sum(per-monitor) to roughly max(per-monitor) wall time.
         // per_capture is built in the same order as `outputs`, so the slice
-        // index is the output index — no separate id->index lookup needed.
+        // index is the output index - no separate id->index lookup needed.
         let y_inverts: Vec<bool> = per_capture
             .iter()
             .map(|p| {
@@ -210,7 +210,7 @@ fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
 
 /// Convert a compositor shm buffer to RGBA. wl_shm formats are little-endian
 /// so the in-memory byte order is the reverse of the format name (Argb8888
-/// → B, G, R, A in memory). Hoisting the format branch out of the per-pixel
+/// -> B, G, R, A in memory). Hoisting the format branch out of the per-pixel
 /// loop turns the inner body into one of four tight loops LLVM can
 /// auto-vectorize on a 33MB buffer.
 fn decode_to_rgba(

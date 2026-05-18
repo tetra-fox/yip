@@ -32,9 +32,7 @@ use crate::image::Picture;
 use crate::picker::OutputCapture;
 use crate::picker::render::Prewarmed;
 
-/// State carried through the wayland event queue. Module-private — callers
-/// outside [`crate::capture::wayland`] interact with [`WaylandCapturer`]
-/// instead.
+/// Event-queue state. Module-private — outside callers use [`WaylandCapturer`].
 #[derive(Default)]
 pub(super) struct State {
     pub(super) sessions: HashMap<u32, SessionState>,
@@ -43,9 +41,8 @@ pub(super) struct State {
 }
 
 impl State {
-    /// Snapshot of internal wayland output records that have finished
-    /// advertising (wl_output Done + non-zero xdg_output logical size).
-    /// Sorted by `global_name` for stable order across calls.
+    /// Fully-advertised outputs (wl_output Done + non-zero xdg_output size),
+    /// sorted by global_name for stable order.
     pub(super) fn ready_outputs(&self) -> Vec<WaylandOutput> {
         let mut o: Vec<WaylandOutput> = self
             .outputs
@@ -63,11 +60,11 @@ pub(super) struct SessionState {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) formats: Vec<wl_shm::Format>,
-    /// `(fourcc, modifiers)` pairs from compositor `DmabufFormat` events.
-    /// Empty if the compositor never sent any (i.e. dmabuf path unavailable).
+    /// `(fourcc, modifiers)` from compositor `DmabufFormat` events.
+    /// Empty → dmabuf path unavailable.
     pub(super) dmabuf_formats: Vec<(u32, Vec<u64>)>,
-    /// dev_t of the DRM node the compositor wants us to allocate on, decoded
-    /// from the `DmabufDevice` event's byte payload.
+    /// dev_t of the DRM node the compositor wants us to allocate on
+    /// (decoded from `DmabufDevice`'s byte payload).
     pub(super) dmabuf_device: Option<u64>,
     pub(super) done: bool,
     pub(super) transform: Option<wl_output::Transform>,
@@ -75,10 +72,9 @@ pub(super) struct SessionState {
     pub(super) failed: Option<FailureReason>,
 }
 
-/// Wayland-internal output record. Holds the live `WlOutput` / `ZxdgOutputV1`
-/// handles plus the data fields populated by their respective `Dispatch`
-/// callbacks. Module-private — the public face is the neutral
-/// [`crate::capture::OutputInfo`], produced via [`WaylandOutput::to_neutral`].
+/// Module-private mirror of [`crate::capture::OutputInfo`] that also
+/// holds the live wl_output / xdg_output proxies. Project to neutral
+/// via [`WaylandOutput::to_neutral`].
 #[derive(Clone)]
 pub(super) struct WaylandOutput {
     pub(super) global_name: u32,
@@ -88,8 +84,8 @@ pub(super) struct WaylandOutput {
     pub(super) logical_width: i32,
     pub(super) logical_height: i32,
     pub(super) output: wl_output::WlOutput,
-    // proxy held to keep the xdg_output object alive for the duration of the run;
-    // events flow into logical_* fields via Dispatch
+    /// Held to keep the xdg_output proxy alive; events flow into
+    /// `logical_*` via Dispatch.
     #[allow(dead_code)]
     xdg_output: ZxdgOutputV1,
     done: bool,
@@ -124,27 +120,22 @@ impl WaylandOutput {
     }
 }
 
-/// Owned handles to the compositor globals we need. Module-private —
+/// Owned handles to the compositor globals we need. Module-private -
 /// callers go through [`WaylandCapturer`].
 struct Bindings {
     pub(super) shm: wl_shm::WlShm,
     pub(super) source_mgr: ExtOutputImageCaptureSourceManagerV1,
     pub(super) capture_mgr: ExtImageCopyCaptureManagerV1,
-    /// `None` if the compositor doesn't expose linux-dmabuf-v1; the
-    /// zero-copy dmabuf capture path is then unavailable and callers fall
-    /// back to the shm path.
+    /// `None` if the compositor doesn't expose linux-dmabuf-v1 (→ shm only).
     pub(super) linux_dmabuf: Option<ZwpLinuxDmabufV1>,
     pub(super) qh: QueueHandle<State>,
 }
 
-/// The wayland implementation of [`crate::capture::Capturer`]. Owns every
-/// wayland resource (connection, event queue, protocol handles,
-/// per-output state) privately — the trait surface is fully neutral.
+/// Wayland [`crate::capture::Capturer`]. Owns the connection, event queue,
+/// protocol handles, and per-output state behind the trait.
 pub struct WaylandCapturer {
-    // kept alive for the duration of the capturer; sctk-style globals
-    // hold references to it via Arc, so dropping this last would dangle.
-    // Held as `_` because we don't dispatch on the raw connection — the
-    // event_queue is what we poll. We just need it to outlive the queue.
+    // sctk globals Arc-hold this; must outlive the event queue, so just
+    // own it here. Not directly dispatched against.
     _conn: Connection,
     bindings: Bindings,
     state: State,
@@ -152,11 +143,7 @@ pub struct WaylandCapturer {
 }
 
 impl WaylandCapturer {
-    /// Connect to the running wayland compositor and bind every global
-    /// awrf needs (capture managers, optional dmabuf, xdg-output).
-    /// Blocks briefly waiting for the initial wl_output + xdg_output
-    /// roundtrip so [`Self::ready_outputs`] returns a usable list on
-    /// first call.
+    /// Connect, bind globals, and roundtrip until outputs are advertised.
     pub fn new() -> Result<Self> {
         let conn = Connection::connect_to_env()
             .context("WAYLAND_DISPLAY not set or compositor unreachable")?;
@@ -169,9 +156,8 @@ impl WaylandCapturer {
         })
     }
 
-    /// Look up our internal wayland records for each requested neutral
-    /// output. Errors if a stale id is passed (e.g. an output hot-unplugged
-    /// between the caller reading `ready_outputs` and calling capture).
+    /// Neutral id → wayland record. Errors on stale ids (hot-unplug between
+    /// `ready_outputs` and capture).
     fn resolve(&self, outputs: &[OutputInfo]) -> Result<Vec<WaylandOutput>> {
         outputs
             .iter()
@@ -263,10 +249,8 @@ impl crate::capture::Capturer for WaylandCapturer {
     }
 }
 
-/// Bind all required globals, enumerate outputs, and wait for full layout
-/// info from xdg-output. Returns the bindings + the event-queue state the
-/// caller dispatches against. Outputs are then accessible via
-/// [`State::ready_outputs`].
+/// Bind globals + roundtrip until every wl_output has its xdg-output
+/// layout. Outputs are then accessible via [`State::ready_outputs`].
 fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<State>)> {
     let (globals, mut event_queue) = registry_queue_init::<State>(conn)?;
     let qh = event_queue.handle();
@@ -285,7 +269,7 @@ fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<State>)> {
     )?;
     // v3 gives us `add(fd, plane, offset, stride, mod_hi, mod_lo)` + the
     // (deprecated since v4) per-device format/modifier events we don't need
-    // here — the per-session DmabufFormat/DmabufDevice events tell us what
+    // here - the per-session DmabufFormat/DmabufDevice events tell us what
     // we want. Optional: missing dmabuf-v1 just means we use the shm path.
     let linux_dmabuf: Option<ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=4, ()).ok();
     let xdg_output_mgr: ZxdgOutputManagerV1 = globals.bind(&qh, 1..=3, ()).context(

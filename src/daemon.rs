@@ -1,7 +1,7 @@
 //! IPC daemon. The server holds a long-lived capture backend and warmed
 //! wgpu state across invocations; the client forwards a parsed [`Cli`]
 //! over a [`transport`]-supplied stream and prints the daemon's
-//! stdout/stderr verbatim. Manual lifecycle — start with `awrf
+//! stdout/stderr verbatim. Manual lifecycle - start with `awrf
 //! daemon`, stop with SIGTERM. Falls back to in-process when no daemon
 //! is reachable, so daemon-less use is unchanged.
 
@@ -45,11 +45,8 @@ impl Response {
     }
 }
 
-const BINCODE_CFG: bincode::config::Configuration = bincode::config::standard();
-
 pub(crate) fn write_msg<W: Write, T: Serialize>(stream: &mut W, value: &T) -> Result<()> {
-    let bytes = bincode::serde::encode_to_vec(value, BINCODE_CFG)
-        .map_err(|e| anyhow!("encode: {e}"))?;
+    let bytes = postcard::to_allocvec(value).map_err(|e| anyhow!("encode: {e}"))?;
     let len = u32::try_from(bytes.len()).context("message too large for u32 length prefix")?;
     stream.write_all(&len.to_le_bytes())?;
     stream.write_all(&bytes)?;
@@ -61,7 +58,7 @@ pub(crate) fn read_msg<R: Read, T: for<'de> Deserialize<'de>>(stream: &mut R) ->
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf)?;
     let len = u32::from_le_bytes(len_buf) as usize;
-    // sanity bound — most messages are tiny (request) or summary-text-sized,
+    // sanity bound - most messages are tiny (request) or summary-text-sized,
     // but the picker stdout-mode response carries raw PNG bytes for the
     // selected region. 256MB covers a 7K-wide selection at ~30B/pixel
     // worst-case encode; anything bigger is a corrupt or hostile client.
@@ -70,7 +67,5 @@ pub(crate) fn read_msg<R: Read, T: for<'de> Deserialize<'de>>(stream: &mut R) ->
     }
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf)?;
-    let (value, _) = bincode::serde::decode_from_slice(&buf, BINCODE_CFG)
-        .map_err(|e| anyhow!("decode: {e}"))?;
-    Ok(value)
+    postcard::from_bytes(&buf).map_err(|e| anyhow!("decode: {e}").into())
 }

@@ -19,7 +19,7 @@ use image::{Destination, output_summary, write_outputs};
 /// coords) reaches `FromStr`. The downside: clap also greedily consumes the
 /// next token as `-r`'s value when it's `-c`, `-d 0`, etc. A real region
 /// value always contains commas (`x,y,w,h`), so if `-r` is followed by a
-/// hyphen-prefixed token with no comma, it's another flag — inject an empty
+/// hyphen-prefixed token with no comma, it's another flag - inject an empty
 /// value to keep `-r` bare (Pick mode) and leave the following flag intact.
 fn bare_region_before_flag(argv: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(argv.len() + 1);
@@ -53,7 +53,7 @@ fn main() -> Result<()> {
     // says where to capture from). Combining them is ambiguous, so reject.
     if cli.display.is_some() && matches!(cli.region, Some(RegionArg::Explicit(_))) {
         bail!(
-            "-d and explicit -r can't be combined — the region already \
+            "-d and explicit -r can't be combined - the region already \
              specifies what to capture (it can span any displays the rect \
              intersects). drop -d, or use -r without a value to pick interactively."
         );
@@ -74,7 +74,7 @@ fn main() -> Result<()> {
     }
     // expand strftime in the output path (`snap-%Y%m%d-%H%M%S.png` etc) so
     // hotkey users can produce timestamped filenames without wrapping in a
-    // shell. `%` not followed by a valid spec → jiff returns Err, which we
+    // shell. `%` not followed by a valid spec -> jiff returns Err, which we
     // surface so the user gets a clear message instead of a corrupted path.
     if let Some(p) = cli.output_file_path()
         && p.to_string_lossy().contains('%')
@@ -105,12 +105,7 @@ fn main() -> Result<()> {
         for o in &outputs {
             eprintln!(
                 "[diag] output id={} name={:?} logical_pos=({},{}) logical_size={}x{}",
-                o.id,
-                o.name,
-                o.logical_x,
-                o.logical_y,
-                o.logical_width,
-                o.logical_height,
+                o.id, o.name, o.logical_x, o.logical_y, o.logical_width, o.logical_height,
             );
         }
     }
@@ -119,16 +114,11 @@ fn main() -> Result<()> {
         Some(p) => Some(p.wait()?),
         None => None,
     };
-    let picture = match picker::produce_picture(
-        &cli,
-        capturer.as_mut(),
-        warmed.as_ref(),
-        &outputs,
-        None,
-    )? {
-        Some(p) => p,
-        None => std::process::exit(1),
-    };
+    let picture =
+        match picker::produce_picture(&cli, capturer.as_mut(), warmed.as_ref(), &outputs, None)? {
+            Some(p) => p,
+            None => std::process::exit(1),
+        };
 
     let dest = Destination::from_cli(&cli);
     let stdout = std::io::stdout();
@@ -138,10 +128,9 @@ fn main() -> Result<()> {
         cli.clipboard,
         std::io::BufWriter::new(stdout.lock()),
     )?;
-    // summary always goes to stderr — keeps stdout clean for piping
+    // summary always goes to stderr - keeps stdout clean for piping
     // regardless of destination (matters most for stdout-mode where stdout
     // is binary PNG, but consistency is worth it for the other modes too).
     eprintln!("{}", output_summary(&picture, dest.as_ref(), cli.clipboard));
     Ok(())
 }
-

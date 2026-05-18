@@ -3,7 +3,7 @@
 //! destination texture, reads it back as RGBA bytes.
 //!
 //! Used in three places:
-//! - The picker (drag-release → final selection).
+//! - The picker (drag-release -> final selection).
 //! - The no-flag full-desktop capture (bounding box across all displays).
 //! - Explicit `-r x,y,w,h` region capture (may span monitors).
 //!
@@ -22,12 +22,12 @@ use crate::image::Picture;
 use super::render::{Prewarmed, save_pipeline_cache};
 use super::{OutputCapture, OutputSource};
 
-/// Drags smaller than this in either axis are treated as a misclick — the
+/// Drags smaller than this in either axis are treated as a misclick - the
 /// picker keeps running rather than emitting a near-zero-pixel region.
 const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
 
 /// `pub(super)` so [`super::render::pipeline_cache_path`] can hash this
-/// alongside the picker shader — the on-disk pipeline cache must invalidate
+/// alongside the picker shader - the on-disk pipeline cache must invalidate
 /// when either shader's source changes.
 pub(super) const STITCH_SHADER: &str = include_str!("../shaders/stitch.wgsl");
 
@@ -142,7 +142,7 @@ pub(super) fn build_stitch_resources(
         label: Some("stitch"),
         source: wgpu::ShaderSource::Wgsl(STITCH_SHADER.into()),
     });
-    // nearest-neighbor matches the prior CPU `floor()` indexing — sharp, no
+    // nearest-neighbor matches the prior CPU `floor()` indexing - sharp, no
     // smoothing across per-monitor sub-rect boundaries.
     let stitch_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("stitch"),
@@ -328,7 +328,10 @@ pub(crate) fn gpu_stitch(
         .placements
         .iter()
         .enumerate()
-        .filter_map(|(i, p)| p.logical_intersects(min_x, min_y, max_x, max_y).then_some(i))
+        .filter_map(|(i, p)| {
+            p.logical_intersects(min_x, min_y, max_x, max_y)
+                .then_some(i)
+        })
         .collect();
     if intersecting.is_empty() {
         return Ok(None);
@@ -448,7 +451,7 @@ fn stitch_one_tile(
         let clip_y_bot = 1.0 - (dst_y1 / tile_h as f64) * 2.0;
 
         // u = (vd_offset_into_monitor * physical_per_logical) / physical_size
-        // = vd_offset_into_monitor / logical_size — physical and the scale
+        // = vd_offset_into_monitor / logical_size - physical and the scale
         // factor cancel out, so we just divide by logical width/height
         let u_left = (ix0 - cx) / cw;
         let u_right = (ix1 - cx) / cw;
@@ -568,7 +571,7 @@ fn stitch_one_tile(
     let row_bytes = (tile_w as usize) * 4;
     let src_stride = bpr as usize;
     // Fast path: single contiguous tile (no wgpu padding, no column offset,
-    // dst stride matches row width) → one bulk memcpy. Common case at 4K-
+    // dst stride matches row width) -> one bulk memcpy. Common case at 4K-
     // and 8K-wide tiles where width%64 == 0 so bpr aligns to 256 naturally.
     let tile_h_usize = tile_h as usize;
     let start = target.row_start * target.row_stride_bytes + target.col_offset_bytes;

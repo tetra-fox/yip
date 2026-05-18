@@ -11,13 +11,9 @@ use super::stitch::{
     STITCH_SHADER, StitchCtx, StitchResources, build_stitch_resources, upload_screenshots,
 };
 
-/// Raw handles + initial size for one backend-created window. Communicated
-/// through `raw-window-handle`'s neutral types so the same wgpu setup works
-/// on every backend — Linux feeds `WaylandDisplayHandle` + `WaylandWindowHandle`,
-/// a future Windows backend would feed `WindowsDisplayHandle` +
-/// `Win32WindowHandle`. `render.rs` creates a `wgpu::Surface` from these and
-/// owns it for the lifetime of the picker session — the backend MUST keep
-/// the underlying native surface alive for at least that long.
+/// Backend-supplied raw handles for one picker window. The backend MUST
+/// keep the native surface (wl_surface / HWND / etc.) alive for the
+/// picker session.
 pub(crate) struct BackendSurface {
     pub(crate) display_handle: RawDisplayHandle,
     pub(crate) window_handle: RawWindowHandle,
@@ -26,29 +22,21 @@ pub(crate) struct BackendSurface {
     pub(crate) placement_index: usize,
 }
 
-/// wgpu objects that can be created without a window. Built on a background
-/// thread by [`crate::picker::start_prewarm`] so the ~30-80ms vulkan-loader +
-/// adapter selection runs in parallel with the capture-backend setup + first
-/// capture.
+/// Windowless wgpu state, built off-thread by [`crate::picker::start_prewarm`].
 pub(crate) struct Prewarmed {
     pub(super) instance: wgpu::Instance,
     pub(super) adapter: wgpu::Adapter,
-    // visible crate-wide so the dmabuf path in main.rs can clone the device
-    // for the driver-modifier query before handing Prewarmed to the picker.
+    // crate-visible so the dmabuf modifier query can clone the device.
     pub(crate) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
-    /// Driver-side pipeline cache loaded from disk if available; `None` on
-    /// adapters that don't support the `PIPELINE_CACHE` feature or when the
-    /// cache dir is unwritable. Pass into pipeline creates to skip SPIR-V→
-    /// machine-code compilation on subsequent runs.
+    /// Persisted driver pipeline cache; `None` if unsupported or unwritable.
     pub(super) pipeline_cache: Option<wgpu::PipelineCache>,
 }
 
 pub(crate) fn prewarm() -> Result<Prewarmed> {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(
-            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-        );
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -58,30 +46,22 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
             .await
             .context("no compatible gpu adapter found")?;
 
-        // Request PIPELINE_CACHE if the adapter supports it — lets us persist
-        // driver-compiled pipelines to disk across runs, skipping ~1-3ms of
-        // SPIR-V→machine-code compilation per pipeline on warm starts.
+        // PIPELINE_CACHE: persist driver-compiled pipelines across runs.
         let mut required_features = wgpu::Features::empty();
         if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
             required_features |= wgpu::Features::PIPELINE_CACHE;
         }
-        // request the adapter's full limits (in particular max_texture_dimension_2d:
-        // wgpu's downlevel default is 8192, but desktop GPUs typically allow
-        // 16384+ which we need for big stitch outputs)
+        // Full adapter limits — need max_texture_dimension_2d > 8192 for
+        // big stitch outputs (wgpu's downlevel default is too low).
         let device_desc = wgpu::DeviceDescriptor {
             required_features,
             required_limits: adapter.limits(),
             ..Default::default()
         };
 
-        // On Linux: try the hal-level path that lets us push extra device
-        // extensions (specifically VK_EXT_image_drm_format_modifier so the
-        // dmabuf capture path can import tiled buffers). On non-vulkan
-        // backends or if the extension isn't supported, fall through to
-        // wgpu's normal request. On Windows (d3d12) we go straight to
-        // request_device — the equivalent zero-copy capture path there
-        // uses NT shared handles which import natively without any wgpu-hal
-        // extension surgery.
+        // Linux: open via wgpu-hal so we can push VK_EXT_image_drm_format_modifier
+        // for tiled-dmabuf import. Windows (d3d12) and non-Linux skip this —
+        // NT shared handles import natively.
         #[cfg(target_os = "linux")]
         let extended = try_open_device_with_dmabuf_modifier(&adapter, &device_desc);
         #[cfg(not(target_os = "linux"))]
@@ -104,12 +84,9 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
     })
 }
 
-/// Stable per-(adapter, shader-set) cache filename. Includes:
-/// - wgpu's adapter key (vendor/device/backend identity)
-/// - hash of all shader sources + a schema tag bumped manually when pipeline
-///   create-info shape changes meaningfully (e.g., blend states, formats).
-///
-/// Returns `None` if no cache dir is resolvable.
+/// Stable per-(adapter, shader-set) cache file. `None` if no cache dir.
+/// Bump the `"v1"` schema tag below when pipeline create-info (formats,
+/// blend, topology) changes in a way that invalidates the on-disk cache.
 fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
     let adapter_key = wgpu::util::pipeline_cache_key(&adapter.get_info())?;
@@ -127,7 +104,9 @@ fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?
         .join(crate::NAME);
     let _ = std::fs::create_dir_all(&cache_dir);
-    Some(cache_dir.join(format!("pipeline-cache-{adapter_key}-{shader_hash:016x}.bin")))
+    Some(cache_dir.join(format!(
+        "pipeline-cache-{adapter_key}-{shader_hash:016x}.bin"
+    )))
 }
 
 /// Try to build a `PipelineCache` from a previously-saved file. Returns
@@ -156,25 +135,19 @@ fn load_pipeline_cache(
     Some(cache)
 }
 
-/// Persist the current pipeline cache to disk. Call after pipelines are
-/// built so any new entries the driver added are saved. Best-effort:
-/// silently no-ops on any error (disk full, permission denied, etc.).
+/// Best-effort save (silent no-op on any error). Call after pipelines build.
 pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::Adapter) {
     let Some(data) = cache.get_data() else { return };
-    let Some(path) = pipeline_cache_path(adapter) else { return };
+    let Some(path) = pipeline_cache_path(adapter) else {
+        return;
+    };
     let _ = std::fs::write(&path, &data);
 }
 
-/// Open the wgpu device via the wgpu-hal vulkan path so we can add
-/// `VK_EXT_image_drm_format_modifier` to the enabled-extensions list.
-/// Returns `None` (callers fall back to `adapter.request_device`) when:
-/// - the active backend isn't vulkan, or
-/// - the extension isn't supported by this physical device.
-///
-/// The extension is the gate for importing tiled-modifier dmabufs (most
-/// compositors only advertise tiled, not LINEAR — see `dmabuf::import_to_wgpu`).
-/// Linux-only because dmabufs are; Windows uses d3d12 + NT shared handles
-/// which import natively (no wgpu-hal extension surgery needed).
+/// Open the device via wgpu-hal so we can push `VK_EXT_image_drm_format_modifier`.
+/// Returns `None` (→ caller uses `adapter.request_device`) when the backend
+/// isn't vulkan or the extension isn't supported. The extension is the gate
+/// for importing tiled-modifier dmabufs (most compositors advertise only tiled).
 #[cfg(target_os = "linux")]
 fn try_open_device_with_dmabuf_modifier(
     adapter: &wgpu::Adapter,
@@ -196,10 +169,12 @@ fn try_open_device_with_dmabuf_modifier(
             desc.required_features,
             &desc.required_limits,
             &memory_hints,
-            Some(Box::new(|args: wgpu::hal::vulkan::CreateDeviceCallbackArgs<'_, '_, '_>| {
-                args.extensions
-                    .push(ash::ext::image_drm_format_modifier::NAME);
-            })),
+            Some(Box::new(
+                |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs<'_, '_, '_>| {
+                    args.extensions
+                        .push(ash::ext::image_drm_format_modifier::NAME);
+                },
+            )),
         )
     };
     drop(hal_adapter);
@@ -230,40 +205,29 @@ pub(crate) struct PickerState {
     pub(crate) queue: wgpu::Queue,
     pub(super) pipeline: wgpu::RenderPipeline,
     pub(crate) windows: Vec<WindowState>,
-    /// VD coordinates throughout are compositor logical pixels (from xdg-output).
-    /// Each entry's physical/logical ratio is the per-monitor scale factor.
+    /// Coords throughout are compositor logical (VD) pixels from xdg-output.
     pub(crate) placements: Vec<OutputCapture>,
-    /// One view per placement (indexed parallel to `placements`). The view
-    /// holds an Arc to the underlying texture, so the textures stay alive
-    /// here. Cached to avoid recreating views per tile per monitor inside
-    /// the stitch loop.
+    /// One view per placement (parallel indexing). Cached to avoid
+    /// recreating views per tile per monitor in the stitch loop.
     screenshot_views: Vec<wgpu::TextureView>,
-    /// Stitch-only resources. Pipeline shares `bind_group_layout` with the
-    /// picker pipeline (same shape: texture + sampler + uniform); the
-    /// nearest-neighbor sampler avoids smoothing at sub-rect boundaries.
+    /// Stitch resources. `bind_group_layout` is shared with the picker
+    /// pipeline; nearest-neighbor sampler avoids softening at sub-rect seams.
     stitch_pipeline: wgpu::RenderPipeline,
     stitch_sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
     pub(super) drag_start: Option<(f64, f64)>,
-    /// OS cursor position in VD coords; the selection rect's active corner
-    /// during a drag. `None` until the first CursorMoved arrives.
+    /// Cursor in VD coords. `None` until the first CursorMoved.
     pub(super) cursor_vd: Option<(f64, f64)>,
     pub(super) modifiers: Modifiers,
-    /// Window-mode toplevels in z-order (topmost first). Empty when the
-    /// backend can't enumerate them — window-mode then falls back to
-    /// per-monitor selection.
+    /// Topmost-first. Empty → window-mode falls back to per-monitor.
     pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
-    /// Current picker sub-mode (drag-rectangle vs window-snap).
     pub(super) mode: PickerMode,
-    /// One-shot flag so we don't spam stderr when the user repeatedly
-    /// presses Space on a backend without a toplevel source.
+    /// One-shot stderr-hint flag for backends without a toplevel source.
     pub(super) window_mode_hint_shown: bool,
-    /// `None` if enigo init failed (compositor doesn't expose
-    /// virtual-pointer-v1) — arrow keys then silently no-op.
+    /// `None` if enigo init failed (no virtual-pointer-v1) → arrow keys
+    /// silently no-op.
     pub(super) os_warp: Option<enigo::Enigo>,
-    /// Windows pending a redraw. The input handler pushes into here when a
-    /// window's uniforms changed; the backend drains it between dispatches
-    /// and calls `render_window` for each.
+    /// Windows pending redraw. Push from input handler; drain between dispatches.
     pub(crate) dirty: Vec<usize>,
 }
 
@@ -300,7 +264,7 @@ impl PickerState {
     /// toplevel containing the cursor, falling back to the monitor under
     /// the cursor when no toplevel matches (or when no toplevel source is
     /// available at all). Returns `None` if the cursor is outside every
-    /// monitor — shouldn't happen in practice since the picker covers all
+    /// monitor - shouldn't happen in practice since the picker covers all
     /// outputs, but stays safe under hot-plug races.
     pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
         for w in &self.toplevels {
@@ -369,7 +333,7 @@ pub(super) struct Uniforms {
     pub(super) tooltip_count: u32,
     pub(super) tooltip_visible: u32,
     // 4 glyph ids packed per u32 (8 bits each, little-endian). Glyph id is
-    // an index into the shader's FONT table — see `encode_text` below.
+    // an index into the shader's FONT table - see `encode_text` below.
     pub(super) tooltip_glyphs: [u32; 4],
     // Physical pixels per font-bitmap pixel. CPU sets this to
     // `base_logical_size * (physical_size / logical_size)` so the tooltip
@@ -467,7 +431,7 @@ pub(crate) fn create_picker_state(
     };
 
     // Materialize each output as a wgpu Texture (shm upload or dmabuf import).
-    // Shared with the headless stitch path — see `upload_screenshots`.
+    // Shared with the headless stitch path - see `upload_screenshots`.
     let (placements, screenshot_views) = upload_screenshots(&device, &queue, captures)?;
 
     let mut windows: Vec<WindowState> = Vec::with_capacity(surfaces.len());
@@ -502,7 +466,7 @@ pub(crate) fn create_picker_state(
         });
 
         // prefer Mailbox: still vsynced (no tearing) but doesn't stall on
-        // vblank — newest submitted frame wins. saves ~1 frame of cursor->rect
+        // vblank - newest submitted frame wins. saves ~1 frame of cursor->rect
         // latency on every drag move. falls back to FIFO/AutoVsync when the
         // compositor doesn't expose wp_presentation (rare on modern wlroots).
         let present_mode = if surface_caps
@@ -558,34 +522,36 @@ pub(crate) fn create_picker_state(
         });
 
         if pipeline.is_none() {
-            pipeline = Some(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::REPLACE),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+            pipeline = Some(
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: None,
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_main"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(wgpu::BlendState::REPLACE),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: warmed.pipeline_cache.as_ref(),
                 }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: warmed.pipeline_cache.as_ref(),
-            }));
+            );
         }
 
         windows.push(WindowState {
@@ -600,7 +566,7 @@ pub(crate) fn create_picker_state(
 
     let pipeline = pipeline.context("no windows were created")?;
 
-    // both pipelines built — persist the (possibly updated) cache so the
+    // both pipelines built - persist the (possibly updated) cache so the
     // next process can skip recompilation
     if let Some(cache) = warmed.pipeline_cache.as_ref() {
         save_pipeline_cache(cache, &warmed.adapter);
@@ -674,4 +640,3 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
     surface_texture.present();
     Ok(())
 }
-

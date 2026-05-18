@@ -5,9 +5,6 @@ description = "lightweight gpu-accelerated screen capture"
 license = "GPL-3.0-only"
 edition = "2024"
 
-# Cross-platform dependencies. Crates that work the same on every supported
-# OS, or that ship platform-conditional code internally and need their
-# platform-specific features added via target-cfg blocks below.
 [dependencies]
 raw-window-handle = "0.6"
 mtpng = "0.4"
@@ -19,21 +16,12 @@ pollster = "0.4"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-bincode = { version = "2", features = ["serde"] }
-# `enigo` (cursor warp) and `arboard` (clipboard) are cross-platform crates,
-# but the wire-up to the host's input/clipboard system is feature-gated.
-# Declared featureless here; per-target features are added below.
+postcard = { version = "1", features = ["use-std"] }
+# featureless here; Wayland features added in the linux target block below.
 enigo = { version = "0.6", default-features = false }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 jiff = "0.2"
 
-# Linux-only dependencies. The wayland-client stack, gbm allocator,
-# vulkan-ash bindings (for dmabuf import), DRM fourcc table, memmap2 (for
-# the shm capture's memfd mapping), libc, and the Linux features of the
-# cross-platform crates above. None of these compile/work on Windows;
-# anything that imports them must live under `cfg(target_os = "linux")`
-# (today: `src/capture/wayland/`, `src/picker/wayland/`,
-# `src/capture/dmabuf.rs`, `src/daemon/transport/unix.rs`).
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
@@ -43,7 +31,7 @@ wayland-protocols = { version = "0.32", features = [
     "unstable",
 ] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-smithay-client-toolkit = "0.19"
+smithay-client-toolkit = "0.20"
 memmap2 = "0.9"
 libc = "0.2"
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
@@ -55,11 +43,7 @@ arboard = { version = "3", default-features = false, features = [
     "image-data",
 ] }
 
-# Windows-only dependencies. winit is the planned host for the future
-# Windows picker backend (transparent topmost HWND). enigo + arboard
-# don't need a Windows-specific feature flag — both crates compile their
-# win32 backends unconditionally on `cfg(windows)`, so the featureless
-# top-level declarations above are enough.
+# winit will host the future Windows picker backend (transparent topmost HWND).
 [target.'cfg(windows)'.dependencies]
 winit = "0.30"
 

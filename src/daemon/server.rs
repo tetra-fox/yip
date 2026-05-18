@@ -12,15 +12,11 @@ use super::transport;
 
 use super::{Request, Response, read_msg, write_msg};
 
-/// Cross-thread messages: socket worker → daemon main loop.
+/// Cross-thread messages: socket worker -> daemon main loop.
 enum DaemonMsg {
-    /// Sent immediately on socket accept, before the worker reads the request.
-    /// Lets the daemon kick off `capture_outputs` in parallel with the
-    /// worker's read+parse, so the actual Request handler can consume a cached
-    /// frame instead of waiting for the compositor's per-monitor copy
-    /// (~50-200ms typical, depending on backend + display count).
+    /// Sent on socket accept (before reading the request) so the daemon
+    /// can pre-capture in parallel with the worker's read+parse.
     Hint,
-    /// The parsed request. `respond` carries the response back to the worker.
     Request {
         req: Request,
         respond: SyncSender<Response>,
@@ -28,34 +24,23 @@ enum DaemonMsg {
 }
 
 struct DaemonApp {
-    /// Platform-abstract capture backend. Owns all wayland (or future
-    /// Windows) plumbing internally — daemon code only talks to it via
-    /// the [`Capturer`] trait.
     capturer: Box<dyn Capturer>,
-    // wgpu resources kept across requests; create_picker_state clones handles
     warmed: Prewarmed,
-    // pre-captured frames keyed by the output id list at capture time. The
-    // worker thread sends a Hint on accept so this fills while the worker is
-    // still reading the request; if the output set changes between Hint and
-    // Request (hot-plug), the snapshot mismatch invalidates the cache.
+    /// Hint-driven pre-capture; invalidated if the output set changes
+    /// between Hint and Request (hot-plug).
     cached: Option<CachedCapture>,
 }
 
 struct CachedCapture {
     outputs: Vec<OutputInfo>,
-    /// Per-output captures. May be `OutputSource::Dmabuf` (the common case,
-    /// zero-copy) or `OutputSource::Shm` (fallback on dmabuf-less
-    /// compositors). The picker / capture_full / capture_region paths accept
-    /// both; the single-display `-d X` path only accepts Shm and drops the
-    /// cache on miss.
+    /// Mixed Shm + Dmabuf. The stitch path accepts both; the `-d X` path
+    /// only consumes Shm entries and falls back to a fresh capture otherwise.
     captures: Vec<OutputCapture>,
 }
 
 impl DaemonApp {
-    /// Speculative pre-capture: triggered by the worker thread immediately on
-    /// socket accept. Captures all current outputs (dmabuf-preferred) so the
-    /// actual Request can consume a cached frame instead of paying the
-    /// compositor's copy cost.
+    /// Speculative pre-capture on socket accept. Subsequent Request
+    /// consumes the cached frame instead of paying the compositor copy.
     fn handle_hint(&mut self) {
         if self.cached.is_some() {
             return;
@@ -88,9 +73,6 @@ impl DaemonApp {
     }
 
     fn handle_request(&mut self, req: Request) -> Response {
-        // Cache might be from before a hot-plug; outputs reflects either the
-        // cached snapshot or the live registry. Same shape either way — the
-        // picker pipeline is happy with either.
         let cache = self.take_consistent_cache();
         let outputs = match &cache {
             Some(c) => c.outputs.clone(),
@@ -108,7 +90,7 @@ impl DaemonApp {
                 Destination::from_cli(&req.cli).as_ref(),
                 req.cli.clipboard,
             ),
-            // picker cancellation — same exit code (1) as the one-shot path
+            // picker cancellation — exit code 1, matching the one-shot path
             Ok(None) => Response {
                 exit_code: 1,
                 stdout: Vec::new(),
@@ -119,9 +101,8 @@ impl DaemonApp {
     }
 }
 
-/// Wrap [`write_outputs`] into a [`Response`]: buffer any stdout PNG bytes
-/// into the response payload (the client proxy dumps them to its real
-/// stdout) and put the summary on stderr.
+/// Daemon-side [`write_outputs`]: buffer stdout PNG bytes into the
+/// response payload (the client proxy dumps them on its real stdout).
 fn write_picture(picture: &Picture, dest: Option<&Destination>, clipboard: bool) -> Response {
     let mut stdout_bytes: Vec<u8> = Vec::new();
     match write_outputs(picture, dest, clipboard, &mut stdout_bytes) {

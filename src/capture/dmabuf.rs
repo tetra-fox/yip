@@ -16,7 +16,7 @@
 //! - Single-plane RGBA-style formats (XRGB/ARGB/XBGR/ABGR 8888).
 //!
 //! Not supported:
-//! - Multi-plane (YUV) formats — filtered out at modifier query time.
+//! - Multi-plane (YUV) formats - filtered out at modifier query time.
 //! - Compositors that don't advertise dmabuf (caller falls back to shm).
 //!
 //! Sync model: relies on implicit dma-resv synchronization. The compositor
@@ -41,7 +41,7 @@ use gbm::{BufferObject, BufferObjectFlags, Device as GbmDevice};
 // caller (wayland.rs) extracts fds from it and drops it before constructing
 // a `DmabufHandle`. See the note on `DmabufHandle` about kernel refcounts.
 
-/// `DRM_FORMAT_MOD_INVALID` — "no explicit modifier; driver picks".
+/// `DRM_FORMAT_MOD_INVALID` - "no explicit modifier; driver picks".
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 /// `DRM_FORMAT_MOD_LINEAR == 0`.
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
@@ -89,7 +89,7 @@ impl Allocator {
     /// Open the DRM node `dev` (a `dev_t` major/minor packed into a u64, as
     /// emitted by ext-image-copy-capture's `DmabufDevice` event) and wrap it
     /// in a gbm device. We scan /dev/dri instead of decoding the dev_t with
-    /// libc::major/minor because Linux's encoding isn't the obvious shift —
+    /// libc::major/minor because Linux's encoding isn't the obvious shift -
     /// matching by `st_rdev` is shorter and more robust.
     pub fn from_dev_t(dev: u64) -> Result<Self> {
         let path = render_node_for_dev(dev)
@@ -107,7 +107,7 @@ impl Allocator {
     /// the modifiers in `modifiers`. Returns the gbm BufferObject; the
     /// caller checks `bo.modifier()` to find out which one gbm/driver picked.
     /// `modifiers` should be the intersection of (compositor-advertised) ∩
-    /// (vulkan-driver-supported) — we don't filter further here.
+    /// (vulkan-driver-supported) - we don't filter further here.
     pub fn allocate(
         &self,
         width: u32,
@@ -153,7 +153,7 @@ impl Allocator {
             match attempt(&self.gbm) {
                 Ok(bo) => {
                     let m: u64 = bo.modifier().into();
-                    // INVALID means "implicit, driver picked" — we can't
+                    // INVALID means "implicit, driver picked" - we can't
                     // pass that to Vulkan's explicit-modifier import path,
                     // so reject and try a stricter API.
                     if m != DRM_FORMAT_MOD_INVALID && modifiers.contains(&m) {
@@ -234,7 +234,7 @@ fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
 /// list to pass to gbm; gbm/driver picks one when allocating.
 ///
 /// We prefer the same fourcc order as the shm path. INVALID is dropped from
-/// the intersection — Vulkan's explicit-modifier import can't use it. LINEAR
+/// the intersection - Vulkan's explicit-modifier import can't use it. LINEAR
 /// is kept (lets older drivers without modifier support still work).
 pub fn pick_dmabuf_format(
     compositor_offered: &[(u32, Vec<u64>)],
@@ -273,11 +273,11 @@ pub fn pick_dmabuf_format(
 
 /// Query the vulkan driver's list of supported DRM format modifiers for a
 /// given (fourcc) image format, on this wgpu device. Requires
-/// `VK_EXT_image_drm_format_modifier` to be enabled — without it, returns
+/// `VK_EXT_image_drm_format_modifier` to be enabled - without it, returns
 /// just `[LINEAR]` as the only safe assumption.
 ///
 /// Implementation: vkGetPhysicalDeviceFormatProperties2 with
-/// VkDrmFormatModifierPropertiesListEXT chained, called twice — first to
+/// VkDrmFormatModifierPropertiesListEXT chained, called twice - first to
 /// learn the count, then to actually fill the array. The driver populates
 /// modifier + plane_count + tiling_features per entry; we keep only the
 /// modifier value (we filter for single-plane elsewhere).
@@ -331,7 +331,7 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
             p.drm_format_modifier_tiling_features
                 .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
         })
-        // single-plane formats only (8888 RGBA-style — multi-plane would be
+        // single-plane formats only (8888 RGBA-style - multi-plane would be
         // YUV-style and we don't handle those yet anyway)
         .filter(|p| p.drm_format_modifier_plane_count == 1)
         .map(|p| p.drm_format_modifier)
@@ -459,7 +459,7 @@ pub fn import_to_wgpu(
             .context("no allowed memory type found")?;
 
         // Import the dmabuf fd. ImportMemoryFdInfoKHR consumes the fd ONLY on
-        // success — if vkAllocateMemory returns an error, the fd is still
+        // success - if vkAllocateMemory returns an error, the fd is still
         // ours. We move it out of OwnedFd to raw form right before the call
         // so a successful return leaves nothing for OwnedFd's Drop to close.
         let raw_fd = fd.into_raw_fd();
@@ -479,7 +479,7 @@ pub fn import_to_wgpu(
         // `import` and `dedicated` in its pNext chain are extension types
         // ash compile-time-verifies via `ExtendsMemoryAllocateInfo`.
         // CRITICAL: on Ok, Vulkan takes ownership of `raw_fd` per
-        // VK_KHR_external_memory_fd; on Err, ownership stays with us — the
+        // VK_KHR_external_memory_fd; on Err, ownership stays with us - the
         // Err arm below closes it. Don't add an early return between
         // `into_raw_fd` and this match without also closing `raw_fd`.
         let vk_memory = match unsafe { raw_device.allocate_memory(&alloc_info, None) } {
@@ -507,7 +507,7 @@ pub fn import_to_wgpu(
 
         // 2. Hand off to wgpu-hal as an externally-owned image + memory.
         //    The drop_callback runs when wgpu drops the Texture, after
-        //    wgpu-hal has destroyed the VkImage — at which point we free
+        //    wgpu-hal has destroyed the VkImage - at which point we free
         //    the VkDeviceMemory ourselves.
         let hal_desc = wgpu::hal::TextureDescriptor {
             label: Some(label),
@@ -536,7 +536,7 @@ pub fn import_to_wgpu(
         // `texture_from_raw` requires `vk_image` to match `hal_desc` (which
         // we built with the same dimensions/format/usage used in
         // vkCreateImage), and requires us to handle memory cleanup when
-        // `TextureMemory::External` is used — `drop_cb` does that. The image
+        // `TextureMemory::External` is used - `drop_cb` does that. The image
         // is alive and bound to `vk_memory` at this point.
         //
         // Failure path: if `as_hal` returns None (device unexpectedly lost
@@ -599,7 +599,7 @@ fn find_memory_type(
     // SAFETY: `instance` and `phys` are valid (passed in from a live wgpu
     // hal vulkan device by the caller). The query writes a fixed-size struct.
     let props = unsafe { instance.get_physical_device_memory_properties(phys) };
-    // Any compatible type is acceptable for an imported dmabuf — we don't
+    // Any compatible type is acceptable for an imported dmabuf - we don't
     // need HOST_VISIBLE etc.; the GPU samples it directly. Prefer
     // DEVICE_LOCAL when offered, but accept whatever the driver gives us.
     let mut fallback = None;

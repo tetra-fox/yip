@@ -58,7 +58,7 @@ pub fn write_png<W: Write>(picture: &Picture, writer: W) -> Result<()> {
         .set_color(ColorType::TruecolorAlpha, 8)
         .map_err(|e| anyhow!("mtpng header color: {e}"))?;
 
-    // Fast compression — screenshots are not archival; the ~15% size bump
+    // Fast compression - screenshots are not archival; the ~15% size bump
     // over the default level pays back ~3x in encode time, and mtpng then
     // parallelizes that across all cores on top.
     let mut options = Options::new();
@@ -97,7 +97,7 @@ pub fn copy_to_clipboard(picture: &Picture) -> Result<()> {
 
 /// Send `picture` to its destinations. The PNG bytes go to `output` (file
 /// path or stdout); the clipboard set is independent. `stdout_writer` is
-/// only consumed on `Destination::Stdout` — one-shot passes a locked
+/// only consumed on `Destination::Stdout` - one-shot passes a locked
 /// stdout, the daemon passes a `&mut Vec<u8>` so the bytes can ride back
 /// through IPC.
 pub fn write_outputs<W: Write>(
@@ -117,7 +117,7 @@ pub fn write_outputs<W: Write>(
     Ok(())
 }
 
-/// Human-readable summary of what `write_outputs` produced — goes to stdout
+/// Human-readable summary of what `write_outputs` produced - goes to stdout
 /// (or stderr when stdout is the PNG byte stream).
 pub fn output_summary(picture: &Picture, output: Option<&Destination>, clipboard: bool) -> String {
     let dims = format!("{}x{}", picture.width, picture.height);
@@ -125,8 +125,8 @@ pub fn output_summary(picture: &Picture, output: Option<&Destination>, clipboard
         (Some(d), true) => format!("wrote {} ({dims}) + clipboard", d.display()),
         (Some(d), false) => format!("wrote {} ({dims})", d.display()),
         (None, true) => format!("copied to clipboard ({dims})"),
-        // unreachable in practice — callers normalize Cli to ensure at least
-        // one destination is set — but render something sensible just in case
+        // unreachable in practice - callers normalize Cli to ensure at least
+        // one destination is set - but render something sensible just in case
         (None, false) => format!("captured {dims} (no destination)"),
     }
 }

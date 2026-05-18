@@ -16,7 +16,7 @@ pub(crate) enum PickerOutcome {
     Error(anyhow::Error),
 }
 
-/// Pure picker input handler — no event-loop side effects, no backend types.
+/// Pure picker input handler - no event-loop side effects, no backend types.
 /// Backends translate their native events into [`PickerInput`] and route them
 /// through here.
 pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -> PickerOutcome {
@@ -65,9 +65,9 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
         PickerInput::PointerMoved { position } => {
             let prev = state.cursor_vd;
             state.cursor_vd = Some(position);
-            // Window-mode → Drag-mode handoff: if the user pressed while in
+            // Window-mode -> Drag-mode handoff: if the user pressed while in
             // window-mode (drag_start was captured at press time) and is now
-            // actually moving, treat that as the start of a drag — drag_start
+            // actually moving, treat that as the start of a drag - drag_start
             // already points at the press position, so the drag rect grows
             // from there as expected.
             if state.mode == PickerMode::Window && state.drag_start.is_some() {
@@ -116,7 +116,14 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
             uniforms.edges = sel.edges_mask;
         }
         if let Some(cv) = cursor_vd {
-            fill_tooltip(&mut uniforms, cv, corners, placement, pixel_size, &state.placements);
+            fill_tooltip(
+                &mut uniforms,
+                cv,
+                corners,
+                placement,
+                pixel_size,
+                &state.placements,
+            );
         }
         if win.last_uniforms == Some(uniforms) {
             continue;
@@ -149,13 +156,13 @@ fn fill_tooltip(
         return;
     }
 
-    // Both lines are in *physical* pixels (the user-facing coord system —
+    // Both lines are in *physical* pixels (the user-facing coord system -
     // same units `-r x,y,w,h` accepts and what the saved PNG's dimensions
     // are). Internal picker math stays in logical pixels; we just multiply
     // by the global scale here for display.
     //
     // Line 1: cursor position.
-    // Line 2 (drag only): selection size — uses the actual intersection
+    // Line 2 (drag only): selection size - uses the actual intersection
     // scale so the number matches what gpu_stitch will write to the PNG.
     let scale = OutputCapture::global_scale(all_placements);
     let line1 = format!(
@@ -193,7 +200,7 @@ fn fill_tooltip(
     // pixel-aligned edges.
     //
     // We still scale by the display's physical/logical ratio so apparent
-    // size doesn't collapse on HiDPI panels — we just round the result.
+    // size doesn't collapse on HiDPI panels - we just round the result.
     // On a 1.666× panel the effective scale lands at 3 (≈ base 2 phys
     // px per font px × 1.666 rounded up); on 1×, scale=2.
     const BASE_LOGICAL: f32 = 1.5;
@@ -220,7 +227,7 @@ fn fill_tooltip(
 
     let offset = 8.0 * display_scale;
     // Snap origin to integer physical pixels so font cells align to the
-    // screen grid — without this, an origin at e.g. x=12.3 means every
+    // screen grid - without this, an origin at e.g. x=12.3 means every
     // glyph's nominal pixel edges fall mid-screen-pixel and look soft.
     let origin_x = (cursor_px_x + offset)
         .clamp(0.0, (win_w_px - tw_px).max(0.0))
@@ -269,9 +276,9 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
     match key {
         PickerKey::Escape => {
             // Esc backs out one level:
-            //   Window mode      → return to idle Drag mode.
-            //   active drag      → drop the in-progress selection (try again).
-            //   idle Drag mode   → exit the picker.
+            //   Window mode      -> return to idle Drag mode.
+            //   active drag      -> drop the in-progress selection (try again).
+            //   idle Drag mode   -> exit the picker.
             match state.mode {
                 PickerMode::Window => {
                     state.mode = PickerMode::Drag;
@@ -290,13 +297,13 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
         PickerKey::Space => {
             // Toggle window-mode. First entry on a backend without a
             // toplevel source prints a one-line hint (silently degrades
-            // to per-monitor selection thereafter — still useful).
+            // to per-monitor selection thereafter - still useful).
             match state.mode {
                 PickerMode::Drag => {
                     if state.toplevels.is_empty() && !state.window_mode_hint_shown {
                         state.window_mode_hint_shown = true;
                         eprintln!(
-                            "[{}] window-mode: no toplevel source for this compositor — \
+                            "[{}] window-mode: no toplevel source for this compositor - \
                              falling back to per-monitor selection",
                             crate::NAME,
                         );
@@ -313,7 +320,10 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
             update_uniforms_and_redraw(state);
             PickerOutcome::Continue
         }
-        PickerKey::ArrowUp | PickerKey::ArrowDown | PickerKey::ArrowLeft | PickerKey::ArrowRight => {
+        PickerKey::ArrowUp
+        | PickerKey::ArrowDown
+        | PickerKey::ArrowLeft
+        | PickerKey::ArrowRight => {
             let dir = match key {
                 PickerKey::ArrowUp => (0.0, -1.0),
                 PickerKey::ArrowDown => (0.0, 1.0),
@@ -403,10 +413,9 @@ pub(crate) fn mark_all_dirty(state: &mut PickerState) {
     state.dirty.extend(0..state.windows.len());
 }
 
-/// Mark just one window as dirty (after a Configure→size-change).
+/// Mark just one window as dirty (after a Configure->size-change).
 pub(crate) fn mark_window_dirty(state: &mut PickerState, window: usize) {
     if !state.dirty.contains(&window) {
         state.dirty.push(window);
     }
 }
-
