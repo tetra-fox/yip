@@ -84,9 +84,118 @@ every request.
 **Fix:** build them once in `prewarm()`, store as `Arc`s in `Prewarmed`,
 clone the handles into HeadlessStitch / PickerState. Same pattern wgpu
 itself uses for shared handles
+
 ---
 
-make the daemon own the clipboard so that it persists
+## Skip wgpu entirely on the single-monitor bare-capture path
+
+**Trigger:** any time. Saves ~30–80 ms cold-start on the most common
+hotkey workflow (`tinysnap -c` or `tinysnap > foo.png` on a single-monitor
+system).
+
+**Why:** Today `-d X` is the only no-wgpu path. Bare `tinysnap` (no-flag,
+full-desktop) routes through `produce_picture` → `Capturer::capture_all`
+→ `gpu_stitch` even when there's only one output — at which point there's
+nothing to stitch, and we've paid ~30–80 ms of Vulkan-loader + wgpu init
+just to render one quad of one texture into the same dimensions we
+already had on the CPU.
+
+**Fix:** after `capturer.ready_outputs()` returns, detect
+`outputs.len() == 1 && cli.region.is_none() && cli.display.is_none()` and
+route to the single-display shm fast path (same one `-d 0` uses today).
+The wrinkle: `prewarm` is already spawned by then based on
+`cli.needs_wgpu()`, so the thread is running. Either let it run and exit
+with the process (cheap; thread dies on exit), or refactor to pass the
+`Prewarm` handle (not the awaited `Prewarmed`) into `produce_picture` and
+drop it unread on the fast path.
+
+**Validation:** `just bench-cold` should drop noticeably on a
+single-monitor system. No change expected on multi-monitor (still needs
+the stitch). Don't break `-r 0,0,W,H` on single-monitor either — that
+*does* need stitch for cropping.
+
+---
+
+## Optimistic picker UI
+
+**Trigger:** any time. Wall-time unchanged; perceived latency drops
+~50–80 ms on cold picker invocations.
+
+**Why:** The picker overlay today can't appear until we've captured and
+imported a texture into wgpu, so the time from hotkey press to "user sees
+something" is the full capture cold-start. Camera apps solve this by
+opening the viewport instantly with a black placeholder, then filling in
+pixels asynchronously — feels instant even though the data isn't there
+yet.
+
+**Fix:** in `picker/wayland/mod.rs::run()`, create the layer-shell
+overlay surfaces *before* awaiting `capture_all_outputs`. Render them as
+solid black via `wgpu::LoadOp::Clear(BLACK)` for the first frame. When
+the captured textures arrive, swap the screenshot view bind-groups and
+redraw. Selection geometry (dim, selection rect, tooltip with coords)
+keeps working against the black background in the meantime.
+
+**Bonus UX:** the user can start dragging immediately. When the texture
+appears, the selection rect just snaps onto the (now visible) screenshot
+underneath. Functionally lossless; perceptually a big win.
+
+---
+
+## Pre-warm arboard inside the daemon
+
+**Trigger:** when `-c` becomes a common daemon-served workflow. Saves
+~10–50 ms on the first clipboard write per process.
+
+**Why:** `arboard::Clipboard::new()` opens its own wayland connection
+lazily on first call. The daemon currently constructs an `arboard`
+handle per request inside `copy_to_clipboard`, so the cost lands on the
+hot path. The daemon is long-lived; doing this once at startup costs
+nothing.
+
+**Fix:** add `clipboard: Option<arboard::Clipboard>` to `DaemonApp`,
+initialize during daemon startup after `prewarm()`. Add a method on
+`DaemonApp` that reuses the warmed handle. `image::copy_to_clipboard`
+stays unchanged for one-shot callers.
+
+**Pairs with** the "make the daemon own the clipboard so that it
+persists" item above — both involve `DaemonApp` owning an `arboard`
+handle; pre-warming is just the prerequisite step. Implementing
+persistence implies this is already done.
+
+---
+
+## Cross-platform global hotkey registration
+
+**Trigger:** when the configurable-hotkey UX becomes important — roughly,
+when there's more than a handful of users wanting "set up tinysnap once,
+hotkey works everywhere," OR when the Windows port lands (Win32 has no
+"WM-exec-on-keypress" model; hotkey delivery there requires a long-lived
+process with a message loop, which is exactly what the daemon is).
+
+**Why:** Linux users today bind hotkeys via their compositor's exec
+config (Hyprland: `bind = ..., exec, tinysnap -r -c`). Workable, but
+per-compositor, per-user, and easy to forget. Windows users have nothing
+equivalent — the daemon owning a global hotkey is the only path to
+"install tinysnap → hotkey works."
+
+**Fix:** add the [`global-hotkey`](https://docs.rs/global-hotkey) crate
+(cross-platform: `RegisterHotKey` on Win32, X11 + Wayland portal on
+Linux, Cocoa on macOS). On daemon startup, read a small config (e.g.
+`$XDG_CONFIG_HOME/tinysnap/hotkeys.toml`) mapping hotkey → serialized
+`Cli` args; register each with `GlobalHotKeyManager`. New `DaemonMsg`
+variant `Hotkey(Cli)` routes through the same `handle_request` as a
+socket-borne `Request`. On Linux, opt-in — the compositor-exec path
+keeps working. On Windows, mandatory.
+
+**Open questions to settle before implementing:**
+
+- Config format and reload story (write `tinysnap daemon reload` to
+  re-read on demand? or watch-the-file? or restart the daemon?).
+- Wayland portal permission UX (some compositors prompt the user the
+  first time a global-hotkey registers).
+- Whether the binary supports both modes simultaneously (compositor
+  exec + daemon hotkeys) or whether registering means "stop using your
+  WM's bindings for this app."
 
 ---
 

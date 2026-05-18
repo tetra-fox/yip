@@ -2,6 +2,19 @@
 
 a gpu-accelerated, (mostly) zero-copy screen capture utility
 
+## features
+
+- **zero-copy capture** via `linux-dmabuf-v1` + vulkan-hal - compositor writes straight into a wgpu-imported texture, ~4ms vs ~50-150ms shm. transparent fallback to shm if any step in the chain doesn't cooperate.
+- **gpu picker** - wgpu-rendered overlay on `wlr-layer-shell` with mailbox present + 1-frame max latency. 1px crisp selection border, live tooltip showing cursor coords + selection size in physical pixels.
+- **multi-monitor stitching** - capture or select across displays; HiDPI lands at native resolution; gaps between monitors fill with opaque black. uses xdg-output for the true logical layout (avoids the fractional-scale rounding bugs you get from `wl_output.scale`).
+- **window-mode picker** - press `Space` in the picker and the selection snaps to whatever window the cursor is over (macOS-style). hyprland today; sway / kde / cosmic when their IPCs are wired up.
+- **always-warm daemon** - long-lived process keeps the wayland connection + warmed wgpu state across invocations. plus a speculative pre-capture that fires the moment a client connects, before the request is even read off the socket.
+- **fractional-scale aware** - uses `wp-fractional-scale-v1` for crisp 1:1 sampling on HiDPI panels; falls back to integer `set_buffer_scale` on compositors that don't expose it.
+- **strftime in output paths** - `-o snap-%Y%m%d-%H%M%S.png` expands against local time, so hotkey users get timestamped filenames without shell wrapping.
+- **multi-destination output** - write to a file, pipe to stdout (`-o -` or just a redirect), copy to clipboard (`-c`), or any combination at once.
+- **persistent on-disk pipeline cache** - vulkan shader cache hashes the shader sources and persists between runs, so cold starts skip pipeline compile after the first run on a given GPU.
+- **cross-platform-ready** - capture, picker windowing, and daemon IPC transport all live behind traits with cfg-gated backends. the windows port is structurally in place, just unwritten.
+
 ## usage
 
 ### one-shot
