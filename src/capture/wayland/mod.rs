@@ -1,0 +1,474 @@
+//! Wayland capture backend, split across sibling modules:
+//! - `mod.rs` (here): shared state types ([`State`], [`SessionState`],
+//!   [`WaylandOutput`], [`Bindings`]), the [`WaylandCapturer`] handle, and
+//!   the [`crate::capture::Capturer`] trait impl that routes a request to
+//!   the best protocol path
+//! - `setup.rs`: connection bootstrap + global binding
+//! - `dispatch.rs`: the protocol `Dispatch` event handlers
+//! - `toplevel.rs`: per-window capture (hyprland-native + ext)
+//! - `shm.rs` / `dmabuf.rs`: the two output capture paths
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use wayland_backend::client::ObjectId;
+use wayland_client::{
+    Connection, EventQueue, QueueHandle,
+    protocol::{wl_output, wl_shm},
+};
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
+    ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
+    ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
+};
+use wayland_protocols::ext::image_capture_source::v1::client::{
+    ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+    ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+    ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+};
+use wayland_protocols::ext::image_copy_capture::v1::client::{
+    ext_image_copy_capture_frame_v1::FailureReason,
+    ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options},
+    ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
+};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::ZxdgOutputV1;
+use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
+
+mod dispatch;
+mod dmabuf;
+mod setup;
+mod shm;
+mod toplevel;
+
+use crate::capture::{OutputCapture, OutputInfo, ToplevelInfo};
+use crate::image::Picture;
+
+/// in-flight capture session held by both shm and dmabuf paths. the
+/// session id (u32) is also the user-data key on the inner protocol
+/// proxies, so it indexes [`State::sessions`].
+///
+/// output captures use the `wl_output` global_name as the id; toplevel
+/// captures use [`TOPLEVEL_SESSION_ID`]. capture calls run sequentially
+/// and clear the map at teardown, so the two never collide
+pub(super) type CaptureSession = (u32, ExtImageCaptureSourceV1, ExtImageCopyCaptureSessionV1);
+
+/// session id for toplevel captures. wl_output global_names are small
+/// registry integers, so this picks the top of the u32 space to stay
+/// clear of them
+pub(super) const TOPLEVEL_SESSION_ID: u32 = u32::MAX;
+
+/// map --include-cursor to the protocol's option flag. shared by every
+/// entry point that opens an image-copy-capture session
+pub(super) const fn cursor_opts(include_cursor: bool) -> Options {
+    if include_cursor {
+        Options::PaintCursors
+    } else {
+        Options::empty()
+    }
+}
+
+impl Bindings {
+    /// open one image-copy-capture session per output, keyed by the
+    /// wl_output global_name, and register a fresh `SessionState` slot for
+    /// each so the Dispatch handlers can fold events in. shared by the shm
+    /// and dmabuf output paths, which then drive these sessions differently
+    pub(super) fn open_output_sessions(
+        &self,
+        outputs: &[WaylandOutput],
+        opts: Options,
+        state: &mut State,
+    ) -> Vec<CaptureSession> {
+        let mut sessions = Vec::with_capacity(outputs.len());
+        for info in outputs {
+            let id = info.global_name;
+            state.sessions.insert(id, SessionState::default());
+            let source = self.source_mgr.create_source(&info.output, &self.qh, ());
+            let session = self.capture_mgr.create_session(&source, opts, &self.qh, id);
+            sessions.push((id, source, session));
+        }
+        sessions
+    }
+}
+
+/// event-queue state. module-private; outside callers use [`WaylandCapturer`]
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) sessions: HashMap<u32, SessionState>,
+    outputs: HashMap<u32, WaylandOutput>,
+    xdg_output_mgr: Option<ZxdgOutputManagerV1>,
+    /// currently-mapped toplevels, keyed by the handle proxy's ObjectId.
+    /// populated by ext-foreign-toplevel-list-v1 events, removed on
+    /// `closed`. empty when the compositor doesn't expose the protocol
+    toplevels: HashMap<ObjectId, ToplevelEntry>,
+    /// in-flight Hyprland-native capture session. captures run
+    /// sequentially, so one slot suffices instead of a session id map
+    pub(super) hypr_session: Option<HyprSessionState>,
+}
+
+/// state accumulated while a Hyprland-native capture is in flight,
+/// populated by the `HyprlandToplevelExportFrameV1` dispatch handler
+#[derive(Default)]
+pub(super) struct HyprSessionState {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) stride: u32,
+    pub(super) format: Option<wl_shm::Format>,
+    pub(super) buffer_done: bool,
+    pub(super) y_invert: bool,
+    pub(super) ready: bool,
+    pub(super) failed: bool,
+}
+
+/// one mapped toplevel as advertised by ext-foreign-toplevel-list-v1.
+/// `identifier` is the compositor-assigned stable string two independent
+/// clients agree on; the picker uses it as the cross-connection key into
+/// the capturer
+pub(super) struct ToplevelEntry {
+    pub(super) handle: ExtForeignToplevelHandleV1,
+    pub(super) title: String,
+    pub(super) app_id: String,
+    pub(super) identifier: String,
+    /// true once the handle's first `done` arrived (title/app_id/
+    /// identifier are populated)
+    pub(super) ready: bool,
+}
+
+impl State {
+    /// fully-advertised outputs (wl_output Done + non-zero xdg_output size),
+    /// sorted by global_name for stable order
+    pub(super) fn ready_outputs(&self) -> Vec<WaylandOutput> {
+        let mut o: Vec<WaylandOutput> = self
+            .outputs
+            .values()
+            .filter(|o| o.done && o.logical_width > 0 && o.logical_height > 0)
+            .cloned()
+            .collect();
+        o.sort_by_key(|o| o.global_name);
+        o
+    }
+}
+
+#[derive(Default, Clone)]
+pub(super) struct SessionState {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) formats: Vec<wl_shm::Format>,
+    /// `(fourcc, modifiers)` from compositor `DmabufFormat` events.
+    /// empty -> dmabuf path unavailable
+    pub(super) dmabuf_formats: Vec<(u32, Vec<u64>)>,
+    /// dev_t of the DRM node to allocate on, decoded from `DmabufDevice`
+    pub(super) dmabuf_device: Option<u64>,
+    pub(super) done: bool,
+    pub(super) transform: Option<wl_output::Transform>,
+    pub(super) ready: bool,
+    pub(super) failed: Option<FailureReason>,
+}
+
+/// module-private mirror of [`crate::capture::OutputInfo`] that also
+/// holds the live wl_output / xdg_output proxies. project to neutral via
+/// `OutputInfo::from(&output)`
+#[derive(Clone)]
+pub(super) struct WaylandOutput {
+    pub(super) global_name: u32,
+    pub(super) name: Option<String>,
+    pub(super) logical_x: i32,
+    pub(super) logical_y: i32,
+    pub(super) logical_width: i32,
+    pub(super) logical_height: i32,
+    /// panel mode in physical pixels from wl_output.Mode (Current flag).
+    /// zero until the event arrives; compared with logical_size to derive
+    /// the output's scale pre-capture
+    pub(super) physical_width: i32,
+    pub(super) physical_height: i32,
+    pub(super) output: wl_output::WlOutput,
+    /// held to keep the xdg_output proxy alive; events flow into
+    /// `logical_*` via Dispatch
+    #[allow(dead_code)]
+    xdg_output: ZxdgOutputV1,
+    done: bool,
+}
+
+impl From<&WaylandOutput> for OutputInfo {
+    fn from(o: &WaylandOutput) -> Self {
+        Self {
+            id: o.global_name as u64,
+            name: o.name.clone(),
+            logical_x: o.logical_x,
+            logical_y: o.logical_y,
+            logical_width: o.logical_width,
+            logical_height: o.logical_height,
+            physical_width: o.physical_width.max(0) as u32,
+            physical_height: o.physical_height.max(0) as u32,
+        }
+    }
+}
+
+impl WaylandOutput {
+    const fn new(output: wl_output::WlOutput, xdg_output: ZxdgOutputV1, global_name: u32) -> Self {
+        Self {
+            output,
+            xdg_output,
+            global_name,
+            name: None,
+            done: false,
+            logical_x: 0,
+            logical_y: 0,
+            logical_width: 0,
+            logical_height: 0,
+            physical_width: 0,
+            physical_height: 0,
+        }
+    }
+}
+
+/// owned handles to the compositor globals we need. sibling modules in
+/// `wayland` reach the fields directly; outside callers go through
+/// [`WaylandCapturer`]
+pub(super) struct Bindings {
+    pub(super) shm: wl_shm::WlShm,
+    pub(super) source_mgr: ExtOutputImageCaptureSourceManagerV1,
+    pub(super) capture_mgr: ExtImageCopyCaptureManagerV1,
+    /// `None` if the compositor doesn't expose linux-dmabuf-v1 (shm only)
+    pub(super) linux_dmabuf: Option<ZwpLinuxDmabufV1>,
+    /// per-toplevel image-capture source manager. `None` -> toplevel-mode
+    /// capture is unavailable and the picker falls back to crop-from-desktop
+    pub(super) toplevel_source_mgr: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
+    /// `Some` on Hyprland (ships `hyprland-toplevel-export-v1`). preferred
+    /// over the ext path when a hyprctl address is available: it identifies
+    /// the window by Hyprland's internal id, with no (app_id, title)
+    /// matching ambiguity
+    pub(super) hypr_export_mgr: Option<HyprlandToplevelExportManagerV1>,
+    pub(super) qh: QueueHandle<State>,
+}
+
+/// Wayland [`crate::capture::Capturer`]. owns the connection, event queue,
+/// protocol handles, and per-output state behind the trait
+pub struct WaylandCapturer {
+    // must outlive the event queue (sctk globals Arc-hold it); owned here,
+    // not dispatched against
+    _conn: Connection,
+    pub(super) bindings: Bindings,
+    pub(super) state: State,
+    pub(super) event_queue: EventQueue<State>,
+    /// kept alive so toplevel-list events keep flowing across requests.
+    /// `None` when the compositor doesn't expose the protocol;
+    /// `enumerate_toplevels` distinguishes list-bound-but-source-mgr-
+    /// missing from neither-bound
+    pub(super) toplevel_list: Option<ExtForeignToplevelListV1>,
+}
+
+impl WaylandCapturer {
+    /// connect, bind globals, and roundtrip until outputs are advertised
+    pub fn new() -> Result<Self> {
+        let conn = Connection::connect_to_env()
+            .context("WAYLAND_DISPLAY not set or compositor unreachable")?;
+        let (bindings, state, event_queue, toplevel_list) = setup::setup(&conn)?;
+        Ok(Self {
+            _conn: conn,
+            bindings,
+            state,
+            event_queue,
+            toplevel_list,
+        })
+    }
+
+    /// flush pending compositor events into `state`, so a toplevel
+    /// snapshot reflects closed/new toplevels since the last capture
+    pub(super) fn roundtrip(&mut self) -> Result<()> {
+        self.event_queue.roundtrip(&mut self.state)?;
+        Ok(())
+    }
+
+    /// neutral id -> wayland record. errors on stale ids (hot-unplug between
+    /// `ready_outputs` and capture)
+    pub(super) fn resolve(&self, outputs: &[OutputInfo]) -> Result<Vec<WaylandOutput>> {
+        outputs
+            .iter()
+            .map(|info| {
+                self.state
+                    .outputs
+                    .get(&(info.id as u32))
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "output id {} not present (hot-unplug between enumerate and capture?)",
+                            info.id
+                        )
+                    })
+            })
+            .collect()
+    }
+}
+
+impl crate::capture::Capturer for WaylandCapturer {
+    fn ready_outputs(&mut self) -> Vec<OutputInfo> {
+        self.state
+            .ready_outputs()
+            .iter()
+            .map(OutputInfo::from)
+            .collect()
+    }
+
+    fn capture_outputs(
+        &mut self,
+        request: crate::capture::OutputRequest<'_>,
+    ) -> Result<Vec<OutputCapture>> {
+        use crate::capture::OutputDelivery;
+        let crate::capture::OutputRequest {
+            outputs,
+            delivery,
+            include_cursor,
+        } = request;
+        match delivery {
+            OutputDelivery::Cpu => {
+                let resolved = self.resolve(outputs)?;
+                let frames = self.bindings.capture_outputs_shm(
+                    &resolved,
+                    &mut self.event_queue,
+                    &mut self.state,
+                    include_cursor,
+                )?;
+                Ok(shm_frames_to_captures(outputs, frames))
+            }
+            OutputDelivery::GpuPreferred(modifier_query) => {
+                self.capture_outputs_gpu_preferred(outputs, modifier_query, include_cursor)
+            }
+        }
+    }
+
+    fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo> {
+        if self.bindings.toplevel_source_mgr.is_none() {
+            tracing::debug!(
+                list_bound = self.toplevel_list.is_some(),
+                "toplevel capture unavailable: compositor does not advertise \
+                 ext-foreign-toplevel-image-capture-source-manager-v1",
+            );
+            return Vec::new();
+        }
+        // flush queued toplevel/closed events so the snapshot is current.
+        // a failure here just reports the older snapshot; the picker still
+        // works with a stale list
+        if let Err(e) = self.roundtrip() {
+            tracing::warn!("roundtrip during toplevel enumeration: {e}");
+        }
+        let out: Vec<ToplevelInfo> = self
+            .state
+            .toplevels
+            .values()
+            .filter(|t| t.ready && !t.identifier.is_empty())
+            .map(|t| ToplevelInfo {
+                identifier: t.identifier.clone(),
+                title: t.title.clone(),
+                app_id: t.app_id.clone(),
+            })
+            .collect();
+        tracing::debug!(
+            mapped = self.state.toplevels.len(),
+            ready = out.len(),
+            "enumerate_toplevels",
+        );
+        if tracing::enabled!(tracing::Level::TRACE) {
+            for t in &out {
+                tracing::trace!(
+                    app_id = %t.app_id,
+                    title = %t.title,
+                    identifier = %t.identifier,
+                    "toplevel",
+                );
+            }
+        }
+        out
+    }
+
+    fn capture_toplevel(
+        &mut self,
+        handles: &crate::capture::WindowHandles,
+        include_cursor: bool,
+    ) -> Result<Picture> {
+        // hyprland-native path first: no metadata matching, no ambiguity
+        // between same-app duplicate windows
+        if let (Some(addr_str), Some(_)) = (
+            handles.hyprland_address.as_deref(),
+            self.bindings.hypr_export_mgr.as_ref(),
+        ) {
+            match toplevel::parse_hyprland_address(addr_str) {
+                Ok(handle) => return self.capture_hyprland_toplevel(handle, include_cursor),
+                Err(e) => tracing::warn!(
+                    "hyprland address {addr_str:?} unparseable ({e}); trying ext path",
+                ),
+            }
+        }
+        // ext path: portable, but the picker's (app_id, title) matcher
+        // only yields an identifier when the pair is unambiguous both sides
+        if let Some(identifier) = handles.wayland_identifier.as_deref() {
+            return self.capture_ext_toplevel(identifier, include_cursor);
+        }
+        anyhow::bail!("no usable toplevel handle (compositor lacks native + ext protocols)");
+    }
+
+}
+
+impl WaylandCapturer {
+    /// dmabuf-preferred output capture with shm fallback, the backing for an
+    /// [`OutputDelivery::GpuPreferred`](crate::capture::OutputDelivery)
+    /// request. tries a zero-copy dmabuf for every output; any negotiation
+    /// hiccup (no dmabuf-v1, multi-GPU, no format overlap, allocation
+    /// failure, compositor rejection) drops the whole batch to shm
+    fn capture_outputs_gpu_preferred(
+        &mut self,
+        outputs: &[OutputInfo],
+        modifier_query: &dyn Fn(u32) -> Vec<u64>,
+        include_cursor: bool,
+    ) -> Result<Vec<OutputCapture>> {
+        let t0 = std::time::Instant::now();
+        let resolved = self.resolve(outputs)?;
+
+        if self.bindings.dmabuf_available()
+            && let Some(dmabufs) = self.bindings.capture_outputs_dmabuf(
+                &resolved,
+                &mut self.event_queue,
+                &mut self.state,
+                modifier_query,
+                include_cursor,
+            )?
+        {
+            tracing::debug!(
+                outputs = dmabufs.len(),
+                elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0,
+                "dmabuf capture",
+            );
+            return Ok(outputs
+                .iter()
+                .zip(dmabufs)
+                .map(|(info, cap)| OutputCapture::from_dmabuf(info, cap.handle, cap.y_invert))
+                .collect());
+        }
+
+        let frames = self.bindings.capture_outputs_shm(
+            &resolved,
+            &mut self.event_queue,
+            &mut self.state,
+            include_cursor,
+        )?;
+        tracing::debug!(
+            outputs = frames.len(),
+            elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0,
+            "shm capture",
+        );
+        Ok(shm_frames_to_captures(outputs, frames))
+    }
+}
+
+/// pair each requested output with its decoded shm frame into an
+/// `OutputCapture`. `frames` is in `outputs` order (the capture driver
+/// preserves it), so a positional zip is correct. shared by the `Cpu`
+/// delivery path and the gpu-preferred path's shm fallback
+fn shm_frames_to_captures(outputs: &[OutputInfo], frames: Vec<Picture>) -> Vec<OutputCapture> {
+    outputs
+        .iter()
+        .zip(frames)
+        .map(|(info, frame)| OutputCapture::from_shm_frame(info, frame))
+        .collect()
+}
+

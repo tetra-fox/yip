@@ -1,0 +1,54 @@
+{
+  lib,
+  rustPlatform,
+  pkg-config,
+  installShellFiles,
+  stdenv,
+  wayland,
+  libxkbcommon,
+  zlib,
+  libgbm,
+  libdrm,
+  libjxl,
+}:
+rustPlatform.buildRustPackage {
+  pname = "yip";
+  version = "0.1.0";
+
+  src = ./.;
+
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+    outputHashes = {
+      # tetra-fox/mtpng
+      "mtpng-0.4.1" = "sha256-Bgty5Ul4T/3eDgqpsaQSZP/B15RWPObts0yeYTQoS3w=";
+    };
+  };
+
+  nativeBuildInputs = [
+    pkg-config
+    installShellFiles
+  ];
+  buildInputs = [
+    wayland
+    libxkbcommon
+    zlib
+    libgbm
+    libdrm
+    libjxl
+  ];
+
+  postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    installShellCompletion --cmd yip \
+      --bash <($out/bin/yip --completions bash) \
+      --zsh <($out/bin/yip --completions zsh) \
+      --fish <($out/bin/yip --completions fish)
+  '';
+
+  meta = {
+    description = "fast gpu-accelerated screen capture utility";
+    license = lib.licenses.gpl3Only;
+    platforms = lib.platforms.linux;
+    mainProgram = "yip";
+  };
+}
