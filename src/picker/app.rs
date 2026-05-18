@@ -1,0 +1,412 @@
+use crate::image::Picture;
+
+use super::OutputCapture;
+use super::geom::local_uv_for_selection;
+use super::input::{PickerButton, PickerInput, PickerKey};
+use super::render::{PickerMode, PickerState, Uniforms};
+use super::stitch::gpu_stitch;
+
+/// Result of one picker input tick. The caller decides how to react: the
+/// one-shot backend exits its event loop; the daemon backend replies on the
+/// request channel and tears down the picker session.
+pub(crate) enum PickerOutcome {
+    Continue,
+    Cancelled,
+    Selected(Picture),
+    Error(anyhow::Error),
+}
+
+/// Pure picker input handler — no event-loop side effects, no backend types.
+/// Backends translate their native events into [`PickerInput`] and route them
+/// through here.
+pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -> PickerOutcome {
+    match input {
+        PickerInput::KeyPressed { key } => handle_key(state, key),
+        PickerInput::PointerButton {
+            button: PickerButton::Left,
+            pressed: true,
+        } => {
+            // Backends are required to feed a `PointerMoved` (carrying the
+            // initial coords) before any `PointerButton` press, so
+            // cursor_vd is always populated by the time we land here.
+            let Some(vd) = state.cursor_vd else {
+                return PickerOutcome::Continue;
+            };
+            state.drag_start = Some(vd);
+            update_uniforms_and_redraw(state);
+            PickerOutcome::Continue
+        }
+        PickerInput::PointerButton {
+            button: PickerButton::Left,
+            pressed: false,
+        } => {
+            // Window mode's hover-rect makes `current_corners` return
+            // Some even without a press. Gate capture on an actual press
+            // (drag_start being set) so a stray release can't fire one.
+            if state.drag_start.is_none() {
+                return PickerOutcome::Continue;
+            }
+            match state.current_corners() {
+                Some((a, b)) => match gpu_stitch(&state.stitch_ctx(), a, b) {
+                    Ok(Some(pic)) => PickerOutcome::Selected(pic),
+                    // too-small drag (or single click in Drag mode): keep
+                    // the picker open so the user can try again. Explicit
+                    // cancel is Escape or the window-close button.
+                    Ok(None) => {
+                        state.drag_start = None;
+                        update_uniforms_and_redraw(state);
+                        PickerOutcome::Continue
+                    }
+                    Err(e) => PickerOutcome::Error(e),
+                },
+                None => PickerOutcome::Continue,
+            }
+        }
+        PickerInput::PointerMoved { position } => {
+            let prev = state.cursor_vd;
+            state.cursor_vd = Some(position);
+            // Window-mode → Drag-mode handoff: if the user pressed while in
+            // window-mode (drag_start was captured at press time) and is now
+            // actually moving, treat that as the start of a drag — drag_start
+            // already points at the press position, so the drag rect grows
+            // from there as expected.
+            if state.mode == PickerMode::Window && state.drag_start.is_some() {
+                state.mode = PickerMode::Drag;
+            }
+            if state.drag_start.is_some()
+                && state.modifiers.ctrl
+                && let Some(p) = prev
+            {
+                translate_anchor(state, (position.0 - p.0, position.1 - p.1));
+            }
+            // Always redraw on motion now: even when not dragging, the
+            // tooltip needs to follow the cursor and (in window mode) the
+            // highlighted rect snaps to whatever's under the cursor.
+            update_uniforms_and_redraw(state);
+            PickerOutcome::Continue
+        }
+        PickerInput::Modifiers { mods } => {
+            // only redraw when the bits actually changed AND a drag is
+            // active (the rect's shape and translate-mode depend on these)
+            if mods != state.modifiers {
+                state.modifiers = mods;
+                if state.drag_start.is_some() {
+                    update_uniforms_and_redraw(state);
+                }
+            }
+            PickerOutcome::Continue
+        }
+    }
+}
+
+fn update_uniforms_and_redraw(state: &mut PickerState) {
+    let corners = state.current_corners();
+    let cursor_vd = state.cursor_vd;
+    for i in 0..state.windows.len() {
+        let win = &mut state.windows[i];
+        let pixel_size = win.pixel_size();
+        let placement = &state.placements[win.placement_index];
+        let sel = corners.and_then(|(a, b)| local_uv_for_selection(a, b, placement));
+
+        let mut uniforms = Uniforms::empty(pixel_size);
+        if let Some(sel) = sel {
+            uniforms.selection_min = [sel.min_uv.0, sel.min_uv.1];
+            uniforms.selection_max = [sel.max_uv.0, sel.max_uv.1];
+            uniforms.has_selection = 1;
+            uniforms.edges = sel.edges_mask;
+        }
+        if let Some(cv) = cursor_vd {
+            fill_tooltip(&mut uniforms, cv, corners, placement, pixel_size, &state.placements);
+        }
+        if win.last_uniforms == Some(uniforms) {
+            continue;
+        }
+        win.last_uniforms = Some(uniforms);
+        state
+            .queue
+            .write_buffer(&win.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
+        // Dedup so a 1000Hz mouse drag batched into one dispatch cycle
+        // doesn't render this window once per event.
+        mark_window_dirty(state, i);
+    }
+}
+
+/// Populate the tooltip fields on `uniforms`. Tooltip is shown on the
+/// monitor whose logical_rect contains the cursor; on other monitors it
+/// stays hidden (tooltip_visible left at 0).
+fn fill_tooltip(
+    uniforms: &mut Uniforms,
+    cursor_vd: (f64, f64),
+    corners: Option<((f64, f64), (f64, f64))>,
+    placement: &OutputCapture,
+    pixel_size: [f32; 2],
+    all_placements: &[OutputCapture],
+) {
+    let (lo_x, lo_y, lw, lh) = placement.logical_rect();
+    let rel_x = cursor_vd.0 - lo_x;
+    let rel_y = cursor_vd.1 - lo_y;
+    if rel_x < 0.0 || rel_y < 0.0 || rel_x >= lw || rel_y >= lh {
+        return;
+    }
+
+    // Both lines are in *physical* pixels (the user-facing coord system —
+    // same units `-r x,y,w,h` accepts and what the saved PNG's dimensions
+    // are). Internal picker math stays in logical pixels; we just multiply
+    // by the global scale here for display.
+    //
+    // Line 1: cursor position.
+    // Line 2 (drag only): selection size — uses the actual intersection
+    // scale so the number matches what gpu_stitch will write to the PNG.
+    let scale = OutputCapture::global_scale(all_placements);
+    let line1 = format!(
+        "{}, {}",
+        (cursor_vd.0 * scale).round() as i64,
+        (cursor_vd.1 * scale).round() as i64,
+    );
+    let line2 = corners.map(|(a, b)| {
+        let min_x = a.0.min(b.0);
+        let min_y = a.1.min(b.1);
+        let max_x = a.0.max(b.0);
+        let max_y = a.1.max(b.1);
+        let max_scale = all_placements
+            .iter()
+            .filter(|p| p.logical_intersects(min_x, min_y, max_x, max_y))
+            .map(|p| p.physical_per_logical().0)
+            .fold(1.0_f64, f64::max);
+        let w = ((max_x - min_x) * max_scale).round() as i64;
+        let h = ((max_y - min_y) * max_scale).round() as i64;
+        format!("{w} x {h}")
+    });
+    let (glyphs, count) = encode_text(&line1);
+    let (glyphs2, count2) = match &line2 {
+        Some(t) => encode_text(t),
+        None => ([0u32; 4], 0),
+    };
+    if count == 0 {
+        return;
+    }
+
+    // Font scale = integer number of physical pixels per font-bitmap
+    // pixel. Snapping to integer is what makes the text actually crisp:
+    // each font pixel covers exactly N screen pixels with no fractional
+    // remainder, so nearest-neighbor sampling in the shader produces
+    // pixel-aligned edges.
+    //
+    // We still scale by the display's physical/logical ratio so apparent
+    // size doesn't collapse on HiDPI panels — we just round the result.
+    // On a 1.666× panel the effective scale lands at 3 (≈ base 2 phys
+    // px per font px × 1.666 rounded up); on 1×, scale=2.
+    const BASE_LOGICAL: f32 = 1.5;
+    let display_scale = (placement.physical_size.0 as f32) / (placement.logical_size.0 as f32);
+    let font_scale = (BASE_LOGICAL * display_scale).round().max(1.0);
+    let glyph_w = 5.0 * font_scale;
+    let glyph_h = 7.0 * font_scale;
+    let spacing = 1.0 * font_scale;
+    let pad = 4.0 * font_scale;
+    let line_gap = font_scale; // matches shader's `line_gap = font_scale`
+    let widest = count.max(count2);
+    let tw_px = 2.0 * pad + (widest as f32) * (glyph_w + spacing) - spacing;
+    let th_px = if count2 > 0 {
+        2.0 * pad + 2.0 * glyph_h + line_gap
+    } else {
+        2.0 * pad + glyph_h
+    };
+
+    let win_w_px = 1.0 / pixel_size[0];
+    let win_h_px = 1.0 / pixel_size[1];
+    // Cursor in window physical pixels.
+    let cursor_px_x = (rel_x / lw) as f32 * win_w_px;
+    let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
+
+    let offset = 8.0 * display_scale;
+    // Snap origin to integer physical pixels so font cells align to the
+    // screen grid — without this, an origin at e.g. x=12.3 means every
+    // glyph's nominal pixel edges fall mid-screen-pixel and look soft.
+    let origin_x = (cursor_px_x + offset)
+        .clamp(0.0, (win_w_px - tw_px).max(0.0))
+        .round();
+    let origin_y = (cursor_px_y + offset)
+        .clamp(0.0, (win_h_px - th_px).max(0.0))
+        .round();
+
+    uniforms.tooltip_origin = [origin_x / win_w_px, origin_y / win_h_px];
+    uniforms.tooltip_size = [tw_px / win_w_px, th_px / win_h_px];
+    uniforms.tooltip_count = count;
+    uniforms.tooltip_visible = 1;
+    uniforms.tooltip_glyphs = glyphs;
+    uniforms.tooltip_font_scale = font_scale;
+    uniforms.tooltip_count2 = count2;
+    uniforms.tooltip_glyphs2 = glyphs2;
+}
+
+/// Encode a short text string into 16 packed 8-bit glyph indices (4 per
+/// u32). Returns (packed_glyphs, count). Unknown chars become 0xff (the
+/// shader treats anything outside its FONT table as blank background).
+fn encode_text(text: &str) -> ([u32; 4], u32) {
+    let mut glyphs = [0u32; 4];
+    let mut count: u32 = 0;
+    for c in text.chars() {
+        if count >= 16 {
+            break;
+        }
+        let id: u32 = match c {
+            '0'..='9' => (c as u32) - ('0' as u32),
+            'x' | 'X' => 10,
+            ',' => 11,
+            ' ' => 12,
+            '-' => 13,
+            _ => 0xff,
+        };
+        let slot = (count / 4) as usize;
+        let shift = (count % 4) * 8;
+        glyphs[slot] |= id << shift;
+        count += 1;
+    }
+    (glyphs, count)
+}
+
+fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
+    match key {
+        PickerKey::Escape => {
+            // Esc backs out one level:
+            //   Window mode      → return to idle Drag mode.
+            //   active drag      → drop the in-progress selection (try again).
+            //   idle Drag mode   → exit the picker.
+            match state.mode {
+                PickerMode::Window => {
+                    state.mode = PickerMode::Drag;
+                    state.drag_start = None;
+                    update_uniforms_and_redraw(state);
+                    PickerOutcome::Continue
+                }
+                PickerMode::Drag if state.drag_start.is_some() => {
+                    state.drag_start = None;
+                    update_uniforms_and_redraw(state);
+                    PickerOutcome::Continue
+                }
+                PickerMode::Drag => PickerOutcome::Cancelled,
+            }
+        }
+        PickerKey::Space => {
+            // Toggle window-mode. First entry on a backend without a
+            // toplevel source prints a one-line hint (silently degrades
+            // to per-monitor selection thereafter — still useful).
+            match state.mode {
+                PickerMode::Drag => {
+                    if state.toplevels.is_empty() && !state.window_mode_hint_shown {
+                        state.window_mode_hint_shown = true;
+                        eprintln!(
+                            "[{}] window-mode: no toplevel source for this compositor — \
+                             falling back to per-monitor selection",
+                            crate::NAME,
+                        );
+                    }
+                    state.mode = PickerMode::Window;
+                    // Drop any in-progress drag so the visuals reset.
+                    state.drag_start = None;
+                }
+                PickerMode::Window => {
+                    state.mode = PickerMode::Drag;
+                    state.drag_start = None;
+                }
+            }
+            update_uniforms_and_redraw(state);
+            PickerOutcome::Continue
+        }
+        PickerKey::ArrowUp | PickerKey::ArrowDown | PickerKey::ArrowLeft | PickerKey::ArrowRight => {
+            let dir = match key {
+                PickerKey::ArrowUp => (0.0, -1.0),
+                PickerKey::ArrowDown => (0.0, 1.0),
+                PickerKey::ArrowLeft => (-1.0, 0.0),
+                _ => (1.0, 0.0),
+            };
+            // shift bumps step from 1 to 10. note shift is also the
+            // square-shape modifier in selection_corners; both apply
+            // simultaneously and compose correctly.
+            let step = if state.modifiers.shift { 10.0 } else { 1.0 };
+            nudge(state, (dir.0 * step, dir.1 * step));
+            PickerOutcome::Continue
+        }
+    }
+}
+
+/// Move the OS pointer by `delta` in VD coords (clamped to monitor bounds)
+/// and predictively update internal state so the rect renders on the next
+/// frame without waiting for the warp's CursorMoved to come back.
+fn nudge(state: &mut PickerState, delta: (f64, f64)) {
+    let Some(cursor) = state.cursor_vd else {
+        return;
+    };
+    let translates_anchor = state.drag_start.is_some() && state.modifiers.ctrl;
+
+    let delta = match OutputCapture::bounding_rect(&state.placements) {
+        Some(bounds) => {
+            let mut points = [cursor; 2];
+            let n = if translates_anchor && let Some(s) = state.drag_start {
+                points[1] = s;
+                2
+            } else {
+                1
+            };
+            clamp_delta(delta, &points[..n], bounds)
+        }
+        None => delta,
+    };
+    if delta == (0.0, 0.0) {
+        return;
+    }
+
+    let new_cursor = (cursor.0 + delta.0, cursor.1 + delta.1);
+    state.cursor_vd = Some(new_cursor);
+    if translates_anchor {
+        translate_anchor(state, delta);
+    }
+    if let Some(enigo) = state.os_warp.as_mut() {
+        // relative motion: on Wayland-via-enigo, `Coordinate::Abs` computes
+        // against the FIRST output's dimensions only and yanks the cursor
+        // to monitor 1 the moment we're on monitor 2. Relative deltas avoid
+        // the whole class of "which monitor does abs(x,y) mean" ambiguity.
+        use enigo::{Coordinate, Mouse};
+        let _ = enigo.move_mouse(delta.0 as i32, delta.1 as i32, Coordinate::Rel);
+    }
+    update_uniforms_and_redraw(state);
+}
+
+fn translate_anchor(state: &mut PickerState, delta: (f64, f64)) {
+    if let Some(s) = state.drag_start.as_mut() {
+        s.0 += delta.0;
+        s.1 += delta.1;
+    }
+}
+
+/// Cap `delta` so applying it to every point in `points` keeps each one
+/// within `bounds`. Whichever point has the least headroom in a given
+/// direction sets the cap.
+fn clamp_delta(
+    delta: (f64, f64),
+    points: &[(f64, f64)],
+    bounds: (f64, f64, f64, f64),
+) -> (f64, f64) {
+    let (min_x, min_y, max_x, max_y) = bounds;
+    let (mut dx, mut dy) = delta;
+    for &(px, py) in points {
+        dx = dx.clamp(min_x - px, max_x - px);
+        dy = dy.clamp(min_y - py, max_y - py);
+    }
+    (dx, dy)
+}
+
+/// Mark every window as needing a redraw. Called once after `create_picker_state`
+/// so the first frame paints without waiting for any input.
+pub(crate) fn mark_all_dirty(state: &mut PickerState) {
+    state.dirty.clear();
+    state.dirty.extend(0..state.windows.len());
+}
+
+/// Mark just one window as dirty (after a Configure→size-change).
+pub(crate) fn mark_window_dirty(state: &mut PickerState, window: usize) {
+    if !state.dirty.contains(&window) {
+        state.dirty.push(window);
+    }
+}
+

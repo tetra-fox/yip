@@ -1,0 +1,139 @@
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use clap::Parser;
+use serde::{Deserialize, Serialize};
+
+/// `-o -` writes the PNG to stdout. Used as a sentinel inside the path field
+/// because clap's `-o <PATH>` arg is the natural place to express it.
+pub const STDOUT_SENTINEL: &str = "-";
+
+#[derive(Parser, Debug, Clone, Serialize, Deserialize)]
+#[command(
+    // `version` and `about` default to CARGO_PKG_VERSION /
+    // CARGO_PKG_DESCRIPTION — see Cargo.toml's `[package]` block.
+    version,
+    about,
+    after_help = concat!(
+        "Run `", env!("CARGO_PKG_NAME"),
+        " daemon` to start a background server; subsequent invocations reuse \
+         its capture-backend + warmed wgpu state for faster cold start."
+    ),
+)]
+pub struct Cli {
+    /// region to capture. pass `x,y,width,height` for an explicit rect in
+    /// **physical pixels** (origin at the primary display's top-left;
+    /// negative x/y reach into displays to the left/above; the rect may
+    /// span multiple displays). Same units the picker tooltip shows and
+    /// the same units as the saved PNG's dimensions — so
+    /// `-r 0,0,3840,2160` on a 3840×2160 panel captures the whole panel.
+    /// Pass with no value to pick interactively. Incompatible with -d.
+    #[arg(
+        short, long,
+        value_name = "X,Y,W,H",
+        num_args = 0..=1,
+        default_missing_value = "",
+        // allow negative coords (-r -500,0,1000,1000) without clap mistaking
+        // them for short flags
+        allow_hyphen_values = true,
+    )]
+    pub region: Option<RegionArg>,
+
+    /// display index, 0-based. omit to capture every display stitched into
+    /// one image (the picker already spans all displays so this flag is
+    /// ignored in picker mode).
+    #[arg(short, long)]
+    pub display: Option<usize>,
+
+    /// output file path, or `-` for stdout. omit when piping stdout
+    /// (`tinysnap > foo.png`, `tinysnap | wl-copy --type image/png`). at
+    /// least one of -o, -c, or a piped/redirected stdout must be present —
+    /// running with no destination at an interactive terminal is an error.
+    /// strftime codes are expanded against local time: `-o
+    /// snap-%Y%m%d-%H%M%S.png` → `snap-20260515-143208.png`. write `%%`
+    /// for a literal `%`. (avoid `%Q` and `%D` in path components — they
+    /// can contain `/` and split your path.) summary always goes to stderr.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+
+    /// copy the captured image to the system clipboard. when this is the
+    /// only destination, the PNG encode is skipped entirely — arboard
+    /// serves the raw RGBA from memory until tinysnap exits. combine with
+    /// -o (or `-o -`) to also write a file or pipe to stdout.
+    #[arg(short, long)]
+    pub clipboard: bool,
+}
+
+impl Cli {
+    /// Is the user asking for stdout (the `-` sentinel)?
+    pub fn output_is_stdout(&self) -> bool {
+        self.output
+            .as_deref()
+            .is_some_and(|p| p.as_os_str() == STDOUT_SENTINEL)
+    }
+
+    /// The output path as a real filesystem destination, or `None` if the
+    /// user picked stdout / clipboard-only.
+    pub fn output_file_path(&self) -> Option<&Path> {
+        self.output
+            .as_deref()
+            .filter(|p| p.as_os_str() != STDOUT_SENTINEL)
+    }
+
+    /// True when the requested pipeline goes through `gpu_stitch` (picker,
+    /// full-desktop, explicit region). Only `-d X` skips wgpu — and only
+    /// when `-d` isn't overridden by picker mode (`-r` bare). Used by the
+    /// one-shot to decide whether to spawn the wgpu prewarm thread.
+    pub fn needs_wgpu(&self) -> bool {
+        matches!(self.region, Some(RegionArg::Pick)) || self.display.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum RegionArg {
+    Pick,
+    Explicit(Region),
+}
+
+impl FromStr for RegionArg {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        if s.is_empty() {
+            return Ok(RegionArg::Pick);
+        }
+        Region::from_str(s).map(RegionArg::Explicit)
+    }
+}
+
+/// Explicit region in physical pixels (matches the picker tooltip and the
+/// captured PNG's dimensions). Origin (0,0) is wherever xdg-output places
+/// the primary display's top-left, then scaled up by the display's
+/// physical/logical ratio. Negative coordinates reach into displays
+/// positioned to the left of / above it. Width and height are unsigned
+/// because a zero-or-negative-extent rect doesn't make sense as a capture
+/// target.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Region {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl FromStr for Region {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+        if parts.len() != 4 {
+            return Err(format!("region must be x,y,width,height (got {s:?})"));
+        }
+        let x = parts[0].parse::<i32>().map_err(|e| format!("x: {e}"))?;
+        let y = parts[1].parse::<i32>().map_err(|e| format!("y: {e}"))?;
+        let w = parts[2].parse::<u32>().map_err(|e| format!("width: {e}"))?;
+        let h = parts[3].parse::<u32>().map_err(|e| format!("height: {e}"))?;
+        if w == 0 || h == 0 {
+            return Err(format!("width and height must be positive (got {w}x{h})"));
+        }
+        Ok(Region { x, y, w, h })
+    }
+}

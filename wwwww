@@ -1,0 +1,131 @@
+Real talk: you're hitting Vulkan loader latency. The current ~50-100ms cold-start floor is mostly wgpu init, which is a shared-object initialization cost largely outside our control. Here's the full latency budget and what's left to attack:
+
+The actual cold-start budget
+
+
+hotkey press
+  ↓ shell exec (~5-30ms, varies by system)
+  ↓ libc init + dyn link tinysnap
+binary main()
+  ↓ wgpu prewarm (~30-80ms)  ← BIGGEST
+    ├── vulkan loader open libvulkan + driver (~10-50ms)
+    ├── adapter selection (~5-20ms)
+    └── device creation + extension injection (~5-20ms)
+  ↓ wayland setup (~5-15ms)
+    ├── registry_queue_init (~1ms)
+    ├── bind globals (~ms)
+    └── await xdg-output roundtrips (~ms each)
+  ↓ dmabuf capture (~4ms)  ← already optimal
+  ↓ picker init (~5-15ms)
+    ├── texture imports (~ms)
+    ├── window creation (~10ms, wayland round-trips)
+    └── surface configure (~few ms)
+  ↓ first frame present (~vblank wait, 0-16ms at 60Hz)
+overlay visible
+Total: ~55-180ms cold. Realistic median ~80ms.
+
+What's left to attack (ranked by impact / effort)
+
+Persist a vulkan pipeline cache to disk (~3-10ms saved). wgpu/Vulkan supports VkPipelineCache serialized to a file. Subsequent runs skip shader recompilation. ~30 lines of code. Concrete win.
+
+Skip the wgpu prewarm THREAD, init wgpu synchronously, in parallel with wayland setup via async (~0-10ms saved). Current prewarm runs on a background thread but we block on it. If wayland setup is ~5ms and prewarm is ~50ms, the thread overlap saves you nothing useful — the picker path waits on prewarm anyway. Minor.
+
+Lazy-bind wayland globals not always needed (~2-5ms). Currently we bind linux_dmabuf + xdg_output_manager eagerly. The dmabuf one only matters if we go through dmabuf path. ~10ms saved on shm-only compositors.
+
+PGO build (~5-10% across the board, ~3-8ms cold start). Requires a profiling build, then a final build. Substantial CI / build complexity for a single-digit-ms win.
+
+Skip Vulkan entirely on the no-picker path (tinysnap -c). It's already not used for -d X single-display capture. For full-desktop bare tinysnap we use wgpu for stitch — but on a single-monitor system you could shm-capture + skip wgpu entirely. Saves ~30-80ms. ~50 lines.
+
+Optimistic UI: show the overlay immediately with empty/dim content, fill in screenshot when arrival — perceived latency improvement of 50-80ms with no wall-time change. The picker windows DO have to open before we have pixels (otherwise the user sees their actual desktop, can't see "what they're selecting"). But you could open them with BlendState::REPLACE clear-to-black until the texture is ready (~5ms gap). User sees "something happened immediately, then it sharpens." Common trick for camera apps.
+
+Pre-cache arboard's wayland connection (~10-50ms on first -c use). arboard spins up its own wayland connection lazily. If you use -c workflows, that init happens during the clipboard set — perceptible. Solution: lazy_static-init arboard during prewarm. Or accept that subsequent invocations within the same shell session reuse — actually no, each tinysnap is its own process.
+
+The brutal honesty
+You can shave off ~10-20ms of the budget by doing items 1+2+3+5+7 above. That gets you to ~40-80ms cold start. Still not instantaneous, but indistinguishable from "the moment you press the key" for most people.
+
+To get to actual "<10ms imperceptible" — you need to keep state warm. That means a daemon. There's no way around Vulkan loader latency on a fresh process.
+
+Best workflow design for "feels instant":
+
+Bind hotkey to tinysnap -c (no picker, full desktop, clipboard-only). With the items above:
+
+No prewarm needed (shm path)
+No picker UI to wait for
+No PNG encode
+Just capture (~50ms shm for 3× 4K) + clipboard set (~10ms)
+Total: ~60-80ms cold, perceived as instant since there's no UI to wait for
+The latency you NOTICE is "did anything happen?" The latency you DON'T notice is "the data appeared in the clipboard a few frames after I expected." For paste-after-capture workflows, you literally cannot perceive the difference between 10ms and 80ms because you can't paste that fast anyway.
+
+For the picker path specifically (where you SEE the latency), the daemon is the only way to get to "<10ms feels instant." Without it, you're at ~50-100ms which is "very fast" but not "instant."
+
+My recommendation:
+
+If your primary workflow is clipboard-only hotkey screenshots (tinysnap -c or tinysnap -r -c): the current state is already imperceptible from the user's perspective. The capture finishes before you paste. Don't bother optimizing further.
+If your primary workflow is picker-based selection: keep the daemon (and wire up daemon-dmabuf per TODO.md). That's the only way to get to truly-instant picker overlay.
+If you want mass-produce screenshots in a script: the daemon's warm state is exactly the win.
+The dmabuf work already moved the needle on the perf bottleneck. The remaining cold-start cost is fundamental Vulkan-loader overhead. The daemon is the only mechanism to amortize that — which is exactly why daemons exist in this category of tool.
+
+So circling back to your earlier question: if you delete the daemon, the picker path stays at ~50-100ms cold and that's where it lives. If you keep the daemon (and finish wiring dmabuf into it), the picker path drops to ~10-15ms which IS imperceptible.
+
+The choice is really about whether you want imperceptible picker overlay or are OK with "very fast but you can tell it took a beat."
+
+see the thing is like the daemon i have in mind is really for windows to register a global shortcut, since windows doesnt really have a proper way to set global shortcuts. but i want to give the free benefit of, oh we have a long lived process maybe we can use that to make the user experience a bit better also
+
+Ah, that completely changes my recommendation — keep the daemon, and the design becomes more important than I was treating it.
+
+You're right about Windows: RegisterHotKey (or SetWindowsHookEx with WH_KEYBOARD_LL) requires a long-lived process with a message loop. There is no "Win32 spawn a CLI binary on hotkey" model the way Linux WMs do with exec lines in their config. So on Windows the daemon isn't optional — it's the only delivery mechanism for global hotkeys, full stop.
+
+Given that future, the daemon's actual roles end up being:
+
+platform	daemon role	hotkey delivery
+Linux/Wayland	optional perf boost (warm wgpu state); CLI-invokable for scripting	WM/compositor binds hotkey → exec, tinysnap -r -c
+Windows	mandatory (owns hotkey registration); spawns picker on signal	daemon's WM_HOTKEY handler → internal trigger
+What this means for the current code:
+
+1. Don't delete the daemon — it's load-bearing for Windows. The current Linux-only "is it worth maintaining" calculus flips entirely when the Windows future is on the roadmap. Rewriting it from scratch when Windows lands would be wasted work.
+
+2. The natural code structure splits into three layers:
+
+
+┌──────────────────────────────────────────┐
+│ Hotkey / IPC trigger (platform-specific) │
+│ ─────────────────────────────────────────│
+│ Linux:    unix socket + bincode Cli      │  ← currently src/daemon/server.rs lines ~370-460
+│ Windows:  RegisterHotKey + WM_HOTKEY     │  ← future
+└──────────────────┬───────────────────────┘
+                   ↓
+┌──────────────────────────────────────────┐
+│ Request dispatch (shared)                │
+│ ─────────────────────────────────────────│
+│ Cli → handle_simple / start_picker       │  ← currently src/daemon/server.rs lines ~130-250
+│ warmed wgpu + capturer state             │
+└──────────────────┬───────────────────────┘
+                   ↓
+┌──────────────────────────────────────────┐
+│ Capture + picker + save (cross-platform) │
+│ ─────────────────────────────────────────│
+│ picker::pick / capture_full / etc.       │  ← already platform-portable
+└──────────────────────────────────────────┘
+The current daemon has the trigger layer and dispatch layer mashed together in daemon/server.rs. When Windows lands, the cleanest move would be to extract dispatch into its own module so both trigger layers can call it. Not worth doing now, but worth knowing the seam.
+
+3. The Linux-side optimizations become much higher priority.
+
+If the daemon is going to be the primary invocation path on Windows (and a power-user perf path on Linux), the items already in TODO.md become actually-worth-doing rather than nice-to-have:
+
+Daemon dmabuf wiring — most important. Currently the daemon's shm-only capture is slower than the one-shot dmabuf path, which is embarrassing for "the always-warm process." Wiring this up is the single biggest improvement.
+Hint capture on a worker thread — keeps the daemon responsive when multiple captures fire in quick succession.
+Pipeline cache on Prewarmed — small win, basically free once you're keeping the daemon anyway.
+4. Windows-specific TODO items to anticipate (not for now):
+
+gbm → Direct3D 12 cross-process shared handles (ID3D12Resource::OpenSharedHandle) for the zero-copy capture path.
+wayland::Capturer → Windows.Graphics.Capture.GraphicsCaptureItem (the WinRT capture API; modern, fast, doesn't require admin).
+winit already cross-platform — picker UI mostly works on Windows already (platform::wayland::WindowAttributesExtWayland would need a Windows alternative or feature-gating).
+arboard already cross-platform — Windows clipboard support included.
+mtpng cross-platform — fine.
+jiff cross-platform — fine.
+Hotkey registration: probably the global-hotkey crate (cross-platform wrapper around RegisterHotKey + Cocoa global hotkeys for future Mac).
+My revised stance: keep the daemon, prioritize the daemon-dmabuf work in TODO.md, and don't worry about cosmetic "we use shm in the daemon path" weirdness right now since the daemon is doing the right thing architecturally even if it's not yet the fastest possible. The Windows future justifies the maintenance cost.
+
+The "free benefit" framing you mentioned is exactly the right framing — the daemon's existence is required for the cross-platform hotkey story, and the perf benefits it brings to Linux users are essentially gravy. You don't pay for them; they come along with a piece of infrastructure you'd build anyway.
+
+Want me to prioritize the daemon-dmabuf wiring (top item in TODO.md) so the Linux daemon path stops being slower than the one-shot path? That's the single biggest "make the existing daemon less embarrassing" change.
