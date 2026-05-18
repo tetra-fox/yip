@@ -30,6 +30,6 @@ a gpu-accelerated, (mostly) zero-copy screen capture utility
 
 ---
 
-fueled by my disdain for ShareX, specifically [their refusal to improve high-resolution performance](https://github.com/ShareX/ShareX/issues/3231). I filed that issue back in 2018, was essentially told 'works on my machine', and ShareX still runs as slow as ever.
+fueled by my disdain for ShareX -- specifically [their refusal to improve high-resolution performance](https://github.com/ShareX/ShareX/issues/3231). I filed that issue back in 2018, was essentially told 'works on my machine', and ShareX still runs as slow as ever.
 
 design influences: [cleave](https://github.com/Exotik850/cleave) and [framepipe](https://github.com/martian0x80/framepipe/)
