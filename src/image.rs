@@ -45,36 +45,99 @@ impl Destination {
             (None, false) => Some(Destination::Stdout),
         }
     }
+
+    /// open a buffered writer for this destination. caller writes PNG
+    /// bytes; the BufWriter flushes on Drop. stdout takes the lock for the
+    /// writer's lifetime (StdoutLock<'static>) so writes don't contend
+    pub fn open(&self) -> Result<Box<dyn Write>> {
+        match self {
+            Destination::File(path) => {
+                let file = File::create(path)
+                    .map_err(|e| anyhow!("creating {}: {e}", path.display()))?;
+                Ok(Box::new(BufWriter::new(file)))
+            }
+            Destination::Stdout => Ok(Box::new(BufWriter::new(std::io::stdout().lock()))),
+        }
+    }
+}
+
+fn png_header(width: u32, height: u32) -> Result<Header> {
+    let mut header = Header::new();
+    header
+        .set_size(width, height)
+        .map_err(|e| anyhow!("mtpng header size: {e}"))?;
+    header
+        .set_color(ColorType::TruecolorAlpha, 8)
+        .map_err(|e| anyhow!("mtpng header color: {e}"))?;
+    Ok(header)
+}
+
+/// build encoder Options sized for the given image width.
+///
+/// - fast compression: screenshots aren't archival. the ~15% size bump over
+///   the default level pays back ~3x in encode time, and mtpng parallelizes
+///   that across all cores on top.
+/// - streaming: emit one IDAT per compressed work unit. without this mtpng
+///   buffers the full compressed image and writes one IDAT at the end, but
+///   PNG chunk length is u32 so a single IDAT is capped at 4 GiB - 1, which
+///   large stitches exceed. mtpng's finish() then reports the generic
+///   "Incomplete image input" rather than the chunk-size error from the
+///   worker that actually failed.
+/// - chunk_size at least one filtered-row (stride+1) bytes: mtpng splits the
+///   image into pixel chunks of chunk_size bytes for parallel filter+deflate,
+///   computes chunks_total from total bytes and chunk_size, then assigns each
+///   chunk a row range by integer division. when one filtered row is larger
+///   than chunk_size, chunks_total exceeds height and some chunks get a
+///   zero-row range. read_row pushes unconditionally, so the accumulator
+///   never matches its zero capacity, the chunk never lands, and finish()
+///   returns "Incomplete image input". raising chunk_size keeps chunks_total
+///   <= height
+fn png_options(width: u32) -> Result<Options<'static>> {
+    let mut options = Options::new();
+    options
+        .set_compression_level(mtpng::CompressionLevel::Fast)
+        .map_err(|e| anyhow!("mtpng compression: {e}"))?;
+    options
+        .set_streaming(true)
+        .map_err(|e| anyhow!("mtpng streaming: {e}"))?;
+    const DEFAULT_CHUNK_SIZE: usize = 256 * 1024;
+    let row_bytes = (width as usize) * 4 + 1;
+    let chunk_size = DEFAULT_CHUNK_SIZE.max(row_bytes);
+    options
+        .set_chunk_size(chunk_size)
+        .map_err(|e| anyhow!("mtpng chunk size: {e}"))?;
+    Ok(options)
+}
+
+/// open an mtpng encoder for an RGBA8 image, write the header, run
+/// `write_body` to emit the pixel rows, then close it out with finish().
+/// callers fill `write_body` with one or more `write_image_rows` calls -
+/// `write_png` hands the full buffer in one go, the streaming stitch path
+/// hands one tile-row strip at a time
+pub fn write_png_streaming<W, F>(width: u32, height: u32, writer: W, write_body: F) -> Result<()>
+where
+    W: Write,
+    F: FnOnce(&mut mtpng::encoder::Encoder<'_, W>) -> Result<()>,
+{
+    let header = png_header(width, height)?;
+    let options = png_options(width)?;
+    let mut encoder = mtpng::encoder::Encoder::new(writer, &options);
+    encoder
+        .write_header(&header)
+        .map_err(|e| anyhow!("mtpng write_header: {e}"))?;
+    write_body(&mut encoder)?;
+    encoder.finish().map_err(|e| anyhow!("mtpng finish: {e}"))?;
+    Ok(())
 }
 
 /// encode `picture` as PNG into `writer`. caller picks the writer (file,
 /// stdout lock, in-memory `Vec<u8>` for the daemon's binary IPC payload)
 pub fn write_png<W: Write>(picture: &Picture, writer: W) -> Result<()> {
-    let mut header = Header::new();
-    header
-        .set_size(picture.width, picture.height)
-        .map_err(|e| anyhow!("mtpng header size: {e}"))?;
-    header
-        .set_color(ColorType::TruecolorAlpha, 8)
-        .map_err(|e| anyhow!("mtpng header color: {e}"))?;
-
-    // fast compression -- screenshots are not archival. the ~15% size bump
-    // over the default level pays back ~3x in encode time, and mtpng then
-    // parallelizes that across all cores on top
-    let mut options = Options::new();
-    options
-        .set_compression_level(mtpng::CompressionLevel::Fast)
-        .map_err(|e| anyhow!("mtpng compression: {e}"))?;
-
-    let mut encoder = mtpng::encoder::Encoder::new(writer, &options);
-    encoder
-        .write_header(&header)
-        .map_err(|e| anyhow!("mtpng write_header: {e}"))?;
-    encoder
-        .write_image_rows(&picture.rgba)
-        .map_err(|e| anyhow!("mtpng write_image_rows: {e}"))?;
-    encoder.finish().map_err(|e| anyhow!("mtpng finish: {e}"))?;
-    Ok(())
+    write_png_streaming(picture.width, picture.height, writer, |encoder| {
+        encoder
+            .write_image_rows(&picture.rgba)
+            .map_err(|e| anyhow!("mtpng write_image_rows: {e}"))
+    })
 }
 
 pub fn save_png(picture: &Picture, path: &Path) -> Result<()> {
@@ -119,8 +182,13 @@ pub fn write_outputs<W: Write>(
 
 /// human-readable summary of what `write_outputs` produced -- goes to stdout
 /// (or stderr when stdout is the PNG byte stream)
-pub fn output_summary(picture: &Picture, output: Option<&Destination>, clipboard: bool) -> String {
-    let dims = format!("{}x{}", picture.width, picture.height);
+pub fn output_summary(
+    width: u32,
+    height: u32,
+    output: Option<&Destination>,
+    clipboard: bool,
+) -> String {
+    let dims = format!("{width}x{height}");
     match (output, clipboard) {
         (Some(d), true) => format!("wrote {} ({dims}) + clipboard", d.display()),
         (Some(d), false) => format!("wrote {} ({dims})", d.display()),

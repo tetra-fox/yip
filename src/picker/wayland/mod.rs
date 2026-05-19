@@ -71,8 +71,8 @@ use super::render::{
     BackendSurface, OsCursorWarp, PickerState, Prewarmed, create_picker_state, reconfigure_surface,
     render_window,
 };
+use super::stitch::Stitch;
 use crate::NAME;
-use crate::image::Picture;
 
 /// fractional path is preferred (zero-scale at display time);
 /// `Integer` falls back when wp_viewporter/wp_fractional_scale aren't bound
@@ -162,7 +162,14 @@ struct AppState {
     outcome: Option<PickerOutcome>,
 }
 
-pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Option<Picture>> {
+pub(crate) fn run<F, T>(
+    captures: Vec<OutputCapture>,
+    warmed: &Prewarmed,
+    on_stitch: F,
+) -> Result<Option<T>>
+where
+    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
+{
     let conn = Connection::connect_to_env().context("connecting to wayland for picker")?;
     let display_ptr = conn.backend().display_ptr() as *mut c_void;
 
@@ -291,7 +298,9 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
         !s.windows.iter().all(|w| w.configured) && s.outcome.is_none()
     })?;
     if let Some(o) = state.outcome.take() {
-        return finish(state, &conn, o);
+        // early-setup bail before any window configured: outcome is
+        // Cancelled or Error, never Selected
+        return finish(state, &conn, o, on_stitch);
     }
 
     // build wgpu surfaces from the now-configured layer surfaces
@@ -346,7 +355,7 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
         .context("calloop run")?;
 
     let outcome = state.outcome.take().unwrap_or(PickerOutcome::Cancelled);
-    finish(state, &conn, outcome)
+    finish(state, &conn, outcome, on_stitch)
 }
 
 /// manually pump dispatches until `cond` flips false (initial-setup roundtrip)
@@ -363,22 +372,33 @@ fn drain_until<F: FnMut(&AppState) -> bool>(
     Ok(())
 }
 
-fn finish(
+fn finish<F, T>(
     mut state: AppState,
     conn: &Connection,
     outcome: PickerOutcome,
-) -> Result<Option<Picture>> {
-    // wgpu surfaces hold refs to wl_surfaces, so drop picker before state
-    drop(state.picker.take());
+    on_stitch: F,
+) -> Result<Option<T>>
+where
+    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
+{
+    // detach the stitch-only wgpu state from the picker UI. windows hold
+    // wgpu surfaces which hold refs to wl_surfaces, so the picker has to
+    // drop before the wayland state does. None when the early-setup bail
+    // returned before the picker was built (Selected can't reach this)
+    let stitch = state.picker.take().map(|p| p.into_stitch_assets());
     drop(state);
-    // force-flush the queued destroy requests - otherwise they sit in the
+    // force-flush queued destroy requests, otherwise they sit in the
     // client send buffer and Hyprland leaves the overlay on-screen until
-    // the socket close races through
+    // the socket close races through. on Selected this is what dismisses
+    // the overlay before on_stitch runs
     let _ = conn.flush();
     match outcome {
         PickerOutcome::Continue => unreachable!("Continue never escapes route_input"),
         PickerOutcome::Cancelled => Ok(None),
-        PickerOutcome::Selected(pic) => Ok(Some(pic)),
+        PickerOutcome::Selected { corner_a, corner_b } => {
+            let stitch = stitch.expect("Selected only fires after the picker is built");
+            on_stitch(&stitch, corner_a, corner_b).map(Some)
+        }
         PickerOutcome::Error(e) => Err(e),
     }
 }

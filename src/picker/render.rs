@@ -7,9 +7,7 @@ use crate::NAME;
 
 use super::OutputCapture;
 use super::geom::{Modifiers, selection_corners};
-use super::stitch::{
-    STITCH_SHADER, StitchCtx, StitchResources, build_stitch_resources, upload_screenshots,
-};
+use super::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources, upload_screenshots};
 
 /// backend-supplied raw handles for one picker window. The backend MUST
 /// keep the native surface (wl_surface / HWND / etc.) alive for the
@@ -299,15 +297,18 @@ impl PickerState {
         None
     }
 
-    pub(crate) fn stitch_ctx(&self) -> StitchCtx<'_> {
-        StitchCtx {
-            device: &self.device,
-            queue: &self.queue,
-            placements: &self.placements,
-            screenshot_views: &self.screenshot_views,
-            stitch_pipeline: &self.stitch_pipeline,
-            stitch_sampler: &self.stitch_sampler,
-            bind_group_layout: &self.bind_group_layout,
+    /// drop the picker UI state (wgpu surfaces, pipelines, per-window
+    /// bindings) and keep only what gpu_stitch needs. lets the caller
+    /// dismiss the wayland overlay before starting the slow stitch
+    pub(crate) fn into_stitch_assets(self) -> super::stitch::Stitch {
+        super::stitch::Stitch {
+            device: self.device,
+            queue: self.queue,
+            placements: self.placements,
+            screenshot_views: self.screenshot_views,
+            stitch_pipeline: self.stitch_pipeline,
+            stitch_sampler: self.stitch_sampler,
+            bind_group_layout: self.bind_group_layout,
         }
     }
 }
@@ -454,7 +455,7 @@ pub(crate) fn create_picker_state(
     }
 
     // build a wgpu Texture for each output (shm upload or dmabuf import).
-    // shared with the headless stitch path -- see `upload_screenshots`
+    // shared with the non-picker stitch paths -- see `upload_screenshots`
     let (placements, screenshot_views) = upload_screenshots(
         &device,
         &queue,

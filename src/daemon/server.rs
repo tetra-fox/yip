@@ -126,7 +126,7 @@ fn write_picture(picture: &Picture, dest: Option<&Destination>, clipboard: bool)
         Ok(()) => Response {
             exit_code: 0,
             stdout: stdout_bytes,
-            stderr: format!("{}\n", output_summary(picture, dest, clipboard)),
+            stderr: format!("{}\n", output_summary(picture.width, picture.height, dest, clipboard)),
         },
         Err(e) => Response::err(format!("{e}")),
     }

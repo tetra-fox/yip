@@ -1,5 +1,3 @@
-use crate::image::Picture;
-
 use super::OutputCapture;
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
@@ -7,19 +5,26 @@ use super::render::{
     MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState, Uniforms,
 };
 /// wl_fixed_t precision (24.8) -> ~1/256 logical pixel. Rounding nudge
-/// deltas to this grain ensures the predicted `cursor_vd` exactly
-/// matches the position the compositor will report in its Motion echo
-/// -- so the echo `cursor_vd = position` is a true no-op
+/// deltas to this grain ensures the predicted `cursor_vd` matches the
+/// position the compositor will report in its Motion echo bit-for-bit,
+/// so PointerMoved's equality dedupe swallows the echo
 const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
-use super::stitch::gpu_stitch;
+use super::stitch::{ensure_alloc_fits, intended_output};
 
 /// Result of one picker input tick. The caller decides how to react: the
 /// one-shot backend exits its event loop; the daemon backend replies on the
-/// request channel and tears down the picker session
+/// request channel and tears down the picker session.
+///
+/// `Selected` carries only the chosen rect, not a Picture. gpu_stitch
+/// runs in the backend's teardown path so the wayland overlay can be
+/// dismissed before the stitch starts
 pub(crate) enum PickerOutcome {
     Continue,
     Cancelled,
-    Selected(Picture),
+    Selected {
+        corner_a: (f64, f64),
+        corner_b: (f64, f64),
+    },
     Error(anyhow::Error),
 }
 
@@ -54,23 +59,46 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
                 return PickerOutcome::Continue;
             }
             match state.current_corners() {
-                Some((a, b)) => match gpu_stitch(&state.stitch_ctx(), a, b) {
-                    Ok(Some(pic)) => PickerOutcome::Selected(pic),
-                    // too-small drag (or single click in Drag mode): keep
-                    // the picker open so the user can try again. Explicit
-                    // cancel is Escape or the window-close button
-                    Ok(None) => {
+                Some((a, b)) => {
+                    // sub-pixel drag or no monitor intersect: keep the
+                    // picker open. explicit cancel is Escape or the close
+                    // button. handled here (before any size check) so a
+                    // click in an empty region doesn't bail with an error
+                    let Some(out) = intended_output(&state.placements, a, b) else {
                         state.drag_start = None;
                         update_uniforms_and_redraw(state);
-                        PickerOutcome::Continue
+                        return PickerOutcome::Continue;
+                    };
+                    // size-check up front so the failure path skips wgpu
+                    // submission and the wayland teardown that Selected
+                    // triggers. gpu_stitch repeats the same check for the
+                    // non-picker entry points that don't pre-check
+                    let (w, h) = out.dims;
+                    if let Err(e) = ensure_alloc_fits(w, h) {
+                        return PickerOutcome::Error(e);
                     }
-                    Err(e) => PickerOutcome::Error(e),
-                },
+                    // pass corners back to the backend so it can run
+                    // gpu_stitch after dismissing the overlay. doing the
+                    // stitch here would block the wayland event loop with
+                    // the overlay still on-screen
+                    PickerOutcome::Selected {
+                        corner_a: a,
+                        corner_b: b,
+                    }
+                }
                 None => PickerOutcome::Continue,
             }
         }
         PickerInput::PointerMoved { position } => {
             let prev = state.cursor_vd;
+            // skip Motion events that don't actually change cursor_vd.
+            // dominant case is the compositor echoing our own arrow-key
+            // warp at the predicted position (see `nudge` for how the
+            // wl_fixed snap makes the echo land bit-exact). without this,
+            // every warp re-runs uniforms for all windows
+            if prev == Some(position) {
+                return PickerOutcome::Continue;
+            }
             state.cursor_vd = Some(position);
             // Window-mode -> Drag-mode handoff: if the user pressed while in
             // window-mode (drag_start was captured at press time) and is now
@@ -430,9 +458,10 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
 /// to monitor bounds), predictively updating `cursor_vd` and warping
 /// the OS pointer in lock-step. On HiDPI the step in logical pixels is
 /// fractional (1/scale per physical px); the wlr-virtual-pointer
-/// protocol carries that as wl_fixed (24.8), so the compositor moves
-/// its pointer to exactly the position we predicted and the resulting
-/// Motion echo lands at `cursor_vd` -- no echo suppression needed
+/// protocol carries that as wl_fixed (24.8), and snapping deltas to
+/// WL_FIXED_GRAIN ensures the compositor's Motion echo lands at exactly
+/// the predicted cursor_vd. PointerMoved at the top of file then deduplicates
+/// the echo against `cursor_vd` and skips the redundant redraw
 fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
     let Some(cursor) = state.cursor_vd else {
         return;

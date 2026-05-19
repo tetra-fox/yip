@@ -23,7 +23,7 @@ pub(crate) mod wayland;
 
 pub(crate) use render::{Prewarmed, prewarm};
 
-use stitch::{create_headless_stitch, gpu_stitch};
+use stitch::{Stitch, create_stitch, gpu_stitch, gpu_stitch_to_png};
 
 /// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared
 /// handle imported into wgpu zero-copy. GPU variants are OS-specific --
@@ -170,36 +170,51 @@ pub fn start_prewarm() -> Prewarm {
     }
 }
 
-/// interactive region picker. returns the stitched selection, or
-/// `Ok(None)` on user cancel. dispatches to `picker/<backend>/`
-pub fn pick(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) -> Result<Option<Picture>> {
+/// interactive region picker. runs `on_stitch` against the assembled
+/// `Stitch` and selection corners once the user releases; the closure
+/// decides whether to build a Picture or stream directly to a writer.
+/// `Ok(None)` on user cancel
+pub fn pick<F, T>(
+    captures: Vec<OutputCapture>,
+    warmed: &render::Prewarmed,
+    on_stitch: F,
+) -> Result<Option<T>>
+where
+    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
+{
     if captures.is_empty() {
         bail!("no captures supplied to picker");
     }
     #[cfg(target_os = "linux")]
     {
-        wayland::run(captures, warmed)
+        wayland::run(captures, warmed, on_stitch)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (captures, warmed);
+        let _ = (captures, warmed, on_stitch);
         bail!("picker not yet implemented on this platform");
     }
 }
 
-/// "screenshot of everything" (bare `awrf`, no flags): stitch every
-/// display into one image at native res. output dims = bounding box in
-/// logical coords × highest physical/logical ratio. gaps between
-/// monitors fill opaque black
-pub fn capture_full(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) -> Result<Picture> {
+/// "screenshot of everything" (bare `awrf`, no flags): bounding box in
+/// logical coords across every display, scaled by the highest
+/// physical/logical ratio. gaps between monitors fill opaque black.
+/// `on_stitch` runs against the assembled `Stitch` and bounding corners
+pub fn capture_full<F, T>(
+    captures: Vec<OutputCapture>,
+    warmed: &render::Prewarmed,
+    on_stitch: F,
+) -> Result<T>
+where
+    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
+{
     if captures.is_empty() {
         bail!("no captures supplied to capture_full");
     }
-    let stitch = create_headless_stitch(captures, warmed)?;
+    let stitch = create_stitch(captures, warmed)?;
     let (min_x, min_y, max_x, max_y) = OutputCapture::bounding_rect(stitch.placements())
         .expect("non-empty placements (checked above)");
-    gpu_stitch(&stitch.stitch_ctx(), (min_x, min_y), (max_x, max_y))?
-        .ok_or_else(|| anyhow!("full-desktop stitch returned no pixels (zero-size bounds?)"))
+    on_stitch(&stitch, (min_x, min_y), (max_x, max_y))
 }
 
 /// stitch a rect (in *physical* pixels, matching the picker tooltip
@@ -210,15 +225,19 @@ pub fn capture_full(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) ->
 /// intersection-specific scale would chicken-and-egg the intersection
 /// test). exact on homogeneous-scale setups. on mixed-scale setups it
 /// stretches lower-scale monitors to match -- same thing gpu_stitch does
-pub fn capture_region(
+pub fn capture_region<F, T>(
     captures: Vec<OutputCapture>,
     warmed: &render::Prewarmed,
     r: &Region,
-) -> Result<Picture> {
+    on_stitch: F,
+) -> Result<T>
+where
+    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
+{
     if captures.is_empty() {
         bail!("no captures supplied to capture_region");
     }
-    let stitch = create_headless_stitch(captures, warmed)?;
+    let stitch = create_stitch(captures, warmed)?;
     let scale = OutputCapture::global_scale(stitch.placements());
     let x0 = r.x as f64 / scale;
     let y0 = r.y as f64 / scale;
@@ -239,15 +258,73 @@ pub fn capture_region(
             r.h,
         );
     }
-    gpu_stitch(&stitch.stitch_ctx(), (x0, y0), (x1, y1))?
-        .ok_or_else(|| anyhow!("region stitch returned no pixels"))
+    on_stitch(&stitch, (x0, y0), (x1, y1))
 }
 
-/// single entry for the 4-way pipeline decision (picker / full / region
-/// / single-display). `Ok(None)` = picker cancelled (caller exits 1).
+/// single-display fast path. handles the `-d X` cli flag (shm decode of
+/// just that monitor, no wgpu). returns the cached shm Picture if the
+/// daemon already captured one, else captures fresh
+fn produce_single_display(
+    cli: &Cli,
+    capturer: &mut dyn Capturer,
+    outputs: &[OutputInfo],
+    cached: Option<Vec<OutputCapture>>,
+) -> Result<Picture> {
+    let idx = cli.display.expect("called only when cli.display is Some");
+    let info = outputs.get(idx).with_context(|| {
+        format!(
+            "display index {idx} requested but only {} output(s) available",
+            outputs.len(),
+        )
+    })?;
+    let cached_shm = cached
+        .and_then(|c| c.into_iter().nth(idx))
+        .and_then(OutputCapture::into_shm_picture);
+    match cached_shm {
+        Some(p) => Ok(p),
+        None => Ok(capturer
+            .capture_shm(std::slice::from_ref(info), cli.include_cursor)?
+            .into_iter()
+            .next()
+            .unwrap()),
+    }
+}
+
+/// run `on_stitch` against whichever stitch the cli selected (picker,
+/// full-desktop, or explicit region). takes care of `cached` capture
+/// reuse and the picker-cancel `None` path. callers pick what the
+/// closure does -- `produce_picture` builds a Picture, `produce_streamed`
+/// writes straight to a writer
+fn with_stitch<F, T>(
+    cli: &Cli,
+    capturer: &mut dyn Capturer,
+    warmed: &render::Prewarmed,
+    outputs: &[OutputInfo],
+    cached: Option<Vec<OutputCapture>>,
+    on_stitch: F,
+) -> Result<Option<T>>
+where
+    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
+{
+    let captures = match cached {
+        Some(c) => c,
+        None => capturer.capture_all(outputs, warmed, cli.include_cursor)?,
+    };
+    match &cli.region {
+        Some(RegionArg::Pick) => pick(captures, warmed, on_stitch),
+        Some(RegionArg::Explicit(r)) => {
+            capture_region(captures, warmed, r, on_stitch).map(Some)
+        }
+        None => capture_full(captures, warmed, on_stitch).map(Some),
+    }
+}
+
+/// produce a Picture for the cli. `Ok(None)` = picker cancelled. picks
+/// the single-display fast path on `-d X`, otherwise goes through the
+/// gpu_stitch pipeline.
 ///
 /// `cached` = daemon hint-cached captures (`None` for one-shot). `warmed`
-/// is required except on `-d X` (single-display shm fast path)
+/// is required except on `-d X`
 pub fn produce_picture(
     cli: &Cli,
     capturer: &mut dyn Capturer,
@@ -258,53 +335,45 @@ pub fn produce_picture(
     if outputs.is_empty() {
         bail!("no outputs available");
     }
-
-    // picker takes precedence -- `-d` is ignored in picker mode (per CLI doc)
-    if matches!(cli.region, Some(RegionArg::Pick)) {
-        let warmed = warmed.context("internal: wgpu prewarm required for picker mode")?;
-        let captures = match cached {
-            Some(c) => c,
-            None => capturer.capture_all(outputs, warmed, cli.include_cursor)?,
-        };
-        return pick(captures, warmed);
+    // -d X without picker: single-display shm fast path. no wgpu
+    if cli.display.is_some() && !matches!(cli.region, Some(RegionArg::Pick)) {
+        return produce_single_display(cli, capturer, outputs, cached).map(Some);
     }
-
-    // -d X: single-display shm fast path. no wgpu
-    if let Some(idx) = cli.display {
-        let info = outputs.get(idx).with_context(|| {
-            format!(
-                "display index {idx} requested but only {} output(s) available",
-                outputs.len(),
-            )
-        })?;
-        let cached_shm = cached
-            .and_then(|c| c.into_iter().nth(idx))
-            .and_then(OutputCapture::into_shm_picture);
-        let frame = match cached_shm {
-            Some(p) => p,
-            None => {
-                // capture_shm always returns 1 result for a 1-element input
-                capturer
-                    .capture_shm(std::slice::from_ref(info), cli.include_cursor)?
-                    .into_iter()
-                    .next()
-                    .unwrap()
-            }
-        };
-        return Ok(Some(frame));
-    }
-
-    // no -d, no Pick: full-desktop (no flags) or explicit-region. both
-    // route through the GPU stitch path
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
-    let captures = match cached {
-        Some(c) => c,
-        None => capturer.capture_all(outputs, warmed, cli.include_cursor)?,
-    };
-    let picture = match &cli.region {
-        Some(RegionArg::Explicit(r)) => capture_region(captures, warmed, r)?,
-        None => capture_full(captures, warmed)?,
-        Some(RegionArg::Pick) => unreachable!("handled above"),
-    };
-    Ok(Some(picture))
+    with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
+        gpu_stitch(&stitch.stitch_ctx(), a, b)?
+            .ok_or_else(|| anyhow!("stitch returned no pixels"))
+    })
+}
+
+/// produce a PNG straight into `writer`. on the gpu_stitch paths this
+/// skips the full-rgba allocation that `produce_picture` builds; tiles
+/// stream into a strip buffer and mtpng's workers compress in the
+/// background while the next strip renders.
+///
+/// not usable when the caller also needs the raw rgba (e.g. clipboard);
+/// use `produce_picture` then `write_png` for that
+pub fn produce_streamed<W: std::io::Write>(
+    cli: &Cli,
+    capturer: &mut dyn Capturer,
+    warmed: Option<&render::Prewarmed>,
+    outputs: &[OutputInfo],
+    cached: Option<Vec<OutputCapture>>,
+    writer: W,
+) -> Result<Option<(u32, u32)>> {
+    if outputs.is_empty() {
+        bail!("no outputs available");
+    }
+    if cli.display.is_some() && !matches!(cli.region, Some(RegionArg::Pick)) {
+        // single-display shm decode produces a Picture already, so the
+        // streaming entry point just encodes that
+        let picture = produce_single_display(cli, capturer, outputs, cached)?;
+        crate::image::write_png(&picture, writer)?;
+        return Ok(Some((picture.width, picture.height)));
+    }
+    let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
+    with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
+        gpu_stitch_to_png(&stitch.stitch_ctx(), a, b, writer)?
+            .ok_or_else(|| anyhow!("stitch returned no pixels"))
+    })
 }

@@ -114,13 +114,36 @@ fn main() -> Result<()> {
         Some(p) => Some(p.wait()?),
         None => None,
     };
+    let dest = Destination::from_cli(&cli);
+
+    // streaming path: file or stdout, no clipboard. encodes one tile-row
+    // strip at a time
+    if !cli.clipboard
+        && let Some(d) = dest.as_ref()
+    {
+        let writer = d.open()?;
+        let (w, h) = match picker::produce_streamed(
+            &cli,
+            capturer.as_mut(),
+            warmed.as_ref(),
+            &outputs,
+            None,
+            writer,
+        )? {
+            Some(dims) => dims,
+            None => std::process::exit(1),
+        };
+        // summary always goes to stderr -- keeps stdout clean for piping
+        eprintln!("{}", output_summary(w, h, Some(d), false));
+        return Ok(());
+    }
+
+    // buffered path: clipboard needs raw rgba in memory
     let picture =
         match picker::produce_picture(&cli, capturer.as_mut(), warmed.as_ref(), &outputs, None)? {
             Some(p) => p,
             None => std::process::exit(1),
         };
-
-    let dest = Destination::from_cli(&cli);
     let stdout = std::io::stdout();
     write_outputs(
         &picture,
@@ -128,9 +151,6 @@ fn main() -> Result<()> {
         cli.clipboard,
         std::io::BufWriter::new(stdout.lock()),
     )?;
-    // summary always goes to stderr -- keeps stdout clean for piping
-    // regardless of destination (matters most for stdout-mode where stdout
-    // is binary PNG, but consistency is worth it for the other modes too)
-    eprintln!("{}", output_summary(&picture, dest.as_ref(), cli.clipboard));
+    eprintln!("{}", output_summary(picture.width, picture.height, dest.as_ref(), cli.clipboard));
     Ok(())
 }
