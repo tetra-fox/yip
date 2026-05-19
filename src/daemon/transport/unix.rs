@@ -44,8 +44,7 @@ pub(crate) fn connect() -> io::Result<Stream> {
 pub(crate) fn listen() -> Result<Listener> {
     let path = endpoint_path();
     let _ = std::fs::remove_file(&path);
-    let listener =
-        UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
+    let listener = UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }

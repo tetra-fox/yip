@@ -34,8 +34,8 @@ pub(crate) struct Response {
 }
 
 impl Response {
-    /// build a non-zero-exit response with the canonical `<name>: ...` prefix
-    /// and trailing newline. callers pass the bare message body
+    /// build a non-zero-exit response with the `<name>: ...` prefix and
+    /// trailing newline. callers pass the bare message body
     pub fn err(msg: impl AsRef<str>) -> Self {
         Self {
             exit_code: 1,

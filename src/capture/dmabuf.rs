@@ -79,6 +79,8 @@ impl std::fmt::Debug for DmabufHandle {
     }
 }
 
+type AllocAttempt<'a> = Box<dyn Fn(&GbmDevice<std::fs::File>) -> std::io::Result<BufferObject<()>> + 'a>;
+
 /// gbm allocator pinned to a specific DRM render node. built once per
 /// capturer. cheap to keep around across captures
 pub struct Allocator {
@@ -120,19 +122,17 @@ impl Allocator {
         if modifiers.is_empty() {
             bail!("no modifiers in intersection of compositor + driver");
         }
-        let mods_iter = || {
-            modifiers
-                .iter()
-                .filter_map(|m| DrmModifier::try_from(*m).ok())
-        };
-        // Try the modifier-aware API first (with then without RENDERING flag);
-        // fall back to LINEAR-flag if both fail and LINEAR is in the list.
-        let attempts: Vec<(&str, Box<dyn Fn(&GbmDevice<std::fs::File>) -> std::io::Result<BufferObject<()>>>)> = vec![
+        let mods_iter = || modifiers.iter().copied().map(DrmModifier::from);
+        // try the modifier-aware API first (with then without RENDERING flag).
+        // fall back to LINEAR-flag if both fail and LINEAR is in the list
+        let attempts: Vec<(&str, AllocAttempt<'_>)> = vec![
             (
                 "with_modifiers2(modifiers, RENDERING)",
                 Box::new(|gbm| {
                     gbm.create_buffer_object_with_modifiers2::<()>(
-                        width, height, format,
+                        width,
+                        height,
+                        format,
                         mods_iter(),
                         BufferObjectFlags::RENDERING,
                     )
@@ -142,7 +142,9 @@ impl Allocator {
                 "with_modifiers(modifiers)",
                 Box::new(|gbm| {
                     gbm.create_buffer_object_with_modifiers::<()>(
-                        width, height, format,
+                        width,
+                        height,
+                        format,
                         mods_iter(),
                     )
                 }),
@@ -168,13 +170,14 @@ impl Allocator {
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow!("no gbm allocation strategy worked")))
-            .with_context(|| {
+        Err(last_err.unwrap_or_else(|| anyhow!("no gbm allocation strategy worked"))).with_context(
+            || {
                 format!(
                     "gbm could not allocate {width}x{height} {format:?} with any of {} modifiers",
                     modifiers.len()
                 )
-            })
+            },
+        )
     }
 
     /// borrow the gbm device's fd, for callers that want to do their own
@@ -209,8 +212,8 @@ fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
 /// - `XB24 / AB24` (XBGR8888 / ABGR8888): R, G, B, [X|A]
 ///
 /// we pick the `_UNORM_SRGB` variant so sampling does sRGB-decode-on-read,
-/// matching the existing shm pipeline (which uploads CPU-swizzled bytes into
-/// `Rgba8UnormSrgb`)
+/// matching the existing shm pipeline (which reorders bytes on the CPU
+/// and uploads into `Rgba8UnormSrgb`)
 fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
     let f = DrmFourcc::try_from(fourcc)
         .map_err(|e| anyhow!("unrecognized DRM fourcc {fourcc:#x}: {e}"))?;
@@ -317,8 +320,8 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
     // Second pass: fill.
     let mut buf: Vec<vk::DrmFormatModifierPropertiesEXT> =
         vec![vk::DrmFormatModifierPropertiesEXT::default(); count];
-    let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
-        .drm_format_modifier_properties(&mut buf);
+    let mut list =
+        vk::DrmFormatModifierPropertiesListEXT::default().drm_format_modifier_properties(&mut buf);
     let mut props2 = vk::FormatProperties2::default().push_next(&mut list);
     // SAFETY: same invariants as above; `buf` is sized to `count` from the
     // first pass and `list` was rebuilt with a mutable slice pointing at it,
@@ -396,7 +399,11 @@ pub fn import_to_wgpu(
     let mut image_info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
         .format(vk_format)
-        .extent(vk::Extent3D { width, height, depth: 1 })
+        .extent(vk::Extent3D {
+            width,
+            height,
+            depth: 1,
+        })
         .mip_levels(1)
         .array_layers(1)
         .samples(vk::SampleCountFlags::TYPE_1)
@@ -607,7 +614,10 @@ fn find_memory_type(
             continue;
         }
         let mt = props.memory_types[i as usize];
-        if mt.property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+        if mt
+            .property_flags
+            .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+        {
             return Some(i);
         }
         fallback.get_or_insert(i);

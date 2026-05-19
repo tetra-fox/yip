@@ -1,29 +1,29 @@
 # awrf dev tasks. Run `just` (no args) to see all recipes.
-# Assumes you're already in the nix dev shell (direnv auto-loads via .envrc).
+# Assumes you're already in the nix dev shell (direnv auto-loads via .envrc)
 
-# Show available recipes.
+# show available recipes
 default:
     @just --list
 
 
 # ---- build ----
 
-# Dev build (target/debug/awrf).
+# dev build (target/debug/awrf)
 build:
     cargo build
 
-# Release build (LTO, codegen-units=1, strip).
+# release build (LTO, codegen-units=1, strip)
 release:
     cargo build --release
 
-# Release codegen with debug symbols, for samply / cargo-flamegraph.
+# release codegen with debug symbols, for samply / cargo-flamegraph
 profile-build:
     cargo build --profile release-debug
 
 
 # ---- lint / check ----
 
-# Fast type check, no codegen.
+# fast type check, no codegen
 check:
     cargo check
 
@@ -36,7 +36,7 @@ fmt:
 fmt-check:
     cargo fmt --check
 
-# Pre-merge sanity sweep: check + fmt-check + clippy + tests.
+# pre-merge sanity sweep: check + fmt-check + clippy + tests
 ci: check fmt-check clippy test
 
 test:
@@ -45,44 +45,44 @@ test:
 
 # ---- run ----
 
-# Pass-through. e.g. `just run -- -r -o /tmp/snap.png`
+# pass-through. e.g. `just run -- -r -o /tmp/snap.png`
 run *ARGS:
     cargo run -- {{ARGS}}
 
-# Interactive picker -> clipboard (most common dev loop).
+# Interactive picker -> clipboard (most common dev loop)
 pick:
     cargo run --quiet -- -r -c
 
-# Same, with AWRF_DEBUG=1 stderr diagnostics.
+# same, with AWRF_DEBUG=1 stderr diagnostics
 pick-debug:
     AWRF_DEBUG=1 cargo run --quiet -- -r -c
 
 
 # ---- daemon ----
 
-# Start the daemon in the foreground (Ctrl-C to stop).
+# start the daemon in the foreground (Ctrl-C to stop)
 daemon:
     cargo run -- daemon
 
-# Kill any running daemon
+# kill any running daemon
 daemon-kill:
     @pkill -f "[a]wrf daemon" && echo "killed stale daemon" || echo "no daemon running"
 
-# Restart the daemon (use after rebuilding - stale daemons serve old code).
+# restart the daemon (use after rebuilding - stale daemons serve old code)
 daemon-restart: daemon-kill daemon
 
 
 # ---- profiling ----
 
-# Sampling profiler (samply). Pass-through args, e.g. `just profile -r -c`.
+# sampling profiler (samply). Pass-through args, e.g. `just profile -r -c`
 profile *ARGS: profile-build
     samply record ./target/release-debug/awrf {{ARGS}}
 
-# samply on the common dev path (picker -> clipboard).
+# samply on the common dev path (picker -> clipboard)
 profile-pick: profile-build
     samply record ./target/release-debug/awrf -r -c
 
-# samply on a no-flag full-desktop capture -> file.
+# samply on a no-flag full-desktop capture -> file
 profile-shoot: profile-build
     samply record ./target/release-debug/awrf -o /tmp/snap-profile.png
 
@@ -90,11 +90,11 @@ profile-shoot: profile-build
 profile-region RECT: profile-build
     samply record ./target/release-debug/awrf -r {{RECT}} -o /tmp/snap-profile.png
 
-# Cold-start end-to-end latency (no daemon - full process spin-up each run).
+# cold-start end-to-end latency (no daemon - full process spin-up each run)
 bench-cold: release
     hyperfine --warmup 2 --runs 10 './target/release/awrf -o /tmp/snap-bench.png'
 
-# Daemon hot-path latency. Spins up a fresh daemon, benches against it, kills it.
+# daemon hot-path latency. Spins up a fresh daemon, benches against it, kills it
 bench-daemon: release
     #!/usr/bin/env bash
     set -euo pipefail
@@ -108,10 +108,10 @@ bench-daemon: release
 
 # ---- misc ----
 
-# Install to ~/.cargo/bin.
+# install to ~/.cargo/bin
 install:
     cargo install --path .
 
-# Wipe build artifacts.
+# wipe build artifacts
 clean:
     cargo clean

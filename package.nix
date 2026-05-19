@@ -8,7 +8,6 @@
   libgbm,
   libdrm,
 }:
-
 rustPlatform.buildRustPackage {
   pname = "awrf";
   version = "0.1.0";
@@ -17,10 +16,7 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = ./Cargo.lock;
 
-  nativeBuildInputs = [ pkg-config ];
-  # wayland-sys needs libwayland-client; libxkbcommon comes in via enigo's
-  # wayland feature; libz-sys (transitive via mtpng) needs zlib at link +
-  # runtime; gbm (for dmabuf capture) needs libgbm + libdrm
+  nativeBuildInputs = [pkg-config];
   buildInputs = [
     wayland
     libxkbcommon

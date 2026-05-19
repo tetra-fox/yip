@@ -230,6 +230,96 @@ cleanly onto our existing `run()` + main-loop shape.
 
 ---
 
+## Ship `awrf-pick` as a slurp-compatible binary
+
+**Trigger:** any time after `awrf` 0.1 ships. Probably the
+highest-leverage adoption move available — turns every existing
+`slurp | grim`, `slurp | wf-recorder`, `slurp | satty`, OCR-tool
+pipeline into a one-binary-name swap instead of a "rewrite against
+our crate" ask.
+
+**Why:** the slurp ecosystem doesn't consume slurp as a library —
+there is no libslurp. Every downstream tool shells out and parses
+`X,Y WxH`. So the correct first unit of adoption is a drop-in binary,
+not a crate. The `libawrf-pick` library question waits until a
+downstream consumer wants the captured *texture*, not just coords.
+
+**Shape:** second `[[bin]]` in this crate. Reuses the existing
+picker as-is; the tail that today stitches the selection into a
+`Picture` is swapped for "print coords to stdout, exit." No new
+wayland/wgpu code.
+
+**CLI surface (slurp-compatible where it matters):**
+
+- bare `awrf-pick` → prints `X,Y WxH` on stdout, slurp's default
+  format
+- `-f FORMAT` → custom format string, slurp's `%x %y %w %h %o %l`
+  syntax
+- `-w` → window-mode picker (slurp doesn't have this; bonus, reuses
+  the Space-to-snap path already in `picker/app.rs`)
+- exit 0 on selection, 1 on cancel — match slurp
+
+**Coord-space default — settle before anyone depends on it:** slurp
+emits **compositor logical coords**, not physical pixels. awrf's
+tooltip and `-r X,Y,W,H` currently speak physical. For drop-in
+compat with `awrf-pick | grim -g -` etc., `awrf-pick`'s default has
+to be logical. Add `--physical` to opt into physical for callers
+that want it (e.g. piping into `awrf` itself).
+
+**Out of scope:** capture, file/clipboard output, anything beyond
+coords. Those are `awrf`'s job. `awrf-pick` stays a selector.
+
+---
+
+## True per-window capture in window mode
+
+**Trigger:** any time. Fixes the "selected window was behind another
+window, so the capture has the foreground window in it too" failure
+mode — currently we crop the window's rect out of a full-desktop
+capture, so anything occluding it ends up in the output.
+
+**Why:** the user pressed Space to snap to a window. The intent is
+"I want this window," not "I want this rectangle of pixels." Cropping
+from the desktop capture is the wrong primitive; capturing the
+window's own buffer is the right one.
+
+**Protocol path:** `ext-foreign-toplevel-image-capture-source-manager-v1`
++ existing `ext-image-copy-capture-manager-v1`. We already enumerate
+toplevels via `ext-foreign-toplevel-list-v1` in
+[src/picker/wayland/toplevels.rs](src/picker/wayland/toplevels.rs) —
+the handles needed to create a toplevel-sourced capture session are
+in hand. The new wiring is: in window mode, instead of (or in
+addition to) capturing outputs and cropping, create a capture source
+from the selected toplevel handle and copy from it. Same dmabuf
+import path, same wgpu side; only the *source* changes.
+
+**Hyprland fallback:** `hyprland-toplevel-export-v1` for older
+Hyprland or compositors that ship the Hyprland-native path before
+the ext-* variant. Lower priority — implement the ext-* path first,
+add the hyprland-native path only if a user reports the ext-* path
+missing on their version.
+
+**Compositor support:** Hyprland ✓. Sway ✓ (recent versions). KWin
+partial — output capture works, toplevel-source variant support is
+incomplete; verify before relying on it. GNOME never exposes this
+directly (portal-only).
+
+**Fallback behavior:** if the compositor doesn't advertise
+`ext-foreign-toplevel-image-capture-source-manager-v1` (nor
+`hyprland-toplevel-export-v1`), window mode silently falls back to
+the current crop-from-desktop path. No flag, no user-visible knob —
+the user picked a window, give them the cleanest window capture the
+compositor allows.
+
+**Caveat to document, not work around:** occluded windows may return
+a stale buffer (compositor suppresses frame callbacks while
+occluded; animated apps freeze on the last visible frame). Static
+apps are unaffected. Mention this in the README's wayland-notes
+section once the feature lands; don't try to fix it from our side —
+the compositor decides what buffer exists.
+
+---
+
 ## Screen recording (region + fullscreen → H.265 MP4)
 
 **Trigger:** any time. User-driven feature; sometimes wants little demo

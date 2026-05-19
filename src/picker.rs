@@ -202,8 +202,8 @@ pub fn capture_full(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) ->
         .ok_or_else(|| anyhow!("full-desktop stitch returned no pixels (zero-size bounds?)"))
 }
 
-/// stitch a rect (in *physical* pixels -- matches the picker tooltip
-/// + saved PNG dims). may cross monitors. gaps fill opaque black.
+/// stitch a rect (in *physical* pixels, matching the picker tooltip
+/// and saved PNG dims). may cross monitors. gaps fill opaque black.
 /// `Err` if the rect doesn't intersect any display.
 ///
 /// physical->logical conversion uses the global max scale (an

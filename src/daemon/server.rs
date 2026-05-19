@@ -117,14 +117,17 @@ fn write_picture(picture: &Picture, dest: Option<&Destination>, clipboard: bool)
 
 pub fn run() -> Result<()> {
     // the capture backend re-reads its output list on every request, so
-    // hot-plug events propagate without extra plumbing here
+    // hot-plug events just work here without any extra wiring
     let capturer = crate::capture::new_for_platform()?;
     let warmed = prewarm()?;
 
     let (tx, rx) = channel::<DaemonMsg>();
 
     let listener = transport::listen()?;
-    eprintln!("{NAME}-daemon: listening on {}", transport::endpoint_display());
+    eprintln!(
+        "{NAME}-daemon: listening on {}",
+        transport::endpoint_display()
+    );
 
     let accept_tx = tx.clone();
     thread::spawn(move || {

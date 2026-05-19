@@ -5,44 +5,44 @@ struct Uniforms {
     edges: u32,
     // 1.0 / window physical size, so we can express a 1-pixel border as
     // a half-pixel UV half-thickness on each side. lets the border be exactly
-    // 1px on any window aspect ratio.
+    // 1px on any window aspect ratio
     pixel_size: vec2<f32>,
-    // top-left of the tooltip box, in UV (0..1).
+    // top-left of the tooltip box, in UV (0..1)
     tooltip_origin: vec2<f32>,
-    // tooltip box size in UV.
+    // tooltip box size in UV
     tooltip_size: vec2<f32>,
-    // number of glyphs the CPU encoded in tooltip_glyphs_*. 0..16.
+    // number of glyphs the CPU encoded in tooltip_glyphs_*. 0..16
     tooltip_count: u32,
-    // 0 or 1. cheap early-out for the common no-tooltip case.
+    // 0 or 1. cheap early-out for the common no-tooltip case
     tooltip_visible: u32,
     // 4 glyph indices per u32, 8 bits each, little-endian. Glyph id is an
     // index into the FONT table below (0..12), or 0xFF for "skip" (not used
-    // since tooltip_count truncates the range; kept for sentinel safety).
+    // since tooltip_count truncates the range. kept for sentinel safety)
     tooltip_glyphs_0: u32,
     tooltip_glyphs_1: u32,
     tooltip_glyphs_2: u32,
     tooltip_glyphs_3: u32,
     // physical pixels per font-bitmap pixel. CPU scales by the per-output
-    // physical/logical ratio so apparent size is the same across displays.
+    // physical/logical ratio so apparent size is the same across displays
     tooltip_font_scale: f32,
     tooltip_count2: u32,
-    // Second-line glyphs (4 packed per u32). Active only when
-    // tooltip_count2 > 0. Used for the "W x H" line in drag mode.
+    // second-line glyphs (4 packed per u32). Active only when
+    // tooltip_count2 > 0. Used for the "W x H" line in drag mode
     tooltip_glyphs2_0: u32,
     tooltip_glyphs2_1: u32,
     tooltip_glyphs2_2: u32,
     tooltip_glyphs2_3: u32,
-    // Magnifier: pixel-perfect (nearest-neighbor) zoom of a small
+    // magnifier: pixel-perfect (nearest-neighbor) zoom of a small
     // source-pixel square around the cursor. Visible only on the
-    // window containing the cursor.
+    // window containing the cursor
     magnifier_visible: u32,
-    // Side of the source square in source pixels (e.g. 9 -> 9×9).
+    // side of the source square in source pixels (e.g. 9 -> 9×9)
     magnifier_viewport_pixels: u32,
-    // Box position on screen, in window UV (top-left + size).
+    // Box position on screen, in window UV (top-left + size)
     magnifier_origin: vec2<f32>,
     magnifier_size: vec2<f32>,
-    // Cursor in screenshot-texture pixel coords. floor() of this is the
-    // center texel; we offset out from there per magnifier cell.
+    // cursor in screenshot-texture pixel coords. floor() of this is the
+    // center texel. we offset out from there per magnifier cell
     magnifier_cursor_px: vec2<f32>,
 };
 
@@ -78,7 +78,7 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
 const DIM_FACTOR: f32 = 0.35;
 
 // 5x7 bitmap font. Glyph id -> 7 row values, each row is 5 LSBs of a u32.
-// Leftmost pixel is bit 4. Order: 0..9, 'x', ',', ' ', '-'.
+// Leftmost pixel is bit 4. Order: 0..9, 'x', ',', ' ', '-'
 const FONT: array<u32, 98> = array<u32, 98>(
     // '0'
     0x0eu, 0x11u, 0x13u, 0x15u, 0x19u, 0x11u, 0x0eu,
@@ -132,8 +132,8 @@ fn unpack_glyph(line: u32, idx: u32) -> u32 {
     return (packed >> byte_pos) & 0xffu;
 }
 
-// Returns alpha=0 if the fragment is NOT covered by the tooltip (caller
-// uses base color); otherwise the color to draw.
+// returns alpha=0 if the fragment is NOT covered by the tooltip (caller
+// uses base color). otherwise the color to draw
 fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     if u.tooltip_visible == 0u {
         return vec4<f32>(0.0);
@@ -143,7 +143,7 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
         local_uv.x >= u.tooltip_size.x || local_uv.y >= u.tooltip_size.y {
         return vec4<f32>(0.0);
     }
-    // convert UV to window-local physical pixels (pixel_size = 1/window_size).
+    // convert UV to window-local physical pixels (pixel_size = 1/window_size)
     let local_px = local_uv / u.pixel_size;
     let size_px = u.tooltip_size / u.pixel_size;
 
@@ -163,8 +163,8 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
 
     let text_px = local_px - vec2<f32>(pad, pad);
     let cell_w = glyph_w + glyph_spacing;
-    // Vertical line resolution: line 0 is rows [0, glyph_h); the optional
-    // line 1 sits below a 1-font-pixel gap at [glyph_h + font_scale, 2*glyph_h + font_scale).
+    // vertical line resolution: line 0 is rows [0, glyph_h). the optional
+    // line 1 sits below a 1-font-pixel gap at [glyph_h + font_scale, 2*glyph_h + font_scale)
     let line_gap = font_scale;
     var line: u32 = 0u;
     var row_y: f32 = 0.0;
@@ -199,10 +199,10 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     if glyph_id >= GLYPH_COUNT {
         return TOOLTIP_BG;
     }
-    // Nearest-neighbor sample. CPU snaps font_scale to an integer and the
+    // nearest-neighbor sample. CPU snaps font_scale to an integer and the
     // tooltip origin to integer physical pixels, so each font pixel always
     // covers exactly N screen pixels - edges land cleanly, no AA needed,
-    // text stays crisp.
+    // text stays crisp
     let col = u32(floor(in_cell / font_scale));
     let row = u32(floor(row_y / font_scale));
     if col >= 5u || row >= 7u {
@@ -213,11 +213,11 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     return select(TOOLTIP_BG, TEXT_COLOR, on);
 }
 
-// Returns alpha=0 if the fragment is NOT covered by the magnifier; else
+// returns alpha=0 if the fragment is NOT covered by the magnifier. else
 // the magnifier color to draw. Nearest-neighbor by construction
 // (`textureLoad` ignores sampler filter), and the center cell -- the
 // pixel directly under the cursor -- gets a 1-physical-pixel red outline
-// so the user can see exactly which source pixel they're aiming at.
+// so the user can see exactly which source pixel they're aiming at
 fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     if u.magnifier_visible == 0u {
         return vec4<f32>(0.0);
@@ -230,15 +230,15 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     let local_px = local_uv / u.pixel_size;
     let size_px = u.magnifier_size / u.pixel_size;
 
-    // 1-physical-pixel white border around the magnifier box.
+    // 1-physical-pixel white border around the magnifier box
     if local_px.x < 1.0 || local_px.y < 1.0 ||
         local_px.x >= size_px.x - 1.0 || local_px.y >= size_px.y - 1.0 {
         return TEXT_COLOR;
     }
 
     let n = f32(u.magnifier_viewport_pixels);
-    // Cell size in screen pixels (CPU snapped mag_size = cell * n, so
-    // this divides cleanly and pixel boundaries land on integers).
+    // cell size in screen pixels (CPU snapped mag_size = cell * n, so
+    // this divides cleanly and pixel boundaries land on integers)
     let cell_size = size_px / vec2<f32>(n, n);
     let pixel_in_view = floor(local_px / cell_size);   // 0..N-1
     let half = floor(n / 2.0);
@@ -250,19 +250,19 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     var color: vec4<f32>;
     if sample_texel.x < 0.0 || sample_texel.y < 0.0 ||
         sample_texel.x >= tex_dims.x || sample_texel.y >= tex_dims.y {
-        // Outside the screenshot -- show black instead of clamping
-        // (clamping repeats the edge pixel, which is misleading).
+        // outside the screenshot -- show black instead of clamping
+        // (clamping repeats the edge pixel, which is misleading)
         color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     } else {
         color = textureLoad(t, vec2<i32>(sample_texel), 0);
     }
 
-    // Position inside this cell. Reused for the outer cell-outline
-    // (center pixel), per-cell grid lines, and accent grid emphasis.
+    // position inside this cell. Reused for the outer cell-outline
+    // (center pixel), per-cell grid lines, and accent grid emphasis
     let in_cell = local_px - pixel_in_view * cell_size;
     let is_center = pixel_in_view.x == half && pixel_in_view.y == half;
-    // Center cell outline takes priority -- return early so we don't
-    // overlay grid lines on top of the red box.
+    // center cell outline takes priority -- return early so we don't
+    // overlay grid lines on top of the red box
     if is_center {
         if in_cell.x < 1.0 || in_cell.y < 1.0 ||
             in_cell.x >= cell_size.x - 1.0 || in_cell.y >= cell_size.y - 1.0 {
@@ -270,8 +270,8 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
         }
     }
 
-    // Subtle yellow wash on cells that share a row or column with the
-    // center pixel -- the "+" crosshair through the magnifier.
+    // subtle yellow wash on cells that share a row or column with the
+    // center pixel -- the "+" crosshair through the magnifier
     let in_accent_row = pixel_in_view.y == half;
     let in_accent_col = pixel_in_view.x == half;
     let on_accent = in_accent_row || in_accent_col;
@@ -281,7 +281,7 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
 
     // 1-physical-pixel grid lines on the top + left of each cell. Pair
     // boundaries collapse to a single line that way. Brighter / yellow
-    // along the accent row+column so the user can sight against them.
+    // along the accent row+column so the user can sight against them
     if cell_size.x >= 3.0 && cell_size.y >= 3.0 {
         let on_grid = in_cell.x < 1.0 || in_cell.y < 1.0;
         if on_grid {
@@ -328,9 +328,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Overlay tooltip first, then magnifier on top (magnifier wins
+    // overlay tooltip first, then magnifier on top (magnifier wins
     // overlaps -- the live source pixels matter more than the duplicate
-    // cursor-coord readout).
+    // cursor-coord readout)
     let tt = tooltip_color(in.uv);
     var over = base;
     if tt.a != 0.0 {

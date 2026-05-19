@@ -68,8 +68,8 @@ use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window
 use super::geom::Modifiers;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-    BackendSurface, OsCursorWarp, PickerState, Prewarmed, create_picker_state,
-    reconfigure_surface, render_window,
+    BackendSurface, OsCursorWarp, PickerState, Prewarmed, create_picker_state, reconfigure_surface,
+    render_window,
 };
 use crate::NAME;
 use crate::image::Picture;
@@ -558,8 +558,7 @@ impl SeatHandler for AppState {
                 if self.virtual_pointer.is_none()
                     && let Some(mgr) = &self.virtual_pointer_mgr
                 {
-                    self.virtual_pointer =
-                        Some(mgr.create_virtual_pointer(Some(&seat), qh, ()));
+                    self.virtual_pointer = Some(mgr.create_virtual_pointer(Some(&seat), qh, ()));
                 }
             }
             _ => {}

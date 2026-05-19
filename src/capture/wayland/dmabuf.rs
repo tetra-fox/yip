@@ -25,7 +25,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1
 use crate::NAME;
 use crate::capture::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
 
-use super::{Bindings, WaylandOutput, SessionState, State};
+use super::{Bindings, SessionState, State, WaylandOutput};
 
 /// per-output result of a successful dmabuf capture. Pairs the dmabuf handle
 /// (owns the fd + keeps the gbm BO alive) with the frame's effective transform
@@ -346,8 +346,8 @@ impl Bindings {
     }
 
     /// teardown helper used by the dmabuf path when negotiation rejects the
-    /// dmabuf attempt and we want to fall back to shm. Destroys the sessions
-    /// + sources and clears the session map; the caller will re-create them
+    /// dmabuf attempt and we want to fall back to shm. destroys the sessions
+    /// and sources and clears the session map. the caller will re-create them
     /// in the shm path
     fn dmabuf_negotiation_teardown(
         &self,

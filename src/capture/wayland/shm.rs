@@ -20,7 +20,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 use crate::NAME;
 use crate::image::Picture;
 
-use super::{Bindings, WaylandOutput, SessionState, State};
+use super::{Bindings, SessionState, State, WaylandOutput};
 
 impl Bindings {
     /// capture every passed output in parallel. All sessions are created up
@@ -134,7 +134,10 @@ impl Bindings {
                 if let Some(reason) = s.failed {
                     bail!("capture for session {} failed: {reason:?}", p.id);
                 }
-                Ok(matches!(s.transform, Some(wl_output::Transform::Flipped180)))
+                Ok(matches!(
+                    s.transform,
+                    Some(wl_output::Transform::Flipped180)
+                ))
             })
             .collect::<Result<_>>()?;
 

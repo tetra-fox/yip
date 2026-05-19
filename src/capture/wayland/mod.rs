@@ -205,9 +205,8 @@ impl crate::capture::Capturer for WaylandCapturer {
         let t0 = std::time::Instant::now();
         let resolved = self.resolve(outputs)?;
         let device_for_query = warmed.device.clone();
-        let driver_mods = |fcc: u32| {
-            crate::capture::dmabuf::driver_supported_modifiers(&device_for_query, fcc)
-        };
+        let driver_mods =
+            |fcc: u32| crate::capture::dmabuf::driver_supported_modifiers(&device_for_query, fcc);
 
         if self.bindings.dmabuf_available()
             && let Some(dmabufs) = self.bindings.capture_outputs_dmabuf(
@@ -231,9 +230,9 @@ impl crate::capture::Capturer for WaylandCapturer {
                 .collect());
         }
 
-        let frames = self
-            .bindings
-            .capture_outputs(&resolved, &mut self.event_queue, &mut self.state)?;
+        let frames =
+            self.bindings
+                .capture_outputs(&resolved, &mut self.event_queue, &mut self.state)?;
         if debug {
             eprintln!(
                 "[diag] shm captured {} output(s) in {:.1}ms",
@@ -258,11 +257,10 @@ fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<State>)> {
     let shm: wl_shm::WlShm = globals
         .bind(&qh, 1..=1, ())
         .context("compositor does not expose wl_shm")?;
-    let source_mgr: ExtOutputImageCaptureSourceManagerV1 =
-        globals.bind(&qh, 1..=1, ()).context(
-            "compositor does not expose ext_output_image_capture_source_manager_v1 \
+    let source_mgr: ExtOutputImageCaptureSourceManagerV1 = globals.bind(&qh, 1..=1, ()).context(
+        "compositor does not expose ext_output_image_capture_source_manager_v1 \
              (ext-image-capture-source-v1)",
-        )?;
+    )?;
     let capture_mgr: ExtImageCopyCaptureManagerV1 = globals.bind(&qh, 1..=1, ()).context(
         "compositor does not expose ext_image_copy_capture_manager_v1 \
          (ext-image-copy-capture-v1)",
@@ -280,7 +278,7 @@ fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<State>)> {
     let mut state = State::default();
     bind_outputs(&globals, &qh, &xdg_output_mgr, &mut state)?;
     // store the manager so wl_registry dispatch can bind xdg_output for
-    // hot-plugged outputs without needing extra plumbing
+    // hot-plugged outputs without any extra wiring
     state.xdg_output_mgr = Some(xdg_output_mgr);
 
     // wait for both wl_output.done AND a non-zero logical size from xdg-output.
@@ -346,9 +344,9 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
         qh: &QueueHandle<Self>,
     ) {
         match event {
-            wl_registry::Event::Global { name, interface, .. }
-                if interface == wl_output::WlOutput::interface().name =>
-            {
+            wl_registry::Event::Global {
+                name, interface, ..
+            } if interface == wl_output::WlOutput::interface().name => {
                 // monitor hot-plugged. bind it now so subsequent captures
                 // include it; ready_outputs() will filter it out until the
                 // wl_output.done + xdg_output.logical_size events arrive

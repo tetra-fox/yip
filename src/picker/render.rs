@@ -453,7 +453,7 @@ pub(crate) fn create_picker_state(
         }
     }
 
-    // materialize each output as a wgpu Texture (shm upload or dmabuf import).
+    // build a wgpu Texture for each output (shm upload or dmabuf import).
     // shared with the headless stitch path -- see `upload_screenshots`
     let (placements, screenshot_views) = upload_screenshots(
         &device,

@@ -229,7 +229,7 @@ pub(crate) fn create_headless_stitch(
     })
 }
 
-/// materialize each capture into a sampleable wgpu Texture. for shm sources
+/// build a sampleable wgpu Texture for each capture. for shm sources
 /// the bytes are uploaded. for dmabuf sources the existing GPU buffer is
 /// imported zero-copy; if `placement.y_invert` is set (compositor reported
 /// `Transform::Flipped180`) we run a one-shot GPU blit through the stitch
