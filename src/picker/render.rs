@@ -3,9 +3,8 @@ use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
 
-use crate::NAME;
+use crate::capture::OutputCapture;
 
-use super::OutputCapture;
 use super::geom::{Modifiers, selection_corners};
 use super::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources, upload_screenshots};
 
@@ -65,7 +64,8 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
         // for tiled-dmabuf import. Windows (d3d12) and non-Linux skip this --
         // NT shared handles import natively
         #[cfg(target_os = "linux")]
-        let extended = try_open_device_with_dmabuf_modifier(&adapter, &device_desc);
+        let extended =
+            crate::capture::dmabuf::try_open_device_with_dmabuf_modifier(&adapter, &device_desc);
         #[cfg(not(target_os = "linux"))]
         let extended: Option<(wgpu::Device, wgpu::Queue)> = None;
         let (device, queue) = match extended {
@@ -153,62 +153,6 @@ pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::A
         return;
     };
     let _ = std::fs::write(&path, &data);
-}
-
-/// open the device via wgpu-hal so we can push `VK_EXT_image_drm_format_modifier`.
-/// Returns `None` (-> caller uses `adapter.request_device`) when the backend
-/// isn't vulkan or the extension isn't supported. The extension is the gate
-/// for importing tiled-modifier dmabufs (most compositors advertise only tiled)
-#[cfg(target_os = "linux")]
-fn try_open_device_with_dmabuf_modifier(
-    adapter: &wgpu::Adapter,
-    desc: &wgpu::DeviceDescriptor<'_>,
-) -> Option<(wgpu::Device, wgpu::Queue)> {
-    use wgpu::hal::api::Vulkan;
-    // SAFETY: we never store the guard across the open_with_callback call;
-    // the resulting OpenDevice owns its own raw vk handles independently
-    let hal_adapter = unsafe { adapter.as_hal::<Vulkan>() }?;
-    if !hal_adapter
-        .physical_device_capabilities()
-        .supports_extension(ash::ext::image_drm_format_modifier::NAME)
-    {
-        return None;
-    }
-    let memory_hints = wgpu::MemoryHints::Performance;
-    let open_device = unsafe {
-        hal_adapter.open_with_callback(
-            desc.required_features,
-            &desc.required_limits,
-            &memory_hints,
-            Some(Box::new(
-                |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs<'_, '_, '_>| {
-                    args.extensions
-                        .push(ash::ext::image_drm_format_modifier::NAME);
-                },
-            )),
-        )
-    };
-    drop(hal_adapter);
-    let open_device = match open_device {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!(
-                "{NAME}: open_with_callback failed ({e}); falling back to \
-                 wgpu device init without VK_EXT_image_drm_format_modifier"
-            );
-            return None;
-        }
-    };
-    match unsafe { adapter.create_device_from_hal::<Vulkan>(open_device, desc) } {
-        Ok((device, queue)) => Some((device, queue)),
-        Err(e) => {
-            eprintln!(
-                "{NAME}: create_device_from_hal failed ({e}); falling back to \
-                 wgpu device init"
-            );
-            None
-        }
-    }
 }
 
 /// backend-injected hook for nudging the OS pointer with sub-pixel

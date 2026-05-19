@@ -27,10 +27,8 @@ use wayland_protocols::xdg::xdg_output::zv1::client::{
 mod dmabuf;
 mod shm;
 
-use crate::capture::OutputInfo;
+use crate::capture::{OutputCapture, OutputInfo};
 use crate::image::Picture;
-use crate::picker::OutputCapture;
-use crate::picker::render::Prewarmed;
 
 /// event-queue state. Module-private -- outside callers use [`WaylandCapturer`]
 #[derive(Default)]
@@ -207,22 +205,19 @@ impl crate::capture::Capturer for WaylandCapturer {
     fn capture_all(
         &mut self,
         outputs: &[OutputInfo],
-        warmed: &Prewarmed,
+        modifier_query: &dyn Fn(u32) -> Vec<u64>,
         include_cursor: bool,
     ) -> Result<Vec<OutputCapture>> {
         let debug = std::env::var_os("AWRF_DEBUG").is_some();
         let t0 = std::time::Instant::now();
         let resolved = self.resolve(outputs)?;
-        let device_for_query = warmed.device.clone();
-        let driver_mods =
-            |fcc: u32| crate::capture::dmabuf::driver_supported_modifiers(&device_for_query, fcc);
 
         if self.bindings.dmabuf_available()
             && let Some(dmabufs) = self.bindings.capture_outputs_dmabuf(
                 &resolved,
                 &mut self.event_queue,
                 &mut self.state,
-                &driver_mods,
+                modifier_query,
                 include_cursor,
             )?
         {

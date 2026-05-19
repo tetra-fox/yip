@@ -53,8 +53,9 @@ impl Bindings {
     /// failures, dispatch errors) still propagate as `Err`.
     ///
     /// `driver_modifiers` queries the vulkan driver's supported modifier
-    /// list for a given DRM fourcc - passed in rather than computed inside
-    /// because we don't have a wgpu Device handle here. Implementation:
+    /// list for a given DRM fourcc. passed in as a closure so the capture
+    /// trait stays decoupled from wgpu - the caller builds the closure
+    /// from its own GPU state. implementation:
     /// see `crate::capture::dmabuf::driver_supported_modifiers`
     pub fn capture_outputs_dmabuf(
         &self,

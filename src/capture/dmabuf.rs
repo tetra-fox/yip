@@ -11,8 +11,9 @@
 //!   driver without extension support.
 //! - Tiled modifiers (Intel X-tile, AMD DCC, NVIDIA Block-Linear, etc.):
 //!   imports via `vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT` with an explicit
-//!   plane layout. Requires `VK_EXT_image_drm_format_modifier`, which we
-//!   inject at device-creation time in `picker::render::prewarm`.
+//!   plane layout. Requires `VK_EXT_image_drm_format_modifier`, which
+//!   `try_open_device_with_dmabuf_modifier` injects at device-creation time
+//!   when the picker calls it during prewarm.
 //! - Single-plane RGBA-style formats (XRGB/ARGB/XBGR/ABGR 8888).
 //!
 //! Not supported:
@@ -36,6 +37,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use ash::vk;
 use drm_fourcc::{DrmFourcc, DrmModifier};
 use gbm::{BufferObject, BufferObjectFlags, Device as GbmDevice};
+
+use crate::NAME;
 
 // `BufferObject` is used as a return type by `Allocator::allocate`; the
 // caller (wayland.rs) extracts fds from it and drops it before constructing
@@ -271,6 +274,62 @@ pub fn pick_dmabuf_format(
         }
     }
     None
+}
+
+/// open the wgpu device via wgpu-hal so we can push
+/// `VK_EXT_image_drm_format_modifier`. returns `None` (-> caller uses
+/// `adapter.request_device`) when the backend isn't vulkan or the extension
+/// isn't supported. the extension is the gate for importing tiled-modifier
+/// dmabufs (most compositors advertise only tiled)
+pub fn try_open_device_with_dmabuf_modifier(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Option<(wgpu::Device, wgpu::Queue)> {
+    use wgpu::hal::api::Vulkan;
+    // SAFETY: we never store the guard across the open_with_callback call;
+    // the resulting OpenDevice owns its own raw vk handles independently
+    let hal_adapter = unsafe { adapter.as_hal::<Vulkan>() }?;
+    if !hal_adapter
+        .physical_device_capabilities()
+        .supports_extension(ash::ext::image_drm_format_modifier::NAME)
+    {
+        return None;
+    }
+    let memory_hints = wgpu::MemoryHints::Performance;
+    let open_device = unsafe {
+        hal_adapter.open_with_callback(
+            desc.required_features,
+            &desc.required_limits,
+            &memory_hints,
+            Some(Box::new(
+                |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs<'_, '_, '_>| {
+                    args.extensions
+                        .push(ash::ext::image_drm_format_modifier::NAME);
+                },
+            )),
+        )
+    };
+    drop(hal_adapter);
+    let open_device = match open_device {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!(
+                "{NAME}: open_with_callback failed ({e}); falling back to \
+                 wgpu device init without VK_EXT_image_drm_format_modifier"
+            );
+            return None;
+        }
+    };
+    match unsafe { adapter.create_device_from_hal::<Vulkan>(open_device, desc) } {
+        Ok((device, queue)) => Some((device, queue)),
+        Err(e) => {
+            eprintln!(
+                "{NAME}: create_device_from_hal failed ({e}); falling back to \
+                 wgpu device init"
+            );
+            None
+        }
+    }
 }
 
 /// query the vulkan driver's list of supported DRM format modifiers for a

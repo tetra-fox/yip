@@ -20,10 +20,10 @@ use wgpu::util::DeviceExt;
 
 #[cfg(target_os = "linux")]
 use crate::capture::dmabuf;
+use crate::capture::{OutputCapture, OutputSource};
 use crate::image::{Picture, write_png_streaming};
 
 use super::render::Prewarmed;
-use super::{OutputCapture, OutputSource};
 
 /// drags smaller than this in either axis are treated as a misclick - the
 /// picker keeps running rather than emitting a near-zero-pixel region

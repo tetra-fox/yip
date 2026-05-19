@@ -4,14 +4,16 @@
 use anyhow::Result;
 
 use crate::image::Picture;
-use crate::picker::OutputCapture;
-use crate::picker::render::Prewarmed;
 
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
 
+mod output;
+
 #[cfg(target_os = "linux")]
 pub mod wayland;
+
+pub use output::{OutputCapture, OutputSource};
 
 /// backend-neutral output metadata in compositor logical (VD) pixels
 #[derive(Clone, Debug)]
@@ -46,13 +48,14 @@ pub trait Capturer {
         include_cursor: bool,
     ) -> Result<Vec<Picture>>;
 
-    /// dmabuf-preferred with shm fallback. `warmed` is needed to query
-    /// the vulkan adapter's supported dmabuf modifiers. `include_cursor`
-    /// -> protocol's `paint_cursors` option
+    /// dmabuf-preferred with shm fallback. `modifier_query` returns the
+    /// driver's supported dmabuf modifiers for a given fourcc; the caller
+    /// builds it from whatever GPU state it owns (the trait stays decoupled
+    /// from wgpu). `include_cursor` -> protocol's `paint_cursors` option
     fn capture_all(
         &mut self,
         outputs: &[OutputInfo],
-        warmed: &Prewarmed,
+        modifier_query: &dyn Fn(u32) -> Vec<u64>,
         include_cursor: bool,
     ) -> Result<Vec<OutputCapture>>;
 }

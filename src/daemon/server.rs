@@ -4,11 +4,11 @@ use std::thread;
 use anyhow::Result;
 
 use crate::NAME;
-use crate::capture::{Capturer, OutputInfo};
+use crate::capture::{Capturer, OutputCapture, OutputInfo};
 use crate::image::{
     Destination, Picture, copy_to_clipboard, output_summary, set_clipboard_image, write_outputs,
 };
-use crate::picker::{OutputCapture, Prewarmed, prewarm};
+use crate::picker::{Prewarmed, dmabuf_modifier_query, prewarm};
 
 use super::transport;
 
@@ -63,7 +63,8 @@ impl DaemonApp {
         if outputs.is_empty() {
             return;
         }
-        match self.capturer.capture_all(&outputs, &self.warmed, false) {
+        let modifier_query = dmabuf_modifier_query(&self.warmed);
+        match self.capturer.capture_all(&outputs, &modifier_query, false) {
             Ok(captures) => {
                 self.cached = Some(CachedCapture {
                     outputs,

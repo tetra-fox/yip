@@ -1,4 +1,5 @@
-use super::OutputCapture;
+use crate::capture::OutputCapture;
+
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{

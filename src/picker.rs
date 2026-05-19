@@ -2,9 +2,7 @@ use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-#[cfg(target_os = "linux")]
-use crate::capture::dmabuf::DmabufHandle;
-use crate::capture::{Capturer, OutputInfo};
+use crate::capture::{Capturer, OutputCapture, OutputInfo};
 use crate::cli::{Cli, Region, RegionArg};
 use crate::image::Picture;
 
@@ -25,127 +23,20 @@ pub(crate) use render::{Prewarmed, prewarm};
 
 use stitch::{Stitch, create_stitch, gpu_stitch, gpu_stitch_to_png};
 
-/// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared
-/// handle imported into wgpu zero-copy. GPU variants are OS-specific --
-/// today only Linux dmabuf, Windows would add `SharedTexture(_)`
-pub enum OutputSource {
-    Shm(Vec<u8>),
+/// build the `Capturer::capture_all` modifier-query closure from the picker's
+/// wgpu state. lives here (not in `capture::`) because the wgpu device is a
+/// picker-owned resource. on non-linux backends nobody calls the query, so
+/// the closure returns an empty list
+pub(crate) fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u64> + use<> {
     #[cfg(target_os = "linux")]
-    Dmabuf(DmabufHandle),
-}
-
-pub struct OutputCapture {
-    /// capture buffer dimensions in physical pixels
-    pub physical_size: (u32, u32),
-    /// top-left of the monitor in compositor logical coords (from xdg-output)
-    pub logical_origin: (i32, i32),
-    /// monitor dimensions in compositor logical coords (from xdg-output)
-    pub logical_size: (u32, u32),
-    pub name: Option<String>,
-    pub source: OutputSource,
-    /// true if the underlying buffer is y-inverted relative to the
-    /// compositor's logical orientation. shm captures flip CPU-side during
-    /// decode so this stays false for them. set only on the dmabuf path,
-    /// consumed by `upload_screenshots` which blits a flipped copy so
-    /// downstream (stitch + picker) can treat the texture as natural
-    pub y_invert: bool,
-}
-
-impl OutputCapture {
-    pub fn from_shm_frame(info: &OutputInfo, frame: Picture) -> Self {
-        Self {
-            physical_size: (frame.width, frame.height),
-            logical_origin: (info.logical_x, info.logical_y),
-            logical_size: (info.logical_width as u32, info.logical_height as u32),
-            name: info.name.clone(),
-            source: OutputSource::Shm(frame.rgba),
-            y_invert: false,
-        }
+    {
+        let device = warmed.device.clone();
+        move |fcc: u32| crate::capture::dmabuf::driver_supported_modifiers(&device, fcc)
     }
-
-    /// linux-only because dmabufs are. windows backends would add a
-    /// sibling `from_shared_texture` for their GPU-shared handles
-    #[cfg(target_os = "linux")]
-    pub(crate) fn from_dmabuf(info: &OutputInfo, handle: DmabufHandle, y_invert: bool) -> Self {
-        Self {
-            physical_size: (handle.width, handle.height),
-            logical_origin: (info.logical_x, info.logical_y),
-            logical_size: (info.logical_width as u32, info.logical_height as u32),
-            name: info.name.clone(),
-            source: OutputSource::Dmabuf(handle),
-            y_invert,
-        }
-    }
-
-    /// `Some(picture)` for shm-backed captures, `None` for dmabuf
-    /// (no cheap GPU->CPU readback -- callers re-capture as shm).
-    pub fn into_shm_picture(self) -> Option<Picture> {
-        match self.source {
-            OutputSource::Shm(rgba) => Some(Picture {
-                rgba,
-                width: self.physical_size.0,
-                height: self.physical_size.1,
-            }),
-            #[cfg(target_os = "linux")]
-            OutputSource::Dmabuf(_) => None,
-        }
-    }
-
-    /// (x, y, width, height) in compositor logical coords.
-    pub(crate) fn logical_rect(&self) -> (f64, f64, f64, f64) {
-        (
-            self.logical_origin.0 as f64,
-            self.logical_origin.1 as f64,
-            self.logical_size.0 as f64,
-            self.logical_size.1 as f64,
-        )
-    }
-
-    /// per-axis physical/logical ratio. x and y match for normal fractional
-    /// scaling. both computed to stay correct under odd configs
-    pub(crate) fn physical_per_logical(&self) -> (f64, f64) {
-        (
-            self.physical_size.0 as f64 / self.logical_size.0 as f64,
-            self.physical_size.1 as f64 / self.logical_size.1 as f64,
-        )
-    }
-
-    pub(crate) fn logical_intersects(
-        &self,
-        min_x: f64,
-        min_y: f64,
-        max_x: f64,
-        max_y: f64,
-    ) -> bool {
-        let (cx, cy, cw, ch) = self.logical_rect();
-        cx < max_x && cx + cw > min_x && cy < max_y && cy + ch > min_y
-    }
-
-    /// max physical/logical scale across placements -- the conversion
-    /// factor between user-facing physical pixels (`-r x,y,w,h`, tooltip)
-    /// and internal logical pixels. 1.0 for an empty slice
-    pub(crate) fn global_scale(placements: &[Self]) -> f64 {
-        placements
-            .iter()
-            .map(|p| p.physical_per_logical().0)
-            .fold(1.0_f64, f64::max)
-    }
-
-    /// bounding box `(min_x, min_y, max_x, max_y)` over a slice of placements
-    /// in compositor logical coords. `None` only if the slice is empty
-    pub(crate) fn bounding_rect(placements: &[Self]) -> Option<(f64, f64, f64, f64)> {
-        let mut iter = placements.iter();
-        let first = iter.next()?;
-        let (x, y, w, h) = first.logical_rect();
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (x, y, x + w, y + h);
-        for p in iter {
-            let (x, y, w, h) = p.logical_rect();
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x + w);
-            max_y = max_y.max(y + h);
-        }
-        Some((min_x, min_y, max_x, max_y))
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = warmed;
+        |_fcc: u32| Vec::new()
     }
 }
 
@@ -308,7 +199,10 @@ where
 {
     let captures = match cached {
         Some(c) => c,
-        None => capturer.capture_all(outputs, warmed, cli.include_cursor)?,
+        None => {
+            let modifier_query = dmabuf_modifier_query(warmed);
+            capturer.capture_all(outputs, &modifier_query, cli.include_cursor)?
+        }
     };
     match &cli.region {
         Some(RegionArg::Pick) => pick(captures, warmed, on_stitch),
