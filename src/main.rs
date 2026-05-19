@@ -13,7 +13,7 @@ mod picker;
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
 use cli::{Cli, RegionArg};
-use image::{Destination, output_summary, write_outputs};
+use image::{Destination, copy_to_clipboard, output_summary, write_outputs};
 
 /// `-r` has `allow_hyphen_values = true` so `-r -500,0,1000,1000` (negative
 /// coords) reaches `FromStr`. The downside: clap also greedily consumes the
@@ -145,12 +145,10 @@ fn main() -> Result<()> {
             None => std::process::exit(1),
         };
     let stdout = std::io::stdout();
-    write_outputs(
-        &picture,
-        dest.as_ref(),
-        cli.clipboard,
-        std::io::BufWriter::new(stdout.lock()),
-    )?;
+    write_outputs(&picture, dest.as_ref(), std::io::BufWriter::new(stdout.lock()))?;
+    if cli.clipboard {
+        copy_to_clipboard(&picture)?;
+    }
     eprintln!("{}", output_summary(picture.width, picture.height, dest.as_ref(), cli.clipboard));
     Ok(())
 }

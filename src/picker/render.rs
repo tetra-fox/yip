@@ -29,6 +29,10 @@ pub(crate) struct Prewarmed {
     pub(super) queue: wgpu::Queue,
     /// persisted driver pipeline cache; `None` if unsupported or unwritable
     pub(super) pipeline_cache: Option<wgpu::PipelineCache>,
+    /// shared stitch pipeline + BGL + sampler. built once here so the
+    /// per-request paths (create_stitch, create_picker_state) just clone
+    /// handles rather than re-running the pipeline build
+    pub(super) stitch_resources: StitchResources,
 }
 
 pub(crate) fn prewarm() -> Result<Prewarmed> {
@@ -72,12 +76,20 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
                 .map_err(|e| anyhow!("request_device: {e}"))?,
         };
         let pipeline_cache = load_pipeline_cache(&device, &adapter);
+        let stitch_resources = build_stitch_resources(&device, pipeline_cache.as_ref());
+        // persist the cache now so the stitch pipeline entries reach disk
+        // even on non-picker invocations (`-r X,Y,W,H`, full-desktop). the
+        // picker path saves again after building its own pipeline
+        if let Some(cache) = pipeline_cache.as_ref() {
+            save_pipeline_cache(cache, &adapter);
+        }
         Ok(Prewarmed {
             instance,
             adapter,
             device,
             queue,
             pipeline_cache,
+            stitch_resources,
         })
     })
 }
@@ -431,7 +443,7 @@ pub(crate) fn create_picker_state(
         pipeline_layout,
         stitch_pipeline,
         stitch_sampler,
-    } = build_stitch_resources(&device, warmed.pipeline_cache.as_ref());
+    } = warmed.stitch_resources.clone();
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("picker"),
         source: wgpu::ShaderSource::Wgsl(PICKER_SHADER.into()),

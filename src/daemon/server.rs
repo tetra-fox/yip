@@ -5,7 +5,9 @@ use anyhow::Result;
 
 use crate::NAME;
 use crate::capture::{Capturer, OutputInfo};
-use crate::image::{Destination, Picture, output_summary, write_outputs};
+use crate::image::{
+    Destination, Picture, copy_to_clipboard, output_summary, set_clipboard_image, write_outputs,
+};
 use crate::picker::{OutputCapture, Prewarmed, prewarm};
 
 use super::transport;
@@ -29,6 +31,11 @@ struct DaemonApp {
     /// hint-driven pre-capture. invalidated if the output set changes
     /// between Hint and Request (hot-plug)
     cached: Option<CachedCapture>,
+    /// warmed `arboard::Clipboard`. one-time wayland probe at daemon
+    /// startup so per-request clipboard sets skip the ~10-50 ms cost of
+    /// `Clipboard::new()`. `None` if startup probe failed; clipboard
+    /// requests then fall back to per-request init
+    clipboard: Option<arboard::Clipboard>,
 }
 
 struct CachedCapture {
@@ -102,33 +109,47 @@ impl DaemonApp {
             &outputs,
             cache.map(|c| c.captures),
         ) {
-            Ok(Some(pic)) => write_picture(
-                &pic,
-                Destination::from_cli(&req.cli).as_ref(),
-                req.cli.clipboard,
-            ),
+            Ok(Some(pic)) => {
+                self.write_picture(&pic, Destination::from_cli(&req.cli).as_ref(), req.cli.clipboard)
+            }
             // picker cancellation -- exit code 1, matching the one-shot path
             Ok(None) => Response {
                 exit_code: 1,
                 stdout: Vec::new(),
                 stderr: String::new(),
             },
-            Err(e) => Response::err(format!("{e}")),
+            Err(e) => Response::err(e.to_string()),
         }
     }
-}
 
-/// daemon-side [`write_outputs`]: buffer stdout PNG bytes into the
-/// response payload (the client proxy dumps them on its real stdout)
-fn write_picture(picture: &Picture, dest: Option<&Destination>, clipboard: bool) -> Response {
-    let mut stdout_bytes: Vec<u8> = Vec::new();
-    match write_outputs(picture, dest, clipboard, &mut stdout_bytes) {
-        Ok(()) => Response {
+    /// PNG write + optional clipboard set, building the IPC response. uses
+    /// the warmed `arboard::Clipboard` when available so per-request
+    /// clipboard sets skip the wayland-probe cost of `Clipboard::new()`
+    fn write_picture(
+        &mut self,
+        picture: &Picture,
+        dest: Option<&Destination>,
+        clipboard: bool,
+    ) -> Response {
+        let mut stdout_bytes: Vec<u8> = Vec::new();
+        if let Err(e) = write_outputs(picture, dest, &mut stdout_bytes) {
+            return Response::err(e.to_string());
+        }
+        if clipboard && let Err(e) = self.set_clipboard(picture) {
+            return Response::err(e.to_string());
+        }
+        Response {
             exit_code: 0,
             stdout: stdout_bytes,
             stderr: format!("{}\n", output_summary(picture.width, picture.height, dest, clipboard)),
-        },
-        Err(e) => Response::err(format!("{e}")),
+        }
+    }
+
+    fn set_clipboard(&mut self, picture: &Picture) -> Result<()> {
+        match self.clipboard.as_mut() {
+            Some(cb) => set_clipboard_image(cb, picture),
+            None => copy_to_clipboard(picture),
+        }
     }
 }
 
@@ -137,6 +158,18 @@ pub fn run() -> Result<()> {
     // hot-plug events just work here without any extra wiring
     let capturer = crate::capture::new_for_platform()?;
     let warmed = prewarm()?;
+
+    // warm arboard once so per-request `-c` paths skip the ~10-50 ms
+    // wayland-probe in `Clipboard::new()`. failure here is non-fatal: the
+    // daemon still serves non-clipboard requests, and clipboard requests
+    // re-try `Clipboard::new()` per call
+    let clipboard = match arboard::Clipboard::new() {
+        Ok(cb) => Some(cb),
+        Err(e) => {
+            eprintln!("{NAME}-daemon: clipboard prewarm failed: {e}; will retry per-request");
+            None
+        }
+    };
 
     let (tx, rx) = channel::<DaemonMsg>();
 
@@ -163,6 +196,7 @@ pub fn run() -> Result<()> {
         capturer,
         warmed,
         cached: None,
+        clipboard,
     };
 
     // main loop: serialize all capture/wgpu work on this thread. socket

@@ -22,7 +22,7 @@ use wgpu::util::DeviceExt;
 use crate::capture::dmabuf;
 use crate::image::{Picture, write_png_streaming};
 
-use super::render::{Prewarmed, save_pipeline_cache};
+use super::render::Prewarmed;
 use super::{OutputCapture, OutputSource};
 
 /// drags smaller than this in either axis are treated as a misclick - the
@@ -91,7 +91,14 @@ struct StitchUniforms {
 
 /// GPU resources every stitch path needs: the shared bind-group layout +
 /// pipeline layout (the picker reuses these for its own fragment
-/// pipeline), and the stitch-specific sampler + pipeline
+/// pipeline), and the stitch-specific sampler + pipeline.
+///
+/// `Clone` is shallow -- every field is a wgpu handle that internally
+/// ref-counts its real resource, so cloning yields additional handles
+/// to the same underlying pipeline / layout / sampler. built once in
+/// [`super::render::prewarm`] and cloned per request from
+/// [`super::render::Prewarmed`]
+#[derive(Clone)]
 pub(super) struct StitchResources {
     pub(super) bind_group_layout: wgpu::BindGroupLayout,
     pub(super) pipeline_layout: wgpu::PipelineLayout,
@@ -195,10 +202,10 @@ pub(super) fn build_stitch_resources(
 }
 
 /// build the GPU-side assets needed to stitch a region from captured outputs:
-/// uploaded screenshot textures (or imported dmabufs), stitch pipeline,
-/// sampler, bind-group-layout. Both `create_picker_state` and the
-/// full-desktop / region paths use this; the picker adds its own
-/// pipeline + windows on top of the result
+/// uploaded screenshot textures (or imported dmabufs) plus cloned handles
+/// to the shared stitch pipeline / sampler / BGL from `warmed`. used by
+/// the full-desktop and explicit-region paths; the picker invokes
+/// `create_picker_state` instead, which adds its own pipeline + windows
 pub(crate) fn create_stitch(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
@@ -210,10 +217,7 @@ pub(crate) fn create_stitch(
         stitch_pipeline,
         stitch_sampler,
         ..
-    } = build_stitch_resources(&device, warmed.pipeline_cache.as_ref());
-    if let Some(cache) = warmed.pipeline_cache.as_ref() {
-        save_pipeline_cache(cache, &warmed.adapter);
-    }
+    } = warmed.stitch_resources.clone();
     let (placements, screenshot_views) = upload_screenshots(
         &device,
         &queue,

@@ -71,22 +71,6 @@ serving pickers + requests; the cache appears asynchronously.
 
 ---
 
-## Cache stitch pipeline + bind-group-layout on `Prewarmed`
-
-**Trigger:** any time. Saves ~2-5ms per daemon-served stitch.
-
-**Why:** `create_headless_stitch` and `create_picker_state` both call
-`build_stitch_resources(device)` each invocation. The resulting BGL,
-pipeline layout, stitch sampler, and stitch pipeline are identical across
-requests; they only depend on the device. Daemon mode rebuilds them on
-every request.
-
-**Fix:** build them once in `prewarm()`, store as `Arc`s in `Prewarmed`,
-clone the handles into HeadlessStitch / PickerState. Same pattern wgpu
-itself uses for shared handles
-
----
-
 ## Skip wgpu entirely on the single-monitor bare-capture path
 
 **Trigger:** any time. Saves ~30–80 ms cold-start on the most common
@@ -116,51 +100,54 @@ the stitch). Don't break `-r 0,0,W,H` on single-monitor either - that
 
 ---
 
-## Optimistic picker UI
+## Let the daemon own clipboard contents past `awrf -c`'s exit
 
-**Trigger:** any time. Wall-time unchanged; perceived latency drops
-~50–80 ms on cold picker invocations.
+**Trigger:** when the wl-clip-persist dependency feels worth shedding,
+or when a user reports clipboard data dying despite `wl-clip-persist`
+not running. Today we lean on a separately-installed wl-clip-persist
+daemon to re-offer clipboard contents after the original owner dies;
+self-contained screenshot-to-clipboard would be nicer.
 
-**Why:** The picker overlay today can't appear until we've captured and
-imported a texture into wgpu, so the time from hotkey press to "user sees
-something" is the full capture cold-start. Camera apps solve this by
-opening the viewport instantly with a black placeholder, then filling in
-pixels asynchronously - feels instant even though the data isn't there
-yet.
+**Why this isn't a one-line fix (verified empirically 2026-05-18):**
+arboard's default wayland write spawns a detached wl-clipboard-rs thread
+inside the calling process. That thread serves clipboard requests until
+either (a) the process exits, (b) the data source receives
+`Event::Cancelled`, or (c) `io::copy` to a requester's pipe fails.
 
-**Fix:** in `picker/wayland/mod.rs::run()`, create the layer-shell
-overlay surfaces *before* awaiting `capture_all_outputs`. Render them as
-solid black via `wgpu::LoadOp::Clear(BLACK)` for the first frame. When
-the captured textures arrive, swap the screenshot view bind-groups and
-redraw. Selection geometry (dim, selection rect, tooltip with coords)
-keeps working against the black background in the meantime.
+For long-lived processes with **text** data, the thread persists fine
+for the process's lifetime, confirmed via a 30-second standalone test.
+For **image** data inside the awrf daemon, persistence is fragile:
+common `wl-paste --type image/png --watch` consumers (clipse,
+similar history managers) read the 5.4 MB PNG, close the pipe early,
+and `io::copy` errors out. arboard's thread then destroys its data
+source and the clipboard appears empty within milliseconds of the set
+([wl-clipboard-rs copy.rs:299-349](https://github.com/YaLTeR/wl-clipboard-rs/blob/master/src/copy.rs#L299-L349)).
+Net result: even with a long-lived daemon, the detached-thread model
+doesn't actually persist images on a typical user setup.
 
-**Bonus UX:** the user can start dragging immediately. When the texture
-appears, the selection rect just snaps onto the (now visible) screenshot
-underneath. Functionally lossless; perceptually a big win.
+**What would work:** the pattern arboard's
+[`examples/daemonize.rs`](https://github.com/1Password/arboard/blob/master/examples/daemonize.rs)
+uses: fork+exec a separate child process per clipboard set that
+blocks in `Clipboard::new()?.set().wait().image(...)` until another app
+overwrites. Each set spawns a fresh child; the child outlives both the
+daemon request and the dispatching `awrf` client. The child probably
+wants to be a hidden `awrf clipboard-serve` subcommand the daemon
+execs, so the binary set stays one file.
 
----
+**Open: fork+exec semantics under the multi-threaded daemon.** Plain
+`fork()` from a process with rayon, calloop, wayland-client threads is
+unsafe (mutexes in undefined state across the fork). `std::process::Command::spawn`
+is fork+exec under the hood, which is safe. Use that, not raw fork.
 
-## Pre-warm arboard inside the daemon
+**Files involved:** [src/daemon/server.rs](src/daemon/server.rs) (DaemonApp
+owns the spawn dispatch), [src/image.rs](src/image.rs) (the existing
+`set_clipboard_image` + `copy_to_clipboard` helpers stay for the
+in-process path), new hidden subcommand for the serving child.
 
-**Trigger:** when `-c` becomes a common daemon-served workflow. Saves
-~10–50 ms on the first clipboard write per process.
-
-**Why:** `arboard::Clipboard::new()` opens its own wayland connection
-lazily on first call. The daemon currently constructs an `arboard`
-handle per request inside `copy_to_clipboard`, so the cost lands on the
-hot path. The daemon is long-lived; doing this once at startup costs
-nothing.
-
-**Fix:** add `clipboard: Option<arboard::Clipboard>` to `DaemonApp`,
-initialize during daemon startup after `prewarm()`. Add a method on
-`DaemonApp` that reuses the warmed handle. `image::copy_to_clipboard`
-stays unchanged for one-shot callers.
-
-**Pairs with** the "make the daemon own the clipboard so that it
-persists" item above - both involve `DaemonApp` owning an `arboard`
-handle; pre-warming is just the prerequisite step. Implementing
-persistence implies this is already done.
+**Pre-warm is already done.** [src/daemon/server.rs](src/daemon/server.rs)
+holds `clipboard: Option<arboard::Clipboard>` and reuses it across
+requests, saving ~10-50 ms per `-c` request. The daemon-owned-clipboard
+work above replaces that path, not extends it.
 
 ---
 

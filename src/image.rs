@@ -145,9 +145,19 @@ pub fn save_png(picture: &Picture, path: &Path) -> Result<()> {
     write_png(picture, BufWriter::new(file))
 }
 
-/// hand `picture`'s raw RGBA bytes to the system clipboard via arboard
+/// hand `picture`'s raw RGBA bytes to the system clipboard via arboard.
+/// one-shot helper: builds a fresh `Clipboard`, sets, drops. for the
+/// daemon, which holds a warmed handle across requests, use
+/// [`set_clipboard_image`] directly
 pub fn copy_to_clipboard(picture: &Picture) -> Result<()> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| anyhow!("clipboard init: {e}"))?;
+    set_clipboard_image(&mut clipboard, picture)
+}
+
+/// set `picture` on a pre-built clipboard handle. lets the daemon reuse
+/// one `arboard::Clipboard` across requests instead of paying the
+/// `Clipboard::new()` wayland-probe cost (~10-50 ms) per invocation
+pub fn set_clipboard_image(clipboard: &mut arboard::Clipboard, picture: &Picture) -> Result<()> {
     clipboard
         .set_image(arboard::ImageData {
             width: picture.width as usize,
@@ -158,24 +168,21 @@ pub fn copy_to_clipboard(picture: &Picture) -> Result<()> {
     Ok(())
 }
 
-/// send `picture` to its destinations. the PNG bytes go to `output` (file
-/// path or stdout). the clipboard set is independent. `stdout_writer` is
-/// only consumed on `Destination::Stdout` -- one-shot passes a locked
-/// stdout, the daemon passes a `&mut Vec<u8>` so the bytes can ride back
-/// through IPC
+/// write `picture`'s PNG bytes to `output` (file path or stdout). clipboard
+/// handling is the caller's job: the one-shot path follows up with
+/// [`copy_to_clipboard`]; the daemon uses its warmed handle via
+/// [`set_clipboard_image`]. `stdout_writer` is only consumed on
+/// `Destination::Stdout` -- one-shot passes a locked stdout, the daemon
+/// passes a `&mut Vec<u8>` so the bytes can ride back through IPC
 pub fn write_outputs<W: Write>(
     picture: &Picture,
     output: Option<&Destination>,
-    clipboard: bool,
     stdout_writer: W,
 ) -> Result<()> {
     match output {
         Some(Destination::File(path)) => save_png(picture, path)?,
         Some(Destination::Stdout) => write_png(picture, stdout_writer)?,
         None => {}
-    }
-    if clipboard {
-        copy_to_clipboard(picture)?;
     }
     Ok(())
 }
