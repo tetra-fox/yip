@@ -25,9 +25,9 @@ pub(crate) use render::{Prewarmed, prewarm};
 
 use stitch::{create_headless_stitch, gpu_stitch};
 
-/// Per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared
-/// handle imported into wgpu zero-copy. GPU variants are OS-specific -
-/// today only Linux dmabuf; Windows would add `SharedTexture(_)`.
+/// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared
+/// handle imported into wgpu zero-copy. GPU variants are OS-specific --
+/// today only Linux dmabuf, Windows would add `SharedTexture(_)`
 pub enum OutputSource {
     Shm(Vec<u8>),
     #[cfg(target_os = "linux")]
@@ -43,11 +43,15 @@ pub struct OutputCapture {
     pub logical_size: (u32, u32),
     pub name: Option<String>,
     pub source: OutputSource,
+    /// true if the underlying buffer is y-inverted relative to the
+    /// compositor's logical orientation. shm captures flip CPU-side during
+    /// decode so this stays false for them. set only on the dmabuf path,
+    /// consumed by `upload_screenshots` which blits a flipped copy so
+    /// downstream (stitch + picker) can treat the texture as natural
+    pub y_invert: bool,
 }
 
 impl OutputCapture {
-    /// Build an `OutputCapture` from a neutral [`OutputInfo`] plus an
-    /// SHM-decoded `Picture`.
     pub fn from_shm_frame(info: &OutputInfo, frame: Picture) -> Self {
         Self {
             physical_size: (frame.width, frame.height),
@@ -55,26 +59,26 @@ impl OutputCapture {
             logical_size: (info.logical_width as u32, info.logical_height as u32),
             name: info.name.clone(),
             source: OutputSource::Shm(frame.rgba),
+            y_invert: false,
         }
     }
 
-    /// Build an `OutputCapture` from a neutral [`OutputInfo`] plus an
-    /// imported dmabuf. Linux-only because dmabufs are. Windows backends
-    /// would add a sibling `from_shared_texture` for their GPU-shared
-    /// handles.
+    /// linux-only because dmabufs are. windows backends would add a
+    /// sibling `from_shared_texture` for their GPU-shared handles
     #[cfg(target_os = "linux")]
-    pub(crate) fn from_dmabuf(info: &OutputInfo, handle: DmabufHandle) -> Self {
+    pub(crate) fn from_dmabuf(info: &OutputInfo, handle: DmabufHandle, y_invert: bool) -> Self {
         Self {
             physical_size: (handle.width, handle.height),
             logical_origin: (info.logical_x, info.logical_y),
             logical_size: (info.logical_width as u32, info.logical_height as u32),
             name: info.name.clone(),
             source: OutputSource::Dmabuf(handle),
+            y_invert,
         }
     }
 
     /// `Some(picture)` for shm-backed captures, `None` for dmabuf
-    /// (no cheap GPU→CPU readback — callers re-capture as shm).
+    /// (no cheap GPU->CPU readback -- callers re-capture as shm).
     pub fn into_shm_picture(self) -> Option<Picture> {
         match self.source {
             OutputSource::Shm(rgba) => Some(Picture {
@@ -97,8 +101,8 @@ impl OutputCapture {
         )
     }
 
-    /// Per-axis physical/logical ratio. x and y match for normal fractional
-    /// scaling; both computed to stay correct under odd configs.
+    /// per-axis physical/logical ratio. x and y match for normal fractional
+    /// scaling. both computed to stay correct under odd configs
     pub(crate) fn physical_per_logical(&self) -> (f64, f64) {
         (
             self.physical_size.0 as f64 / self.logical_size.0 as f64,
@@ -117,9 +121,9 @@ impl OutputCapture {
         cx < max_x && cx + cw > min_x && cy < max_y && cy + ch > min_y
     }
 
-    /// Max physical/logical scale across placements — the conversion
+    /// max physical/logical scale across placements -- the conversion
     /// factor between user-facing physical pixels (`-r x,y,w,h`, tooltip)
-    /// and internal logical pixels. 1.0 for an empty slice.
+    /// and internal logical pixels. 1.0 for an empty slice
     pub(crate) fn global_scale(placements: &[Self]) -> f64 {
         placements
             .iter()
@@ -127,8 +131,8 @@ impl OutputCapture {
             .fold(1.0_f64, f64::max)
     }
 
-    /// Bounding box `(min_x, min_y, max_x, max_y)` over a slice of placements
-    /// in compositor logical coords. `None` only if the slice is empty.
+    /// bounding box `(min_x, min_y, max_x, max_y)` over a slice of placements
+    /// in compositor logical coords. `None` only if the slice is empty
     pub(crate) fn bounding_rect(placements: &[Self]) -> Option<(f64, f64, f64, f64)> {
         let mut iter = placements.iter();
         let first = iter.next()?;
@@ -145,7 +149,7 @@ impl OutputCapture {
     }
 }
 
-/// Handle to the background wgpu-init thread. [`Self::wait`] joins it.
+/// handle to the background wgpu-init thread. [`Self::wait`] joins it
 pub struct Prewarm {
     handle: JoinHandle<Result<render::Prewarmed>>,
 }
@@ -158,16 +162,16 @@ impl Prewarm {
     }
 }
 
-/// Spawn wgpu init on a background thread. ~30-80ms of vulkan-loader +
-/// adapter selection then overlaps with capture-backend setup.
+/// spawn wgpu init on a background thread. ~30-80ms of vulkan-loader +
+/// adapter selection then overlaps with capture-backend setup
 pub fn start_prewarm() -> Prewarm {
     Prewarm {
         handle: std::thread::spawn(render::prewarm),
     }
 }
 
-/// Interactive region picker. Returns the stitched selection, or
-/// `Ok(None)` on user cancel. Dispatches to `picker/<backend>/`.
+/// interactive region picker. returns the stitched selection, or
+/// `Ok(None)` on user cancel. dispatches to `picker/<backend>/`
 pub fn pick(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) -> Result<Option<Picture>> {
     if captures.is_empty() {
         bail!("no captures supplied to picker");
@@ -183,10 +187,10 @@ pub fn pick(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) -> Result<
     }
 }
 
-/// "Screenshot of everything" (bare `awrf`, no flags): stitch every
-/// display into one image at native res. Output dims = bounding box in
-/// logical coords × highest physical/logical ratio; gaps between
-/// monitors fill opaque black.
+/// "screenshot of everything" (bare `awrf`, no flags): stitch every
+/// display into one image at native res. output dims = bounding box in
+/// logical coords × highest physical/logical ratio. gaps between
+/// monitors fill opaque black
 pub fn capture_full(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) -> Result<Picture> {
     if captures.is_empty() {
         bail!("no captures supplied to capture_full");
@@ -198,14 +202,14 @@ pub fn capture_full(captures: Vec<OutputCapture>, warmed: &render::Prewarmed) ->
         .ok_or_else(|| anyhow!("full-desktop stitch returned no pixels (zero-size bounds?)"))
 }
 
-/// Stitch a rect (in *physical* pixels — matches the picker tooltip
-/// + saved PNG dims). May cross monitors; gaps fill opaque black.
+/// stitch a rect (in *physical* pixels -- matches the picker tooltip
+/// + saved PNG dims). may cross monitors. gaps fill opaque black.
 /// `Err` if the rect doesn't intersect any display.
 ///
-/// Physical→logical conversion uses the global max scale (an
+/// physical->logical conversion uses the global max scale (an
 /// intersection-specific scale would chicken-and-egg the intersection
-/// test). Exact on homogeneous-scale setups; on mixed-scale setups it
-/// stretches lower-scale monitors to match — same thing gpu_stitch does.
+/// test). exact on homogeneous-scale setups. on mixed-scale setups it
+/// stretches lower-scale monitors to match -- same thing gpu_stitch does
 pub fn capture_region(
     captures: Vec<OutputCapture>,
     warmed: &render::Prewarmed,
@@ -239,11 +243,11 @@ pub fn capture_region(
         .ok_or_else(|| anyhow!("region stitch returned no pixels"))
 }
 
-/// Single entry for the 4-way pipeline decision (picker / full / region
+/// single entry for the 4-way pipeline decision (picker / full / region
 /// / single-display). `Ok(None)` = picker cancelled (caller exits 1).
 ///
 /// `cached` = daemon hint-cached captures (`None` for one-shot). `warmed`
-/// is required except on `-d X` (single-display shm fast path).
+/// is required except on `-d X` (single-display shm fast path)
 pub fn produce_picture(
     cli: &Cli,
     capturer: &mut dyn Capturer,
@@ -255,7 +259,7 @@ pub fn produce_picture(
         bail!("no outputs available");
     }
 
-    // Picker takes precedence — `-d` is ignored in picker mode (per CLI doc).
+    // picker takes precedence -- `-d` is ignored in picker mode (per CLI doc)
     if matches!(cli.region, Some(RegionArg::Pick)) {
         let warmed = warmed.context("internal: wgpu prewarm required for picker mode")?;
         let captures = match cached {
@@ -265,7 +269,7 @@ pub fn produce_picture(
         return pick(captures, warmed);
     }
 
-    // -d X: single-display shm fast path. No wgpu.
+    // -d X: single-display shm fast path. no wgpu
     if let Some(idx) = cli.display {
         let info = outputs.get(idx).with_context(|| {
             format!(
@@ -278,17 +282,20 @@ pub fn produce_picture(
             .and_then(OutputCapture::into_shm_picture);
         let frame = match cached_shm {
             Some(p) => p,
-            None => capturer
-                .capture_shm(std::slice::from_ref(info))?
-                .into_iter()
-                .next()
-                .unwrap(),
+            None => {
+                // capture_shm always returns 1 result for a 1-element input
+                capturer
+                    .capture_shm(std::slice::from_ref(info))?
+                    .into_iter()
+                    .next()
+                    .unwrap()
+            }
         };
         return Ok(Some(frame));
     }
 
-    // No -d, no Pick: full-desktop (no flags) or explicit-region. Both
-    // route through the GPU stitch path.
+    // no -d, no Pick: full-desktop (no flags) or explicit-region. both
+    // route through the GPU stitch path
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
     let captures = match cached {
         Some(c) => c,

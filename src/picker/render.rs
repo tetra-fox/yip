@@ -11,25 +11,25 @@ use super::stitch::{
     STITCH_SHADER, StitchCtx, StitchResources, build_stitch_resources, upload_screenshots,
 };
 
-/// Backend-supplied raw handles for one picker window. The backend MUST
+/// backend-supplied raw handles for one picker window. The backend MUST
 /// keep the native surface (wl_surface / HWND / etc.) alive for the
-/// picker session.
+/// picker session
 pub(crate) struct BackendSurface {
     pub(crate) display_handle: RawDisplayHandle,
     pub(crate) window_handle: RawWindowHandle,
     pub(crate) initial_size: (u32, u32),
-    /// Index into `captures` that this surface should display.
+    /// index into `captures` that this surface should display
     pub(crate) placement_index: usize,
 }
 
-/// Windowless wgpu state, built off-thread by [`crate::picker::start_prewarm`].
+/// windowless wgpu state, built off-thread by [`crate::picker::start_prewarm`]
 pub(crate) struct Prewarmed {
     pub(super) instance: wgpu::Instance,
     pub(super) adapter: wgpu::Adapter,
-    // crate-visible so the dmabuf modifier query can clone the device.
+    // crate-visible so the dmabuf modifier query can clone the device
     pub(crate) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
-    /// Persisted driver pipeline cache; `None` if unsupported or unwritable.
+    /// persisted driver pipeline cache; `None` if unsupported or unwritable
     pub(super) pipeline_cache: Option<wgpu::PipelineCache>,
 }
 
@@ -46,13 +46,13 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
             .await
             .context("no compatible gpu adapter found")?;
 
-        // PIPELINE_CACHE: persist driver-compiled pipelines across runs.
+        // PIPELINE_CACHE: persist driver-compiled pipelines across runs
         let mut required_features = wgpu::Features::empty();
         if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
             required_features |= wgpu::Features::PIPELINE_CACHE;
         }
-        // Full adapter limits — need max_texture_dimension_2d > 8192 for
-        // big stitch outputs (wgpu's downlevel default is too low).
+        // full adapter limits -- need max_texture_dimension_2d > 8192 for
+        // big stitch outputs (wgpu's downlevel default is too low)
         let device_desc = wgpu::DeviceDescriptor {
             required_features,
             required_limits: adapter.limits(),
@@ -60,8 +60,8 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
         };
 
         // Linux: open via wgpu-hal so we can push VK_EXT_image_drm_format_modifier
-        // for tiled-dmabuf import. Windows (d3d12) and non-Linux skip this —
-        // NT shared handles import natively.
+        // for tiled-dmabuf import. Windows (d3d12) and non-Linux skip this --
+        // NT shared handles import natively
         #[cfg(target_os = "linux")]
         let extended = try_open_device_with_dmabuf_modifier(&adapter, &device_desc);
         #[cfg(not(target_os = "linux"))]
@@ -84,9 +84,9 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
     })
 }
 
-/// Stable per-(adapter, shader-set) cache file. `None` if no cache dir.
+/// stable per-(adapter, shader-set) cache file. `None` if no cache dir.
 /// Bump the `"v1"` schema tag below when pipeline create-info (formats,
-/// blend, topology) changes in a way that invalidates the on-disk cache.
+/// blend, topology) changes in a way that invalidates the on-disk cache
 fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
     let adapter_key = wgpu::util::pipeline_cache_key(&adapter.get_info())?;
@@ -109,9 +109,9 @@ fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
     )))
 }
 
-/// Try to build a `PipelineCache` from a previously-saved file. Returns
+/// try to build a `PipelineCache` from a previously-saved file. Returns
 /// `None` if the feature isn't enabled, the file doesn't exist or can't be
-/// read, or `create_pipeline_cache` rejects it.
+/// read, or `create_pipeline_cache` rejects it
 fn load_pipeline_cache(
     device: &wgpu::Device,
     adapter: &wgpu::Adapter,
@@ -124,7 +124,7 @@ fn load_pipeline_cache(
     // SAFETY: `data` is either bytes we wrote ourselves via `get_data()` in
     // a previous run on this machine, or `None`. wgpu/Vulkan validates the
     // header internally and falls back to an empty cache on mismatch (we
-    // pass `fallback: true`); the worst case is a wasted load attempt.
+    // pass `fallback: true`); the worst case is a wasted load attempt
     let cache = unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
             label: Some("awrf-pipeline-cache"),
@@ -135,7 +135,8 @@ fn load_pipeline_cache(
     Some(cache)
 }
 
-/// Best-effort save (silent no-op on any error). Call after pipelines build.
+/// best-effort save. if it fails the next cold start just rebuilds.
+/// call after pipelines build
 pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::Adapter) {
     let Some(data) = cache.get_data() else { return };
     let Some(path) = pipeline_cache_path(adapter) else {
@@ -144,10 +145,10 @@ pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::A
     let _ = std::fs::write(&path, &data);
 }
 
-/// Open the device via wgpu-hal so we can push `VK_EXT_image_drm_format_modifier`.
-/// Returns `None` (→ caller uses `adapter.request_device`) when the backend
+/// open the device via wgpu-hal so we can push `VK_EXT_image_drm_format_modifier`.
+/// Returns `None` (-> caller uses `adapter.request_device`) when the backend
 /// isn't vulkan or the extension isn't supported. The extension is the gate
-/// for importing tiled-modifier dmabufs (most compositors advertise only tiled).
+/// for importing tiled-modifier dmabufs (most compositors advertise only tiled)
 #[cfg(target_os = "linux")]
 fn try_open_device_with_dmabuf_modifier(
     adapter: &wgpu::Adapter,
@@ -155,7 +156,7 @@ fn try_open_device_with_dmabuf_modifier(
 ) -> Option<(wgpu::Device, wgpu::Queue)> {
     use wgpu::hal::api::Vulkan;
     // SAFETY: we never store the guard across the open_with_callback call;
-    // the resulting OpenDevice owns its own raw vk handles independently.
+    // the resulting OpenDevice owns its own raw vk handles independently
     let hal_adapter = unsafe { adapter.as_hal::<Vulkan>() }?;
     if !hal_adapter
         .physical_device_capabilities()
@@ -200,16 +201,16 @@ fn try_open_device_with_dmabuf_modifier(
     }
 }
 
-/// Backend-injected hook for nudging the OS pointer with sub-pixel
+/// backend-injected hook for nudging the OS pointer with sub-pixel
 /// precision. Wayland implements this via wlr-virtual-pointer-v1's
 /// `motion` request (wl_fixed deltas, 24.8 fixed-point). Future
 /// backends supply their own impl (e.g. Windows SendInput). `None` if
-/// the platform/compositor doesn't expose a warp mechanism — cursor_vd
+/// the platform/compositor doesn't expose a warp mechanism -- cursor_vd
 /// still updates internally and the rect/magnifier still respond; the
-/// OS crosshair just doesn't follow arrow keys.
+/// OS crosshair just doesn't follow arrow keys
 pub(crate) trait OsCursorWarp {
-    /// Move the OS pointer by `(dx, dy)` in compositor logical pixels,
-    /// sub-pixel precision preserved.
+    /// move the OS pointer by `(dx, dy)` in compositor logical pixels,
+    /// sub-pixel precision preserved
     fn warp_relative(&self, dx_logical: f64, dy_logical: f64);
 }
 
@@ -218,50 +219,50 @@ pub(crate) struct PickerState {
     pub(crate) queue: wgpu::Queue,
     pub(super) pipeline: wgpu::RenderPipeline,
     pub(crate) windows: Vec<WindowState>,
-    /// Coords throughout are compositor logical (VD) pixels from xdg-output.
+    /// coords throughout are compositor logical (VD) pixels from xdg-output
     pub(crate) placements: Vec<OutputCapture>,
-    /// One view per placement (parallel indexing). Cached to avoid
-    /// recreating views per tile per monitor in the stitch loop.
+    /// one view per placement (parallel indexing). Cached to avoid
+    /// recreating views per tile per monitor in the stitch loop
     screenshot_views: Vec<wgpu::TextureView>,
-    /// Stitch resources. `bind_group_layout` is shared with the picker
-    /// pipeline; nearest-neighbor sampler avoids softening at sub-rect seams.
+    /// stitch resources. `bind_group_layout` is shared with the picker
+    /// pipeline; nearest-neighbor sampler avoids softening at sub-rect seams
     stitch_pipeline: wgpu::RenderPipeline,
     stitch_sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
     pub(super) drag_start: Option<(f64, f64)>,
-    /// Cursor in VD coords. `None` until the first CursorMoved.
+    /// Cursor in VD coords. `None` until the first CursorMoved
     pub(super) cursor_vd: Option<(f64, f64)>,
     pub(super) modifiers: Modifiers,
-    /// Topmost-first. Empty → window-mode falls back to per-monitor.
+    /// topmost-first. Empty -> window-mode falls back to per-monitor
     pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
     pub(super) mode: PickerMode,
-    /// One-shot stderr-hint flag for backends without a toplevel source.
+    /// one-shot stderr-hint flag for backends without a toplevel source
     pub(super) window_mode_hint_shown: bool,
-    /// Backend-supplied OS pointer warp (sub-pixel precise). Set by the
+    /// backend-supplied OS pointer warp (sub-pixel precise). Set by the
     /// backend after `create_picker_state`; `None` when the platform
-    /// doesn't support warping (cursor_vd still updates internally).
+    /// doesn't support warping (cursor_vd still updates internally)
     pub(crate) cursor_warp: Option<Box<dyn OsCursorWarp>>,
-    /// Magnifier source-rect side length, in source pixels. Adjusted by
-    /// scroll wheel; clamped at the input handler.
+    /// magnifier source-rect side length, in source pixels. Adjusted by
+    /// scroll wheel; clamped at the input handler
     pub(super) magnifier_viewport_pixels: u32,
-    /// Windows pending redraw. Push from input handler; drain between dispatches.
+    /// Windows pending redraw. Push from input handler; drain between dispatches
     pub(crate) dirty: Vec<usize>,
 }
 
-/// Picker sub-mode. Toggled with Space; Escape backs out to Drag.
+/// Picker sub-mode. Toggled with Space; Escape backs out to Drag
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum PickerMode {
-    /// Default: click-and-drag a rectangle.
+    /// default: click-and-drag a rectangle
     Drag,
     /// macOS-style window snap: the selection rect tracks whichever
-    /// toplevel (or monitor, in the fallback case) is under the cursor.
+    /// toplevel (or monitor, in the fallback case) is under the cursor
     Window,
 }
 
 impl PickerState {
-    /// Returns the two corners of the active selection rect after applying
+    /// returns the two corners of the active selection rect after applying
     /// modifier-key constraints (1:1 / from-center). `None` when nothing
-    /// should be highlighted (idle Drag mode, or no cursor position yet).
+    /// should be highlighted (idle Drag mode, or no cursor position yet)
     pub(super) fn current_corners(&self) -> Option<((f64, f64), (f64, f64))> {
         match self.mode {
             PickerMode::Drag => {
@@ -277,12 +278,12 @@ impl PickerState {
         }
     }
 
-    /// In window-mode, the rect to highlight under the cursor: the topmost
+    /// in window-mode, the rect to highlight under the cursor: the topmost
     /// toplevel containing the cursor, falling back to the monitor under
     /// the cursor when no toplevel matches (or when no toplevel source is
     /// available at all). Returns `None` if the cursor is outside every
     /// monitor - shouldn't happen in practice since the picker covers all
-    /// outputs, but stays safe under hot-plug races.
+    /// outputs, but stays safe under hot-plug races
     pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
         for w in &self.toplevels {
             if w.contains(cursor.0, cursor.1) {
@@ -339,42 +340,42 @@ pub(super) struct Uniforms {
     // monitor's boundary): bit 0 = left, 1 = right, 2 = top, 3 = bottom
     pub(super) edges: u32,
     // 1.0 / window physical size, used to draw a true 1-pixel border AND to
-    // convert tooltip dims between window-pixel and UV in the shader.
+    // convert tooltip dims between window-pixel and UV in the shader
     pub(super) pixel_size: [f32; 2],
-    // Tooltip: rectangular overlay near the cursor showing either the
+    // tooltip: rectangular overlay near the cursor showing either the
     // cursor's VD coords (idle) or the in-progress selection size (drag).
     // origin + size are in UV space (0..1). count is the number of glyphs
-    // active in `tooltip_glyphs` (0..16). visible=0 skips tooltip entirely.
+    // active in `tooltip_glyphs` (0..16). visible=0 skips tooltip entirely
     pub(super) tooltip_origin: [f32; 2],
     pub(super) tooltip_size: [f32; 2],
     pub(super) tooltip_count: u32,
     pub(super) tooltip_visible: u32,
     // 4 glyph ids packed per u32 (8 bits each, little-endian). Glyph id is
-    // an index into the shader's FONT table - see `encode_text` below.
+    // an index into the shader's FONT table - see `encode_text` below
     pub(super) tooltip_glyphs: [u32; 4],
-    // Physical pixels per font-bitmap pixel. CPU sets this to
+    // physical pixels per font-bitmap pixel. CPU sets this to
     // `base_logical_size * (physical_size / logical_size)` so the tooltip
     // appears at consistent apparent size across displays of different
     // scale (HiDPI / fractional / 1x). All tooltip-cell dims in the
-    // shader are derived from this.
+    // shader are derived from this
     pub(super) tooltip_font_scale: f32,
-    // Optional second text line (drag mode shows "X, Y" on line 1 + the
+    // optional second text line (drag mode shows "X, Y" on line 1 + the
     // "W x H" selection size on line 2). 0 = single-line tooltip; tooltip
-    // height contracts to one row.
+    // height contracts to one row
     pub(super) tooltip_count2: u32,
     pub(super) tooltip_glyphs2: [u32; 4],
-    // Magnifier: nearest-neighbor zoom of a few source pixels around the
+    // magnifier: nearest-neighbor zoom of a few source pixels around the
     // cursor, for pixel-precise alignment. Visible (= 1) only on the
-    // window the cursor is over; otherwise 0 and the shader skips it.
+    // window the cursor is over; otherwise 0 and the shader skips it
     pub(super) magnifier_visible: u32,
-    // Side length of the source square in source pixels (e.g. 9 → 9×9).
-    // Scroll-wheel adjusts this; CPU clamps to a sane range.
+    // side length of the source square in source pixels (e.g. 9 -> 9×9).
+    // Scroll-wheel adjusts this; CPU clamps to a sane range
     pub(super) magnifier_viewport_pixels: u32,
-    // Box position on screen, in window UV (top-left, then size).
+    // Box position on screen, in window UV (top-left, then size)
     pub(super) magnifier_origin: [f32; 2],
     pub(super) magnifier_size: [f32; 2],
     // Cursor position in *screenshot texture* pixel coords. Shader floors
-    // this to pick the center texel; offsets out from there per cell.
+    // this to pick the center texel; offsets out from there per cell
     pub(super) magnifier_cursor_px: [f32; 2],
 }
 
@@ -413,7 +414,7 @@ pub(crate) fn create_picker_state(
 ) -> Result<PickerState> {
     // wgpu handles are Arc-wrapped under the hood; cloning here yields
     // additional handles to the same instance/adapter/device/queue, letting
-    // the daemon retain its long-lived `Prewarmed` across picker invocations.
+    // the daemon retain its long-lived `Prewarmed` across picker invocations
     let instance = warmed.instance.clone();
     let adapter = warmed.adapter.clone();
     let device = warmed.device.clone();
@@ -452,9 +453,16 @@ pub(crate) fn create_picker_state(
         }
     }
 
-    // Materialize each output as a wgpu Texture (shm upload or dmabuf import).
-    // Shared with the headless stitch path - see `upload_screenshots`.
-    let (placements, screenshot_views) = upload_screenshots(&device, &queue, captures)?;
+    // materialize each output as a wgpu Texture (shm upload or dmabuf import).
+    // shared with the headless stitch path -- see `upload_screenshots`
+    let (placements, screenshot_views) = upload_screenshots(
+        &device,
+        &queue,
+        captures,
+        &stitch_pipeline,
+        &stitch_sampler,
+        &bind_group_layout,
+    )?;
 
     let mut windows: Vec<WindowState> = Vec::with_capacity(surfaces.len());
     let mut pipeline: Option<wgpu::RenderPipeline> = None;
@@ -470,7 +478,7 @@ pub(crate) fn create_picker_state(
         // SAFETY: the backend guarantees the underlying native surface
         // (wl_surface on Linux; HWND on Windows) outlives this wgpu::Surface
         // for the picker session lifetime. We never move the backend windows
-        // out from under us.
+        // out from under us
         let surface = unsafe {
             instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(display_handle),
@@ -490,7 +498,7 @@ pub(crate) fn create_picker_state(
         // prefer Mailbox: still vsynced (no tearing) but doesn't stall on
         // vblank - newest submitted frame wins. saves ~1 frame of cursor->rect
         // latency on every drag move. falls back to FIFO/AutoVsync when the
-        // compositor doesn't expose wp_presentation (rare on modern wlroots).
+        // compositor doesn't expose wp_presentation (rare on modern wlroots)
         let present_mode = if surface_caps
             .present_modes
             .contains(&wgpu::PresentMode::Mailbox)
@@ -509,7 +517,7 @@ pub(crate) fn create_picker_state(
             view_formats: vec![],
             // single-frame pipelining: the picker draws one fullscreen quad,
             // throughput is irrelevant and an extra in-flight frame is pure
-            // input lag.
+            // input lag
             desired_maximum_frame_latency: 1,
         };
         surface.configure(&device, &config);
@@ -616,16 +624,16 @@ pub(crate) fn create_picker_state(
     })
 }
 
-/// Default source-rect side for the magnifier (in source pixels). Odd
-/// so the center is a real pixel under the cursor.
+/// default source-rect side for the magnifier (in source pixels). Odd
+/// so the center is a real pixel under the cursor
 pub(super) const DEFAULT_MAGNIFIER_VIEWPORT: u32 = 9;
-/// Min/max viewport size — clamps scroll-wheel adjustments. Both are
-/// odd so center-pixel highlighting stays well-defined across the range.
+/// min/max viewport size -- clamps scroll-wheel adjustments. Both are
+/// odd so center-pixel highlighting stays well-defined across the range
 pub(super) const MIN_MAGNIFIER_VIEWPORT: u32 = 3;
 pub(super) const MAX_MAGNIFIER_VIEWPORT: u32 = 41;
 
-/// Apply the current `config` to the wgpu surface. The backend mutates
-/// `windows[idx].config` first; this picks up the change.
+/// apply the current `config` to the wgpu surface. The backend mutates
+/// `windows[idx].config` first; this picks up the change
 pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
     let win = &state.windows[idx];
     win.surface.configure(&state.device, &win.config);

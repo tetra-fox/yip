@@ -1,5 +1,5 @@
 //! Compositor-specific toplevel enumeration. Today: Hyprland over its
-//! IPC socket. Sway / KDE / etc. would land as parallel impls.
+//! IPC socket. Sway / KDE / etc. would land as parallel impls
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -11,8 +11,8 @@ use serde::Deserialize;
 
 use crate::picker::toplevels::{WindowRect, WindowSource};
 
-/// Subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
-/// logical pixels (= our VD coords). `focusHistoryID == 0` is topmost.
+/// subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
+/// logical pixels (= our VD coords). `focusHistoryID == 0` is topmost
 #[derive(Deserialize)]
 struct HyprClient {
     at: [i32; 2],
@@ -78,7 +78,7 @@ impl WindowSource for HyprlandSource {
             })
             .collect();
         // ascending focus-history id -> topmost-first. Cosmetic for tiled
-        // clients (no overlap); meaningful for floating + fullscreen.
+        // clients (no overlap); meaningful for floating + fullscreen
         paired.sort_by_key(|(id, _)| *id);
         Ok(paired.into_iter().map(|(_, r)| r).collect())
     }

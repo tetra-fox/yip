@@ -36,7 +36,7 @@ struct Uniforms {
     // source-pixel square around the cursor. Visible only on the
     // window containing the cursor.
     magnifier_visible: u32,
-    // Side of the source square in source pixels (e.g. 9 → 9×9).
+    // Side of the source square in source pixels (e.g. 9 -> 9×9).
     magnifier_viewport_pixels: u32,
     // Box position on screen, in window UV (top-left + size).
     magnifier_origin: vec2<f32>,
@@ -215,8 +215,8 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
 
 // Returns alpha=0 if the fragment is NOT covered by the magnifier; else
 // the magnifier color to draw. Nearest-neighbor by construction
-// (`textureLoad` ignores sampler filter), and the center cell — the
-// pixel directly under the cursor — gets a 1-physical-pixel red outline
+// (`textureLoad` ignores sampler filter), and the center cell -- the
+// pixel directly under the cursor -- gets a 1-physical-pixel red outline
 // so the user can see exactly which source pixel they're aiming at.
 fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     if u.magnifier_visible == 0u {
@@ -250,7 +250,7 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     var color: vec4<f32>;
     if sample_texel.x < 0.0 || sample_texel.y < 0.0 ||
         sample_texel.x >= tex_dims.x || sample_texel.y >= tex_dims.y {
-        // Outside the screenshot — show black instead of clamping
+        // Outside the screenshot -- show black instead of clamping
         // (clamping repeats the edge pixel, which is misleading).
         color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     } else {
@@ -261,7 +261,7 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     // (center pixel), per-cell grid lines, and accent grid emphasis.
     let in_cell = local_px - pixel_in_view * cell_size;
     let is_center = pixel_in_view.x == half && pixel_in_view.y == half;
-    // Center cell outline takes priority — return early so we don't
+    // Center cell outline takes priority -- return early so we don't
     // overlay grid lines on top of the red box.
     if is_center {
         if in_cell.x < 1.0 || in_cell.y < 1.0 ||
@@ -271,7 +271,7 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     }
 
     // Subtle yellow wash on cells that share a row or column with the
-    // center pixel — the "+" crosshair through the magnifier.
+    // center pixel -- the "+" crosshair through the magnifier.
     let in_accent_row = pixel_in_view.y == half;
     let in_accent_col = pixel_in_view.x == half;
     let on_accent = in_accent_row || in_accent_col;
@@ -329,7 +329,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     // Overlay tooltip first, then magnifier on top (magnifier wins
-    // overlaps — the live source pixels matter more than the duplicate
+    // overlaps -- the live source pixels matter more than the duplicate
     // cursor-coord readout).
     let tt = tooltip_color(in.uv);
     var over = base;

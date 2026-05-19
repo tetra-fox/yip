@@ -4,14 +4,14 @@ use std::str::FromStr;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 
-/// `-o -` writes the PNG to stdout. Used as a sentinel inside the path field
-/// because clap's `-o <PATH>` arg is the natural place to express it.
+/// `-o -` writes the PNG to stdout. used as a sentinel inside the path field
+/// because clap's `-o <PATH>` arg is the natural place to express it
 pub const STDOUT_SENTINEL: &str = "-";
 
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
 #[command(
     // `version` and `about` default to CARGO_PKG_VERSION /
-    // CARGO_PKG_DESCRIPTION - see Cargo.toml's `[package]` block.
+    // CARGO_PKG_DESCRIPTION -- see Cargo.toml's `[package]` block
     version,
     about,
     after_help = concat!(
@@ -22,12 +22,12 @@ pub const STDOUT_SENTINEL: &str = "-";
 )]
 pub struct Cli {
     /// region to capture. pass `x,y,width,height` for an explicit rect in
-    /// **physical pixels** (origin at the primary display's top-left;
-    /// negative x/y reach into displays to the left/above; the rect may
-    /// span multiple displays). Same units the picker tooltip shows and
-    /// the same units as the saved PNG's dimensions - so
+    /// **physical pixels** (origin at the primary display's top-left,
+    /// negative x/y reach into displays to the left/above, the rect may
+    /// span multiple displays). same units the picker tooltip shows and
+    /// the same units as the saved PNG's dimensions -- so
     /// `-r 0,0,3840,2160` on a 3840×2160 panel captures the whole panel.
-    /// Pass with no value to pick interactively. Incompatible with -d.
+    /// pass with no value to pick interactively. incompatible with -d
     #[arg(
         short, long,
         value_name = "X,Y,W,H",
@@ -41,49 +41,42 @@ pub struct Cli {
 
     /// display index, 0-based. omit to capture every display stitched into
     /// one image (the picker already spans all displays so this flag is
-    /// ignored in picker mode).
+    /// ignored in picker mode)
     #[arg(short, long)]
     pub display: Option<usize>,
 
     /// output file path, or `-` for stdout. omit when piping stdout
     /// (`awrf > foo.png`, `awrf | wl-copy --type image/png`). at
-    /// least one of -o, -c, or a piped/redirected stdout must be present -
+    /// least one of -o, -c, or a piped/redirected stdout must be present --
     /// running with no destination at an interactive terminal is an error.
     /// strftime codes are expanded against local time: `-o
     /// snap-%Y%m%d-%H%M%S.png` -> `snap-20260515-143208.png`. write `%%`
-    /// for a literal `%`. (avoid `%Q` and `%D` in path components - they
-    /// can contain `/` and split your path.) summary always goes to stderr.
+    /// for a literal `%`. (avoid `%Q` and `%D` in path components -- they
+    /// can contain `/` and split your path.) summary always goes to stderr
     #[arg(short, long)]
     pub output: Option<PathBuf>,
 
     /// copy the captured image to the system clipboard. when this is the
-    /// only destination, the PNG encode is skipped entirely - arboard
+    /// only destination, the PNG encode is skipped entirely -- arboard
     /// serves the raw RGBA from memory until awrf exits. combine with
-    /// -o (or `-o -`) to also write a file or pipe to stdout.
+    /// -o (or `-o -`) to also write a file or pipe to stdout
     #[arg(short, long)]
     pub clipboard: bool,
 }
 
 impl Cli {
-    /// Is the user asking for stdout (the `-` sentinel)?
-    pub fn output_is_stdout(&self) -> bool {
-        self.output
-            .as_deref()
-            .is_some_and(|p| p.as_os_str() == STDOUT_SENTINEL)
-    }
-
-    /// The output path as a real filesystem destination, or `None` if the
-    /// user picked stdout / clipboard-only.
+    /// the output path as a real filesystem destination, or `None` if the
+    /// user picked stdout / clipboard-only
     pub fn output_file_path(&self) -> Option<&Path> {
         self.output
             .as_deref()
             .filter(|p| p.as_os_str() != STDOUT_SENTINEL)
     }
 
-    /// True when the requested pipeline goes through `gpu_stitch` (picker,
-    /// full-desktop, explicit region). Only `-d X` skips wgpu - and only
-    /// when `-d` isn't overridden by picker mode (`-r` bare). Used by the
-    /// one-shot to decide whether to spawn the wgpu prewarm thread.
+    /// true when the requested pipeline goes through `gpu_stitch` (picker,
+    /// full-desktop, explicit region). only `-d X` skips wgpu -- and only
+    /// when `-d` isn't overridden by picker mode (`-r` bare). used by the
+    /// one-shot to decide whether to spawn the wgpu prewarm thread
     pub fn needs_wgpu(&self) -> bool {
         matches!(self.region, Some(RegionArg::Pick)) || self.display.is_none()
     }
@@ -105,13 +98,13 @@ impl FromStr for RegionArg {
     }
 }
 
-/// Explicit region in physical pixels (matches the picker tooltip and the
-/// captured PNG's dimensions). Origin (0,0) is wherever xdg-output places
+/// explicit region in physical pixels (matches the picker tooltip and the
+/// captured PNG's dimensions). origin (0,0) is wherever xdg-output places
 /// the primary display's top-left, then scaled up by the display's
-/// physical/logical ratio. Negative coordinates reach into displays
-/// positioned to the left of / above it. Width and height are unsigned
+/// physical/logical ratio. negative coordinates reach into displays
+/// positioned to the left of / above it. width and height are unsigned
 /// because a zero-or-negative-extent rect doesn't make sense as a capture
-/// target.
+/// target
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Region {
     pub x: i32,

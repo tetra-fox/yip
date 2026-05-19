@@ -2,7 +2,7 @@
 //! compositors leave us out of their window layout. Built on sctk; we
 //! hand-bind `wp_fractional_scale_v1` + `wp_viewporter` since sctk
 //! doesn't ship them. Each `run` opens its own `wl_display` connection
-//! (the daemon's capture connection is not shared) for clean teardown.
+//! (the daemon's capture connection is not shared) for clean teardown
 
 pub(super) mod toplevels;
 
@@ -74,31 +74,31 @@ use super::render::{
 use crate::NAME;
 use crate::image::Picture;
 
-/// Fractional path is preferred (zero-scale at display time);
-/// `Integer` falls back when wp_viewporter/wp_fractional_scale aren't bound.
+/// fractional path is preferred (zero-scale at display time);
+/// `Integer` falls back when wp_viewporter/wp_fractional_scale aren't bound
 enum Scaling {
     Fractional {
         viewport: WpViewport,
         _fractional: WpFractionalScaleV1,
         /// `scale × 120` (protocol's fixed-denominator encoding). `None`
-        /// until the compositor sends `preferred_scale`.
+        /// until the compositor sends `preferred_scale`
         scale_120: Option<u32>,
     },
-    /// `set_buffer_scale(ceil(physical / logical))`, compositor downsamples.
+    /// `set_buffer_scale(ceil(physical / logical))`, compositor downsamples
     Integer { scale: u32 },
 }
 
 struct Window {
     layer: LayerSurface,
     placement_index: usize,
-    /// Last surface-local logical size from a Configure event.
+    /// last surface-local logical size from a Configure event
     logical_w: u32,
     logical_h: u32,
     configured: bool,
     scaling: Scaling,
-    /// `(logical_w, logical_h, scale_120_or_0)` last applied. Used to
-    /// skip no-op Configure / PreferredScale repeats (Hyprland fires
-    /// them and we don't want to churn the swapchain).
+    /// `(logical_w, logical_h, scale_120_or_0)` last applied. used to skip
+    /// no-op Configure / PreferredScale repeats from Hyprland so we don't
+    /// pointlessly redo the surface setup
     last_applied: (u32, u32, u32),
 }
 
@@ -133,23 +133,23 @@ struct AppState {
     // hand-bound (sctk has no fractional-scale module)
     viewporter: Option<WpViewporter>,
     fractional_mgr: Option<WpFractionalScaleManagerV1>,
-    /// wlr-virtual-pointer-v1 — used by arrow-key nudges to warp the OS
+    /// wlr-virtual-pointer-v1 -- used by arrow-key nudges to warp the OS
     /// cursor with sub-pixel precision (the protocol's `motion` takes
     /// wl_fixed deltas, 24.8 fixed-point). The manager is bound at
     /// startup; the per-seat pointer is created when the seat's
-    /// keyboard capability fires (we don't track multi-seat — first
-    /// seat with a keyboard wins, matching how we set up the keyboard).
+    /// keyboard capability fires (we don't track multi-seat -- first
+    /// seat with a keyboard wins, matching how we set up the keyboard)
     virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
     virtual_pointer: Option<ZwlrVirtualPointerV1>,
 
     loop_signal: LoopSignal,
-    /// Required by `get_keyboard_with_repeat` (installs a calloop timer
-    /// for the repeat callback).
+    /// required by `get_keyboard_with_repeat` (installs a calloop timer
+    /// for the repeat callback)
     loop_handle: LoopHandle<'static, Self>,
 
     pointer: Option<ThemedPointer>,
     keyboard: Option<WlKeyboard>,
-    /// Window the pointer is over, resolved from enter/leave events.
+    /// Window the pointer is over, resolved from enter/leave events
     pointer_focus: Option<usize>,
     modifiers: Modifiers,
 
@@ -157,8 +157,8 @@ struct AppState {
     surface_to_window: HashMap<ObjectId, usize>,
 
     picker: Option<PickerState>,
-    /// What the event loop returns. LoopSignal::stop is called on the
-    /// None->Some transition.
+    /// what the event loop returns. LoopSignal::stop is called on the
+    /// None->Some transition
     outcome: Option<PickerOutcome>,
 }
 
@@ -217,8 +217,8 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
         .insert(state.loop_handle.clone())
         .map_err(|e| anyhow!("inserting WaylandSource into calloop: {e:?}"))?;
 
-    // Roundtrip until OutputState has outputs + SeatState has fired
-    // new_capability for the keyboard.
+    // roundtrip until OutputState has outputs + SeatState has fired
+    // new_capability for the keyboard
     drain_until(&mut event_loop, &mut state, |s| {
         !s.output.outputs().any(|_| true) || s.keyboard.is_none()
     })?;
@@ -283,10 +283,10 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
         });
     }
 
-    // Wait for the initial Configure on every layer surface (so we know its
+    // wait for the initial Configure on every layer surface (so we know its
     // logical size - physical size derives from that + scale). We don't wait
     // for preferred_scale; Hyprland sometimes only emits it after the first
-    // buffer commit, so it's a chicken-and-egg if we block.
+    // buffer commit, so it's a chicken-and-egg if we block
     drain_until(&mut event_loop, &mut state, |s| {
         !s.windows.iter().all(|w| w.configured) && s.outcome.is_none()
     })?;
@@ -294,7 +294,7 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
         return finish(state, &conn, o);
     }
 
-    // Build wgpu surfaces from the now-configured layer surfaces.
+    // build wgpu surfaces from the now-configured layer surfaces
     let display_handle = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
         NonNull::new(display_ptr).ok_or_else(|| anyhow!("null wl_display ptr"))?,
     ));
@@ -312,9 +312,9 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
         });
     }
 
-    // Snapshot toplevels once - the picker freezes the UI under a
+    // snapshot toplevels once - the picker freezes the UI under a
     // screenshot, so re-querying on each Space buys nothing. Missing
-    // backend -> empty list -> window-mode falls back to per-monitor.
+    // backend -> empty list -> window-mode falls back to per-monitor
     let toplevels = crate::picker::toplevels::detect()
         .and_then(|src| match src.list() {
             Ok(t) => Some(t),
@@ -334,8 +334,8 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
     state.picker = Some(picker);
     pump_dirty(&mut state);
 
-    // The third callback fires after each dispatch batch - we drain
-    // the dirty queue + handle exit there.
+    // the third callback fires after each dispatch batch - we drain
+    // the dirty queue + handle exit there
     event_loop
         .run(None, &mut state, |s| {
             if s.outcome.is_some() {
@@ -349,7 +349,7 @@ pub(crate) fn run(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Op
     finish(state, &conn, outcome)
 }
 
-/// Manually pump dispatches until `cond` flips false (initial-setup roundtrip).
+/// manually pump dispatches until `cond` flips false (initial-setup roundtrip)
 fn drain_until<F: FnMut(&AppState) -> bool>(
     event_loop: &mut EventLoop<AppState>,
     state: &mut AppState,
@@ -368,12 +368,12 @@ fn finish(
     conn: &Connection,
     outcome: PickerOutcome,
 ) -> Result<Option<Picture>> {
-    // wgpu surfaces hold refs to wl_surfaces, so drop picker before state.
+    // wgpu surfaces hold refs to wl_surfaces, so drop picker before state
     drop(state.picker.take());
     drop(state);
-    // Force-flush the queued destroy requests - otherwise they sit in the
+    // force-flush the queued destroy requests - otherwise they sit in the
     // client send buffer and Hyprland leaves the overlay on-screen until
-    // the socket close races through.
+    // the socket close races through
     let _ = conn.flush();
     match outcome {
         PickerOutcome::Continue => unreachable!("Continue never escapes route_input"),
@@ -407,8 +407,8 @@ fn route_input(state: &mut AppState, input: PickerInput) {
     }
 }
 
-/// Re-evaluate a window's physical buffer dims after a Configure or
-/// PreferredScale event. Skips all work when nothing actually changed.
+/// re-evaluate a window's physical buffer dims after a Configure or
+/// PreferredScale event. Skips all work when nothing actually changed
 fn apply_scaling_change(state: &mut AppState, idx: usize) {
     let scale_120 = match &state.windows[idx].scaling {
         Scaling::Fractional { scale_120, .. } => scale_120.unwrap_or(0),
@@ -440,8 +440,8 @@ fn apply_scaling_change(state: &mut AppState, idx: usize) {
     }
 }
 
-/// Map an xkb keysym to our picker key set. Returns `None` for keys we
-/// don't react to (so the keyboard repeat machinery doesn't waste a timer).
+/// map an xkb keysym to our picker key set. Returns `None` for keys we
+/// don't react to (so the keyboard repeat machinery doesn't waste a timer)
 fn map_keysym(sym: Keysym) -> Option<PickerKey> {
     match sym {
         Keysym::Escape => Some(PickerKey::Escape),
@@ -453,8 +453,6 @@ fn map_keysym(sym: Keysym) -> Option<PickerKey> {
         _ => None,
     }
 }
-
-// ===== sctk trait impls =====
 
 impl CompositorHandler for AppState {
     fn scale_factor_changed(
@@ -515,10 +513,10 @@ impl SeatHandler for AppState {
     ) {
         match capability {
             Capability::Pointer if self.pointer.is_none() => {
-                // Themed pointer so we can set the crosshair cursor while in
+                // themed pointer so we can set the crosshair cursor while in
                 // the picker. `wp_cursor_shape_v1` is the fast path (just send
                 // an enum); the legacy fallback loads a cursor image into
-                // `cursor_surface` from `XCURSOR_THEME`.
+                // `cursor_surface` from `XCURSOR_THEME`
                 let cursor_surface = self.compositor.create_surface(qh);
                 match self.seat.get_pointer_with_theme(
                     qh,
@@ -537,7 +535,7 @@ impl SeatHandler for AppState {
                 // sctk uses `press_key` for the *initial* press; the timer
                 // callback handles every subsequent repeat. Both route the
                 // same PickerInput::KeyPressed, so arrow nudges keep firing
-                // as long as the key is held.
+                // as long as the key is held
                 let loop_handle = self.loop_handle.clone();
                 if let Ok(k) = self.seat.get_keyboard_with_repeat(
                     qh,
@@ -552,11 +550,11 @@ impl SeatHandler for AppState {
                 ) {
                     self.keyboard = Some(k);
                 }
-                // Same seat gets the virtual pointer used for arrow-key
+                // same seat gets the virtual pointer used for arrow-key
                 // nudges. If the compositor doesn't expose
-                // wlr-virtual-pointer-v1 (KDE/GNOME), we silently skip —
+                // wlr-virtual-pointer-v1 (KDE/GNOME), we silently skip --
                 // the picker still works; the OS cursor just won't
-                // follow arrow keys.
+                // follow arrow keys
                 if self.virtual_pointer.is_none()
                     && let Some(mgr) = &self.virtual_pointer_mgr
                 {
@@ -618,7 +616,7 @@ impl KeyboardHandler for AppState {
     }
     // sctk 0.20 split repeat_key out of press_key. We treat them identically
     // (every repeat fires our regular key handler) so arrow-key nudging keeps
-    // firing at the compositor's repeat rate while held.
+    // firing at the compositor's repeat rate while held
     fn repeat_key(
         &mut self,
         _: &Connection,
@@ -676,9 +674,9 @@ impl PointerHandler for AppState {
                 PointerEventKind::Enter { .. } => {
                     let Some(idx) = win_idx else { continue };
                     self.pointer_focus = Some(idx);
-                    // Per wayland spec the cursor must be (re)set on every
+                    // per wayland spec the cursor must be (re)set on every
                     // enter event - the compositor resets it back to the
-                    // default whenever the pointer crosses surfaces.
+                    // default whenever the pointer crosses surfaces
                     if let Some(p) = self.pointer.as_ref()
                         && let Err(e) = p.set_cursor(conn, CursorIcon::Crosshair)
                     {
@@ -722,12 +720,12 @@ impl PointerHandler for AppState {
                     if self.pointer_focus.is_none() {
                         continue;
                     }
-                    // Prefer high-res `value120` (120 units per logical
+                    // prefer high-res `value120` (120 units per logical
                     // notch); fall back to the deprecated `discrete`
                     // count, then to absolute (continuous) scroll where
                     // we only care about direction. Wayland's positive
                     // = scroll-down, so negate to get "up = +1" which
-                    // we map downstream to "zoom in / fewer pixels".
+                    // we map downstream to "zoom in / fewer pixels"
                     let steps = if vertical.value120 != 0 {
                         -vertical.value120 / 120
                     } else if vertical.discrete != 0 {
@@ -748,7 +746,7 @@ impl PointerHandler for AppState {
 }
 
 /// Surface-local logical coords -> VD coords (compositor logical pixels,
-/// virtual-desktop origin) by adding the output's logical_origin.
+/// virtual-desktop origin) by adding the output's logical_origin
 fn send_pointer_moved(state: &mut AppState, window: usize, surface_x: f64, surface_y: f64) {
     let Some(picker) = state.picker.as_ref() else {
         return;
@@ -774,7 +772,7 @@ impl LayerShellHandler for AppState {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
-        // sctk already ack_configure'd before calling us.
+        // sctk already ack_configure'd before calling us
         let layer_id = layer.wl_surface().id();
         let Some(idx) = self
             .windows
@@ -799,7 +797,7 @@ impl ProvidesRegistryState for AppState {
 
 // wp_fractional_scale_v1 -> PreferredScale (sctk doesn't ship a handler).
 // The proxy's user-data is the window index, so the dispatch can resolve
-// without an ObjectId lookup.
+// without an ObjectId lookup
 impl Dispatch<WpFractionalScaleV1, usize> for AppState {
     fn event(
         state: &mut Self,
@@ -837,28 +835,28 @@ delegate_layer!(AppState);
 delegate_registry!(AppState);
 delegate_shm!(AppState);
 
-// Factory globals never emit events.
+// factory globals never emit events
 delegate_noop!(AppState: WpViewporter);
 delegate_noop!(AppState: WpViewport);
 delegate_noop!(AppState: WpFractionalScaleManagerV1);
 // virtual-pointer protocol: server emits no events at the manager OR
-// the per-pointer object.
+// the per-pointer object
 delegate_noop!(AppState: ZwlrVirtualPointerManagerV1);
 delegate_noop!(AppState: ZwlrVirtualPointerV1);
 
-/// Backend impl of [`OsCursorWarp`] that drives the OS pointer via
+/// backend impl of [`OsCursorWarp`] that drives the OS pointer via
 /// wlr-virtual-pointer-v1's `motion` request. f64 deltas land as
 /// wl_fixed_t on the wire (24.8 fixed-point, ~1/256 logical pixel
 /// resolution), so sub-pixel-precise arrow nudges on HiDPI hit exact
-/// pixel positions — the compositor's Motion echo then matches
-/// `cursor_vd` and no echo suppression is needed.
+/// pixel positions -- the compositor's Motion echo then matches
+/// `cursor_vd` and no echo suppression is needed
 struct WaylandWarp {
     vp: ZwlrVirtualPointerV1,
 }
 
 impl OsCursorWarp for WaylandWarp {
     fn warp_relative(&self, dx_logical: f64, dy_logical: f64) {
-        // Time is monotonic-ms per protocol; we don't have a real clock
+        // time is monotonic-ms per protocol; we don't have a real clock
         // here and the compositor doesn't require it for motion, so 0
         // is fine. (sway/Hyprland ignore the field for relative motion.)
         self.vp.motion(0, dx_logical, dy_logical);

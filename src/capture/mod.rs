@@ -1,5 +1,5 @@
-//! Screen capture abstraction. Backends impl [`Capturer`] under
-//! [`wayland`] (and future `windows`); core code talks to the trait.
+//! screen capture abstraction. backends impl [`Capturer`] under
+//! [`wayland`] (and future `windows`). core code talks to the trait
 
 use anyhow::Result;
 
@@ -13,11 +13,11 @@ pub mod dmabuf;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
-/// Backend-neutral output metadata in compositor logical (VD) pixels.
+/// backend-neutral output metadata in compositor logical (VD) pixels
 #[derive(Clone, Debug)]
 pub struct OutputInfo {
-    /// Stable per-session opaque id. (Wayland: `wl_registry` global_name.
-    /// Windows: `HMONITOR` cast.) Don't compare across backends or persist.
+    /// stable per-session opaque id. (Wayland: `wl_registry` global_name.
+    /// Windows: `HMONITOR` cast.) don't compare across backends or persist
     pub id: u64,
     pub name: Option<String>,
     pub logical_x: i32,
@@ -26,23 +26,23 @@ pub struct OutputInfo {
     pub logical_height: i32,
 }
 
-/// Enumerate + capture outputs. `&mut self` so the impl can own its
-/// event queue / capture session / etc. behind the trait.
+/// enumerate + capture outputs. `&mut self` so the impl can own its
+/// event queue / capture session / etc. behind the trait
 pub trait Capturer {
-    /// Currently-ready outputs. Re-read per request for hot-plug.
+    /// currently-ready outputs. re-read per request for hot-plug
     fn ready_outputs(&mut self) -> Vec<OutputInfo>;
 
-    /// Whether [`Self::capture_all`] can take the zero-copy path. Reserved
-    /// for callers that want to skip the dmabuf attempt (e.g. profiling).
+    /// whether [`Self::capture_all`] can take the zero-copy path. reserved
+    /// for callers that want to skip the dmabuf attempt (e.g. profiling)
     #[allow(dead_code)]
     fn dmabuf_available(&self) -> bool;
 
-    /// SHM-only capture path. Slower than dmabuf but always available.
-    /// Used by `-d X` (no GPU readback needed - already CPU-side bytes).
+    /// SHM-only capture path. slower than dmabuf but always available.
+    /// used by `-d X` (no GPU readback needed -- already CPU-side bytes)
     fn capture_shm(&mut self, outputs: &[OutputInfo]) -> Result<Vec<Picture>>;
 
-    /// Dmabuf-preferred with shm fallback. `warmed` is needed to query
-    /// the vulkan adapter's supported dmabuf modifiers.
+    /// dmabuf-preferred with shm fallback. `warmed` is needed to query
+    /// the vulkan adapter's supported dmabuf modifiers
     fn capture_all(
         &mut self,
         outputs: &[OutputInfo],

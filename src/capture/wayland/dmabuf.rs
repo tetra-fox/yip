@@ -7,7 +7,7 @@
 //! Falls back transparently: on any negotiation hiccup (no dmabuf-v1, multi-
 //! GPU layout, no compositor/driver (fourcc, modifier) overlap, allocation
 //! failure, multi-plane formats, compositor rejects the dmabuf at capture
-//! time) this returns `Ok(None)` and the caller retries via the shm path.
+//! time) this returns `Ok(None)` and the caller retries via the shm path
 
 use std::os::fd::{AsFd, OwnedFd};
 
@@ -27,26 +27,26 @@ use crate::capture::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dm
 
 use super::{Bindings, WaylandOutput, SessionState, State};
 
-/// Per-output result of a successful dmabuf capture. Pairs the dmabuf handle
+/// per-output result of a successful dmabuf capture. Pairs the dmabuf handle
 /// (owns the fd + keeps the gbm BO alive) with the frame's effective transform
-/// so the picker can flip y-inverted captures the same way the shm path does.
+/// so the picker can flip y-inverted captures the same way the shm path does
 pub struct DmabufCapture {
     pub handle: DmabufHandle,
     pub y_invert: bool,
 }
 
-/// In-flight capture session keyed by `output.global_name`. Held in a Vec
-/// alongside the source/session proxies the dmabuf path destroys at teardown.
+/// in-flight capture session keyed by `output.global_name`. Held in a Vec
+/// alongside the source/session proxies the dmabuf path destroys at teardown
 type CaptureSession = (u32, ExtImageCaptureSourceV1, ExtImageCopyCaptureSessionV1);
 
 impl Bindings {
-    /// Whether the compositor exposed linux-dmabuf-v1 at setup time. Cheap;
-    /// callers use this to decide whether to even try `capture_outputs_dmabuf`.
+    /// whether the compositor exposed linux-dmabuf-v1 at setup time. Cheap;
+    /// callers use this to decide whether to even try `capture_outputs_dmabuf`
     pub fn dmabuf_available(&self) -> bool {
         self.linux_dmabuf.is_some()
     }
 
-    /// Capture every output into a freshly-allocated dmabuf. All-or-nothing:
+    /// capture every output into a freshly-allocated dmabuf. All-or-nothing:
     /// if the compositor doesn't advertise dmabuf for every requested output,
     /// or if any gbm allocation fails, returns `Ok(None)` so the caller can
     /// fall back to [`Self::capture_outputs`] (shm). Hard errors (protocol
@@ -55,7 +55,7 @@ impl Bindings {
     /// `driver_modifiers` queries the vulkan driver's supported modifier
     /// list for a given DRM fourcc - passed in rather than computed inside
     /// because we don't have a wgpu Device handle here. Implementation:
-    /// see `crate::capture::dmabuf::driver_supported_modifiers`.
+    /// see `crate::capture::dmabuf::driver_supported_modifiers`
     pub fn capture_outputs_dmabuf(
         &self,
         outputs: &[WaylandOutput],
@@ -67,9 +67,9 @@ impl Bindings {
             return Ok(None);
         };
 
-        // Phase 1: negotiate. Open sessions, await Done on each, collect each
+        // phase 1: negotiate. Open sessions, await Done on each, collect each
         // session's (dmabuf_device, dmabuf_formats). Identical shape to the
-        // shm path so the teardown semantics line up.
+        // shm path so the teardown semantics line up
         let mut sessions = Vec::with_capacity(outputs.len());
         for info in outputs {
             let id = info.global_name;
@@ -92,10 +92,10 @@ impl Bindings {
             }
         }
 
-        // Decide whether every session can go dmabuf. Single dev_t across all
+        // decide whether every session can go dmabuf. Single dev_t across all
         // outputs (shared GPU on a typical desktop); pick one (fourcc,
         // modifier-intersection) per session by intersecting the compositor's
-        // advertised list with what the driver supports.
+        // advertised list with what the driver supports
         let mut chosen: Vec<(u64, u32, Vec<u64>)> = Vec::with_capacity(sessions.len());
         let mut common_dev: Option<u64> = None;
         for (id, _, _) in &sessions {
@@ -107,7 +107,7 @@ impl Bindings {
                 && prev != dev
             {
                 // multi-GPU layout; for v1 we punt to shm rather than try to
-                // import dmabufs from a different render node into wgpu's gpu.
+                // import dmabufs from a different render node into wgpu's gpu
                 return Ok(self.dmabuf_negotiation_teardown(sessions, state, event_queue));
             }
             common_dev = Some(dev);
@@ -149,9 +149,9 @@ impl Bindings {
             chosen.push((dev, fourcc, mods));
         }
 
-        // Phase 2: allocate + attach + capture. Build per-output dmabufs via
+        // phase 2: allocate + attach + capture. Build per-output dmabufs via
         // gbm, wrap as wl_buffer via linux-dmabuf params, attach to a frame,
-        // fire capture.
+        // fire capture
         let dev = common_dev.expect("at least one session implies a dev_t");
         let allocator = match DmabufAllocator::from_dev_t(dev) {
             Ok(a) => a,
@@ -172,7 +172,7 @@ impl Bindings {
             // dup of the gbm bo's fd, kept for the dmabuf import path. gbm's
             // fd() dups each call; the gbm BO itself is dropped after we
             // extract this fd because dmabuf memory is kernel-refcounted via
-            // the fds, not via the BO's userspace bookkeeping.
+            // the fds, not via the BO's userspace bookkeeping
             fd_for_import: OwnedFd,
             buffer: wl_buffer::WlBuffer,
             frame: ExtImageCopyCaptureFrameV1,
@@ -238,7 +238,7 @@ impl Bindings {
             // kernel-level refcounts to the same memory. Dropping the BO
             // closes its internal fd; the memory stays alive via the other
             // refs and is freed when the last fd closes (after wgpu drops
-            // the imported texture and our drop_cb calls vkFreeMemory).
+            // the imported texture and our drop_cb calls vkFreeMemory)
             drop(bo);
 
             let frame = session.create_frame(&self.qh, *id);
@@ -285,7 +285,7 @@ impl Bindings {
             }
         }
 
-        // Phase 3: await Ready on every frame.
+        // phase 3: await Ready on every frame
         while per_capture.iter().any(|p| {
             let s = &state.sessions[&p.id];
             !s.ready && s.failed.is_none()
@@ -294,7 +294,7 @@ impl Bindings {
         }
         // capture-side failure (compositor rejected our dmabuf) is recoverable
         // - tear down and let the caller fall back to shm. only protocol-level
-        // failures bail.
+        // failures bail
         for p in &per_capture {
             if let Some(reason) = state.sessions[&p.id].failed {
                 eprintln!(
@@ -311,8 +311,8 @@ impl Bindings {
             }
         }
 
-        // Consume per_capture by value, moving each bo + fd into a DmabufHandle
-        // and destroying its frame/buffer along the way.
+        // consume per_capture by value, moving each bo + fd into a DmabufHandle
+        // and destroying its frame/buffer along the way
         let mut results: Vec<DmabufCapture> = Vec::with_capacity(per_capture.len());
         for p in per_capture {
             let y_invert = matches!(
@@ -345,10 +345,10 @@ impl Bindings {
         Ok(Some(results))
     }
 
-    /// Teardown helper used by the dmabuf path when negotiation rejects the
+    /// teardown helper used by the dmabuf path when negotiation rejects the
     /// dmabuf attempt and we want to fall back to shm. Destroys the sessions
     /// + sources and clears the session map; the caller will re-create them
-    /// in the shm path.
+    /// in the shm path
     fn dmabuf_negotiation_teardown(
         &self,
         sessions: Vec<CaptureSession>,

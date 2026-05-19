@@ -7,10 +7,10 @@ use crate::cli::Cli;
 use super::transport;
 use super::{Request, Response, read_msg, write_msg};
 
-/// Try to dispatch through a running daemon. Returns `Ok(Some(exit_code))` if
+/// try to dispatch through a running daemon. returns `Ok(Some(exit_code))` if
 /// the daemon handled the request, `Ok(None)` if no daemon is reachable (caller
 /// should fall back to in-process), or `Err` on protocol/transport failure
-/// after a connection was established.
+/// after a connection was established
 pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
     let Ok(mut stream) = transport::connect() else {
         return Ok(None);

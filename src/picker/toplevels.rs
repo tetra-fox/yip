@@ -1,16 +1,16 @@
-//! Backend-agnostic toplevel enumeration. No portable wayland protocol
+//! backend-agnostic toplevel enumeration. No portable wayland protocol
 //! gives window bounds, so each backend glues to its compositor (or host
-//! OS) - see [`super::wayland::toplevels`] for the Hyprland impl.
+//! OS) - see [`super::wayland::toplevels`] for the Hyprland impl
 
 use anyhow::Result;
 
-/// One window's footprint in compositor VD (logical) pixels.
+/// one window's footprint in compositor VD (logical) pixels
 #[derive(Clone, Debug)]
 pub(crate) struct WindowRect {
     /// `(x, y, width, height)`. Width/height > 0.
     pub vd_rect: (f64, f64, f64, f64),
     /// Wayland app_id / X11 WM_CLASS / Win32 window class. Reserved for
-    /// the planned hover tooltip; hit-test only uses `vd_rect` today.
+    /// the planned hover tooltip; hit-test only uses `vd_rect` today
     #[allow(dead_code)]
     pub app_id: String,
     #[allow(dead_code)]
@@ -24,16 +24,16 @@ impl WindowRect {
     }
 }
 
-/// Backends return visible toplevels in **z-order, topmost first** -
-/// hit-tests pick the first match.
+/// backends return visible toplevels in **z-order, topmost first** -
+/// hit-tests pick the first match
 pub(crate) trait WindowSource {
-    /// Called once at picker entry (picker freezes the UI under a
-    /// screenshot, so re-querying mid-session would be pointless).
+    /// called once at picker entry (picker freezes the UI under a
+    /// screenshot, so re-querying mid-session would be pointless)
     fn list(&self) -> Result<Vec<WindowRect>>;
 }
 
-/// Returns `None` when no backend matches - window-mode then silently
-/// degrades to per-monitor fallback.
+/// returns `None` when no backend matches - window-mode then silently
+/// degrades to per-monitor fallback
 pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
     #[cfg(target_os = "linux")]
     {

@@ -13,9 +13,9 @@ pub struct Picture {
     pub height: u32,
 }
 
-/// Where to send the PNG bytes. `Stdout` writes them to the process's stdout
-/// (binary-safe; the summary line is redirected to stderr in that case).
-/// `File` writes to disk.
+/// where to send the PNG bytes. `Stdout` writes them to the process's stdout
+/// (binary-safe. the summary line is redirected to stderr in that case).
+/// `File` writes to disk
 #[derive(Clone, Debug)]
 pub enum Destination {
     Stdout,
@@ -30,8 +30,8 @@ impl Destination {
         }
     }
 
-    /// Resolve the user's CLI flags into the effective output destination:
-    /// - `awrf`             -> stdout (default; pipes-friendly)
+    /// resolve the user's CLI flags into the effective output destination:
+    /// - `awrf`             -> stdout (default, pipes-friendly)
     /// - `awrf -o -`        -> stdout (explicit)
     /// - `awrf -o foo.png`  -> file
     /// - `awrf -c`          -> clipboard only (returns `None` here)
@@ -47,8 +47,8 @@ impl Destination {
     }
 }
 
-/// Encode `picture` as PNG into `writer`. Caller picks the writer (file,
-/// stdout lock, in-memory `Vec<u8>` for the daemon's binary IPC payload).
+/// encode `picture` as PNG into `writer`. caller picks the writer (file,
+/// stdout lock, in-memory `Vec<u8>` for the daemon's binary IPC payload)
 pub fn write_png<W: Write>(picture: &Picture, writer: W) -> Result<()> {
     let mut header = Header::new();
     header
@@ -58,9 +58,9 @@ pub fn write_png<W: Write>(picture: &Picture, writer: W) -> Result<()> {
         .set_color(ColorType::TruecolorAlpha, 8)
         .map_err(|e| anyhow!("mtpng header color: {e}"))?;
 
-    // Fast compression - screenshots are not archival; the ~15% size bump
+    // fast compression -- screenshots are not archival. the ~15% size bump
     // over the default level pays back ~3x in encode time, and mtpng then
-    // parallelizes that across all cores on top.
+    // parallelizes that across all cores on top
     let mut options = Options::new();
     options
         .set_compression_level(mtpng::CompressionLevel::Fast)
@@ -82,7 +82,7 @@ pub fn save_png(picture: &Picture, path: &Path) -> Result<()> {
     write_png(picture, BufWriter::new(file))
 }
 
-/// Hand `picture`'s raw RGBA bytes to the system clipboard via arboard.
+/// hand `picture`'s raw RGBA bytes to the system clipboard via arboard
 pub fn copy_to_clipboard(picture: &Picture) -> Result<()> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| anyhow!("clipboard init: {e}"))?;
     clipboard
@@ -95,11 +95,11 @@ pub fn copy_to_clipboard(picture: &Picture) -> Result<()> {
     Ok(())
 }
 
-/// Send `picture` to its destinations. The PNG bytes go to `output` (file
-/// path or stdout); the clipboard set is independent. `stdout_writer` is
-/// only consumed on `Destination::Stdout` - one-shot passes a locked
+/// send `picture` to its destinations. the PNG bytes go to `output` (file
+/// path or stdout). the clipboard set is independent. `stdout_writer` is
+/// only consumed on `Destination::Stdout` -- one-shot passes a locked
 /// stdout, the daemon passes a `&mut Vec<u8>` so the bytes can ride back
-/// through IPC.
+/// through IPC
 pub fn write_outputs<W: Write>(
     picture: &Picture,
     output: Option<&Destination>,
@@ -117,8 +117,8 @@ pub fn write_outputs<W: Write>(
     Ok(())
 }
 
-/// Human-readable summary of what `write_outputs` produced - goes to stdout
-/// (or stderr when stdout is the PNG byte stream).
+/// human-readable summary of what `write_outputs` produced -- goes to stdout
+/// (or stderr when stdout is the PNG byte stream)
 pub fn output_summary(picture: &Picture, output: Option<&Destination>, clipboard: bool) -> String {
     let dims = format!("{}x{}", picture.width, picture.height);
     match (output, clipboard) {

@@ -32,7 +32,7 @@ use crate::image::Picture;
 use crate::picker::OutputCapture;
 use crate::picker::render::Prewarmed;
 
-/// Event-queue state. Module-private — outside callers use [`WaylandCapturer`].
+/// event-queue state. Module-private -- outside callers use [`WaylandCapturer`]
 #[derive(Default)]
 pub(super) struct State {
     pub(super) sessions: HashMap<u32, SessionState>,
@@ -41,8 +41,8 @@ pub(super) struct State {
 }
 
 impl State {
-    /// Fully-advertised outputs (wl_output Done + non-zero xdg_output size),
-    /// sorted by global_name for stable order.
+    /// fully-advertised outputs (wl_output Done + non-zero xdg_output size),
+    /// sorted by global_name for stable order
     pub(super) fn ready_outputs(&self) -> Vec<WaylandOutput> {
         let mut o: Vec<WaylandOutput> = self
             .outputs
@@ -61,10 +61,10 @@ pub(super) struct SessionState {
     pub(super) height: u32,
     pub(super) formats: Vec<wl_shm::Format>,
     /// `(fourcc, modifiers)` from compositor `DmabufFormat` events.
-    /// Empty → dmabuf path unavailable.
+    /// Empty -> dmabuf path unavailable
     pub(super) dmabuf_formats: Vec<(u32, Vec<u64>)>,
     /// dev_t of the DRM node the compositor wants us to allocate on
-    /// (decoded from `DmabufDevice`'s byte payload).
+    /// (decoded from `DmabufDevice`'s byte payload)
     pub(super) dmabuf_device: Option<u64>,
     pub(super) done: bool,
     pub(super) transform: Option<wl_output::Transform>,
@@ -72,9 +72,9 @@ pub(super) struct SessionState {
     pub(super) failed: Option<FailureReason>,
 }
 
-/// Module-private mirror of [`crate::capture::OutputInfo`] that also
+/// module-private mirror of [`crate::capture::OutputInfo`] that also
 /// holds the live wl_output / xdg_output proxies. Project to neutral
-/// via [`WaylandOutput::to_neutral`].
+/// via [`WaylandOutput::to_neutral`]
 #[derive(Clone)]
 pub(super) struct WaylandOutput {
     pub(super) global_name: u32,
@@ -84,8 +84,8 @@ pub(super) struct WaylandOutput {
     pub(super) logical_width: i32,
     pub(super) logical_height: i32,
     pub(super) output: wl_output::WlOutput,
-    /// Held to keep the xdg_output proxy alive; events flow into
-    /// `logical_*` via Dispatch.
+    /// held to keep the xdg_output proxy alive; events flow into
+    /// `logical_*` via Dispatch
     #[allow(dead_code)]
     xdg_output: ZxdgOutputV1,
     done: bool,
@@ -120,22 +120,22 @@ impl WaylandOutput {
     }
 }
 
-/// Owned handles to the compositor globals we need. Module-private -
-/// callers go through [`WaylandCapturer`].
+/// owned handles to the compositor globals we need. Module-private -
+/// callers go through [`WaylandCapturer`]
 struct Bindings {
     pub(super) shm: wl_shm::WlShm,
     pub(super) source_mgr: ExtOutputImageCaptureSourceManagerV1,
     pub(super) capture_mgr: ExtImageCopyCaptureManagerV1,
-    /// `None` if the compositor doesn't expose linux-dmabuf-v1 (→ shm only).
+    /// `None` if the compositor doesn't expose linux-dmabuf-v1 (-> shm only)
     pub(super) linux_dmabuf: Option<ZwpLinuxDmabufV1>,
     pub(super) qh: QueueHandle<State>,
 }
 
 /// Wayland [`crate::capture::Capturer`]. Owns the connection, event queue,
-/// protocol handles, and per-output state behind the trait.
+/// protocol handles, and per-output state behind the trait
 pub struct WaylandCapturer {
     // sctk globals Arc-hold this; must outlive the event queue, so just
-    // own it here. Not directly dispatched against.
+    // own it here. Not directly dispatched against
     _conn: Connection,
     bindings: Bindings,
     state: State,
@@ -143,7 +143,7 @@ pub struct WaylandCapturer {
 }
 
 impl WaylandCapturer {
-    /// Connect, bind globals, and roundtrip until outputs are advertised.
+    /// connect, bind globals, and roundtrip until outputs are advertised
     pub fn new() -> Result<Self> {
         let conn = Connection::connect_to_env()
             .context("WAYLAND_DISPLAY not set or compositor unreachable")?;
@@ -156,8 +156,8 @@ impl WaylandCapturer {
         })
     }
 
-    /// Neutral id → wayland record. Errors on stale ids (hot-unplug between
-    /// `ready_outputs` and capture).
+    /// neutral id -> wayland record. Errors on stale ids (hot-unplug between
+    /// `ready_outputs` and capture)
     fn resolve(&self, outputs: &[OutputInfo]) -> Result<Vec<WaylandOutput>> {
         outputs
             .iter()
@@ -227,7 +227,7 @@ impl crate::capture::Capturer for WaylandCapturer {
             return Ok(outputs
                 .iter()
                 .zip(dmabufs)
-                .map(|(info, cap)| OutputCapture::from_dmabuf(info, cap.handle))
+                .map(|(info, cap)| OutputCapture::from_dmabuf(info, cap.handle, cap.y_invert))
                 .collect());
         }
 
@@ -249,8 +249,8 @@ impl crate::capture::Capturer for WaylandCapturer {
     }
 }
 
-/// Bind globals + roundtrip until every wl_output has its xdg-output
-/// layout. Outputs are then accessible via [`State::ready_outputs`].
+/// bind globals + roundtrip until every wl_output has its xdg-output
+/// layout. Outputs are then accessible via [`State::ready_outputs`]
 fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<State>)> {
     let (globals, mut event_queue) = registry_queue_init::<State>(conn)?;
     let qh = event_queue.handle();
@@ -270,7 +270,7 @@ fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<State>)> {
     // v3 gives us `add(fd, plane, offset, stride, mod_hi, mod_lo)` + the
     // (deprecated since v4) per-device format/modifier events we don't need
     // here - the per-session DmabufFormat/DmabufDevice events tell us what
-    // we want. Optional: missing dmabuf-v1 just means we use the shm path.
+    // we want. Optional: missing dmabuf-v1 just means we use the shm path
     let linux_dmabuf: Option<ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=4, ()).ok();
     let xdg_output_mgr: ZxdgOutputManagerV1 = globals.bind(&qh, 1..=3, ()).context(
         "compositor does not expose xdg-output-unstable-v1 (needed for accurate \
@@ -334,8 +334,7 @@ fn bind_outputs(
     Ok(())
 }
 
-
-// === wayland dispatch glue ===
+// sctk doesn't ship dispatch impls for these protocols, so they live here
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
@@ -352,7 +351,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
             {
                 // monitor hot-plugged. bind it now so subsequent captures
                 // include it; ready_outputs() will filter it out until the
-                // wl_output.done + xdg_output.logical_size events arrive.
+                // wl_output.done + xdg_output.logical_size events arrive
                 let output = registry.bind::<wl_output::WlOutput, _, _>(name, 4, qh, name);
                 if let Some(mgr) = state.xdg_output_mgr.as_ref() {
                     let xdg_output = mgr.get_xdg_output(&output, qh, name);
@@ -411,7 +410,7 @@ delegate_noop!(State: ignore ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: ignore ZxdgOutputManagerV1);
 // linux-dmabuf-v1 sends per-device Format/Modifier events we ignore (the
 // per-session DmabufFormat events are what we use); create_params is the
-// only request we make, plus create_immed on the resulting params object.
+// only request we make, plus create_immed on the resulting params object
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);
 
 impl Dispatch<ZwpLinuxBufferParamsV1, ()> for State {
@@ -424,7 +423,7 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         // we use create_immed which is synchronous; Created/Failed events
-        // would only fire on the async create() path we don't take.
+        // would only fire on the async create() path we don't take
     }
 }
 
@@ -478,7 +477,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
             }
             ext_image_copy_capture_session_v1::Event::DmabufDevice { device } => {
                 // device is a packed dev_t (u64 on linux). may be shorter on
-                // hypothetical platforms; only accept the expected 8-byte form.
+                // hypothetical platforms; only accept the expected 8-byte form
                 if let Ok(arr) = <[u8; 8]>::try_from(device.as_slice()) {
                     s.dmabuf_device = Some(u64::from_ne_bytes(arr));
                 }

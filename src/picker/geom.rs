@@ -6,9 +6,9 @@ pub(super) struct LocalSelection {
     pub(super) edges_mask: u32,
 }
 
-/// Modifier-key state. Each backend populates this from its native
+/// modifier-key state. Each backend populates this from its native
 /// keyboard-modifier events and feeds it through
-/// [`super::input::PickerInput::Modifiers`].
+/// [`super::input::PickerInput::Modifiers`]
 #[derive(Copy, Clone, Default, PartialEq)]
 pub(crate) struct Modifiers {
     pub(crate) shift: bool,
@@ -16,7 +16,7 @@ pub(crate) struct Modifiers {
     pub(crate) alt: bool,
 }
 
-/// Resolve the two corners of the selection rect from `drag_start` (where the
+/// resolve the two corners of the selection rect from `drag_start` (where the
 /// user pressed mouse-down) and `drag_raw_end` (the cursor's current position
 /// in VD coords) under the active modifiers:
 ///
@@ -30,7 +30,7 @@ pub(crate) struct Modifiers {
 /// `ctrl` (translate) is applied upstream before this is called.
 ///
 /// Returned corners are arbitrary (caller takes min/max), so consumers like
-/// [`local_uv_for_selection`] don't need to know about modifiers.
+/// [`local_uv_for_selection`] don't need to know about modifiers
 pub(crate) fn selection_corners(
     drag_start: (f64, f64),
     drag_raw_end: (f64, f64),
@@ -43,7 +43,7 @@ pub(crate) fn selection_corners(
         // axis-of-larger-magnitude wins; the other axis matches its length.
         // signum_or_one keeps a sensible direction when the user drags purely
         // along one axis (zero on the other) - fall back to +1 instead of 0
-        // so the square has nonzero extent on both sides.
+        // so the square has nonzero extent on both sides
         let signum_or_one = |v: f64| if v == 0.0 { 1.0 } else { v.signum() };
         let abs_dx = dx.abs();
         let abs_dy = dy.abs();

@@ -41,21 +41,21 @@ use gbm::{BufferObject, BufferObjectFlags, Device as GbmDevice};
 // caller (wayland.rs) extracts fds from it and drops it before constructing
 // a `DmabufHandle`. See the note on `DmabufHandle` about kernel refcounts.
 
-/// `DRM_FORMAT_MOD_INVALID` - "no explicit modifier; driver picks".
+/// `DRM_FORMAT_MOD_INVALID` -- "no explicit modifier, driver picks"
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-/// `DRM_FORMAT_MOD_LINEAR == 0`.
+/// `DRM_FORMAT_MOD_LINEAR == 0`
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
-/// Owned, ready-to-import description of a dmabuf the compositor has written
+/// owned, ready-to-import description of a dmabuf the compositor has written
 /// into. `fd` is consumed by `import_to_wgpu` (passed into `vkAllocateMemory`
 /// which takes ownership on success).
 ///
-/// No gbm BufferObject is held here. Dmabufs are kernel-refcounted via their
-/// fds; once we extract a fd from the BO at allocation time, the BO's
-/// userspace bookkeeping is irrelevant to memory liveness. The compositor's
+/// no gbm BufferObject is held here. dmabufs are kernel-refcounted via their
+/// fds. once we extract a fd from the BO at allocation time, the BO's
+/// userspace bookkeeping is irrelevant to memory liveness. the compositor's
 /// wl_buffer dup keeps the memory alive across the capture, then this `fd`
 /// keeps it alive until `vkAllocateMemory` consumes it, then Vulkan's
-/// internal fd keeps it alive until the wgpu texture is dropped.
+/// internal fd keeps it alive until the wgpu texture is dropped
 pub struct DmabufHandle {
     pub fd: OwnedFd,
     pub width: u32,
@@ -79,18 +79,18 @@ impl std::fmt::Debug for DmabufHandle {
     }
 }
 
-/// gbm allocator pinned to a specific DRM render node. Built once per
-/// capturer; cheap to keep around across captures.
+/// gbm allocator pinned to a specific DRM render node. built once per
+/// capturer. cheap to keep around across captures
 pub struct Allocator {
     gbm: GbmDevice<std::fs::File>,
 }
 
 impl Allocator {
-    /// Open the DRM node `dev` (a `dev_t` major/minor packed into a u64, as
+    /// open the DRM node `dev` (a `dev_t` major/minor packed into a u64, as
     /// emitted by ext-image-copy-capture's `DmabufDevice` event) and wrap it
-    /// in a gbm device. We scan /dev/dri instead of decoding the dev_t with
-    /// libc::major/minor because Linux's encoding isn't the obvious shift -
-    /// matching by `st_rdev` is shorter and more robust.
+    /// in a gbm device. we scan /dev/dri and match by `st_rdev` instead of
+    /// decoding the dev_t with libc::major/minor. linux's encoding isn't the
+    /// obvious shift so this way we don't have to reimplement libc.
     pub fn from_dev_t(dev: u64) -> Result<Self> {
         let path = render_node_for_dev(dev)
             .with_context(|| format!("no /dev/dri node matches dev_t {dev:#x}"))?;
@@ -103,11 +103,11 @@ impl Allocator {
         Ok(Self { gbm })
     }
 
-    /// Allocate a dmabuf of the given size + format, restricted to one of
-    /// the modifiers in `modifiers`. Returns the gbm BufferObject; the
+    /// allocate a dmabuf of the given size + format, restricted to one of
+    /// the modifiers in `modifiers`. returns the gbm BufferObject. the
     /// caller checks `bo.modifier()` to find out which one gbm/driver picked.
-    /// `modifiers` should be the intersection of (compositor-advertised) ∩
-    /// (vulkan-driver-supported) - we don't filter further here.
+    /// `modifiers` should be the intersection of (compositor-advertised) and
+    /// (vulkan-driver-supported) -- we don't filter further here
     pub fn allocate(
         &self,
         width: u32,
@@ -177,15 +177,15 @@ impl Allocator {
             })
     }
 
-    /// Borrow the gbm device's fd, for callers that want to do their own
-    /// drm-side queries (we currently don't).
+    /// borrow the gbm device's fd, for callers that want to do their own
+    /// drm-side queries (we currently don't)
     #[allow(dead_code)]
     pub fn drm_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.gbm.as_fd()
     }
 }
 
-/// Find /dev/dri/* whose st_rdev matches the compositor-advertised dev_t.
+/// find /dev/dri/* whose st_rdev matches the compositor-advertised dev_t
 fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
     let dir = Path::new("/dev/dri");
     for entry in std::fs::read_dir(dir).context("reading /dev/dri")? {
@@ -194,24 +194,23 @@ fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
             Ok(m) => m,
             Err(_) => continue,
         };
-        // st_rdev is u64 on linux glibc; cast for portability
-        if meta.rdev() as u64 == dev {
+        if meta.rdev() == dev {
             return Ok(entry.path());
         }
     }
     bail!("no /dev/dri entry has rdev {dev:#x}")
 }
 
-/// Map a DRM fourcc to the wgpu + vulkan format pair that interprets the
-/// dmabuf's byte layout correctly. Returns `(wgpu_format, vk_format)`.
+/// map a DRM fourcc to the wgpu + vulkan format pair that interprets the
+/// dmabuf's byte layout correctly. returns `(wgpu_format, vk_format)`.
 ///
-/// Memory byte order for each DRM format (little-endian word, LSB first):
+/// memory byte order for each DRM format (little-endian word, LSB first):
 /// - `XR24 / AR24` (XRGB8888 / ARGB8888): B, G, R, [X|A]
 /// - `XB24 / AB24` (XBGR8888 / ABGR8888): R, G, B, [X|A]
 ///
-/// We pick the `_UNORM_SRGB` variant so sampling does sRGB-decode-on-read,
+/// we pick the `_UNORM_SRGB` variant so sampling does sRGB-decode-on-read,
 /// matching the existing shm pipeline (which uploads CPU-swizzled bytes into
-/// `Rgba8UnormSrgb`).
+/// `Rgba8UnormSrgb`)
 fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
     let f = DrmFourcc::try_from(fourcc)
         .map_err(|e| anyhow!("unrecognized DRM fourcc {fourcc:#x}: {e}"))?;
@@ -228,14 +227,14 @@ fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
     })
 }
 
-/// Pick a (fourcc, modifier-intersection) pair from the compositor's offered
+/// pick a (fourcc, modifier-intersection) pair from the compositor's offered
 /// list, given the vulkan driver's per-format supported-modifier table.
-/// Returns `(fourcc, intersection_modifiers)`. The intersection is the actual
-/// list to pass to gbm; gbm/driver picks one when allocating.
+/// returns `(fourcc, intersection_modifiers)`. the intersection is the actual
+/// list to pass to gbm. gbm/driver picks one when allocating.
 ///
-/// We prefer the same fourcc order as the shm path. INVALID is dropped from
-/// the intersection - Vulkan's explicit-modifier import can't use it. LINEAR
-/// is kept (lets older drivers without modifier support still work).
+/// we prefer the same fourcc order as the shm path. INVALID is dropped from
+/// the intersection -- Vulkan's explicit-modifier import can't use it. LINEAR
+/// is kept (lets older drivers without modifier support still work)
 pub fn pick_dmabuf_format(
     compositor_offered: &[(u32, Vec<u64>)],
     driver_supported: &dyn Fn(u32) -> Vec<u64>,
@@ -271,16 +270,16 @@ pub fn pick_dmabuf_format(
     None
 }
 
-/// Query the vulkan driver's list of supported DRM format modifiers for a
-/// given (fourcc) image format, on this wgpu device. Requires
-/// `VK_EXT_image_drm_format_modifier` to be enabled - without it, returns
+/// query the vulkan driver's list of supported DRM format modifiers for a
+/// given (fourcc) image format, on this wgpu device. requires
+/// `VK_EXT_image_drm_format_modifier` to be enabled -- without it, returns
 /// just `[LINEAR]` as the only safe assumption.
 ///
-/// Implementation: vkGetPhysicalDeviceFormatProperties2 with
-/// VkDrmFormatModifierPropertiesListEXT chained, called twice - first to
-/// learn the count, then to actually fill the array. The driver populates
-/// modifier + plane_count + tiling_features per entry; we keep only the
-/// modifier value (we filter for single-plane elsewhere).
+/// implementation: vkGetPhysicalDeviceFormatProperties2 with
+/// VkDrmFormatModifierPropertiesListEXT chained, called twice -- first to
+/// learn the count, then to actually fill the array. the driver populates
+/// modifier + plane_count + tiling_features per entry. we keep only the
+/// modifier value (we filter for single-plane elsewhere)
 pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64> {
     use wgpu::hal::api::Vulkan;
     let Ok((_, vk_format)) = formats_for(fourcc) else {
@@ -338,10 +337,10 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
         .collect()
 }
 
-/// Import a captured dmabuf fd into wgpu as a sampleable Texture. Consumes
-/// `handle.fd`. The returned Texture's underlying VkImage is owned by
-/// wgpu-hal (destroyed when the Texture drops); the VkDeviceMemory is freed
-/// by our drop_callback.
+/// import a captured dmabuf fd into wgpu as a sampleable Texture. consumes
+/// `handle.fd`. the returned Texture's underlying VkImage is owned by
+/// wgpu-hal (destroyed when the Texture drops). the VkDeviceMemory is freed
+/// by our drop_callback
 pub fn import_to_wgpu(
     device: &wgpu::Device,
     handle: DmabufHandle,

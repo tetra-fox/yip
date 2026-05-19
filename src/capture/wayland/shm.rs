@@ -2,7 +2,7 @@
 //! the compositor to memcpy frames into it, then converts each output's
 //! buffer to RGBA on a rayon pool. Slower than the dmabuf path (forced GPU->
 //! CPU readback in the compositor), but works on every compositor that
-//! implements `ext-image-copy-capture-v1` and needs no driver bits.
+//! implements `ext-image-copy-capture-v1` and needs no driver bits
 
 use std::ffi::CString;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -23,10 +23,10 @@ use crate::image::Picture;
 use super::{Bindings, WaylandOutput, SessionState, State};
 
 impl Bindings {
-    /// Capture every passed output in parallel. All sessions are created up
+    /// capture every passed output in parallel. All sessions are created up
     /// front, then all frames are kicked off together, then we wait for every
     /// ready event before tearing down. Wall time on multi-monitor setups
-    /// drops from `sum(per-monitor)` to roughly `max(per-monitor)`.
+    /// drops from `sum(per-monitor)` to roughly `max(per-monitor)`
     pub fn capture_outputs(
         &self,
         outputs: &[WaylandOutput],
@@ -126,7 +126,7 @@ impl Bindings {
         // decode is ~3-5ms on its own thread; multi-monitor goes from
         // sum(per-monitor) to roughly max(per-monitor) wall time.
         // per_capture is built in the same order as `outputs`, so the slice
-        // index is the output index - no separate id->index lookup needed.
+        // index is the output index - no separate id->index lookup needed
         let y_inverts: Vec<bool> = per_capture
             .iter()
             .map(|p| {
@@ -162,7 +162,7 @@ impl Bindings {
         // compositor fully cleans up before the next capture starts. without
         // this, sequential captures from the same client return empty buffers
         // for every output after the first (observed on Hyprland; other
-        // compositors may not need the roundtrip but it's cheap insurance).
+        // compositors may not need the roundtrip but it's cheap insurance)
         for p in &per_capture {
             p.frame.destroy();
             p.buffer.destroy();
@@ -208,11 +208,11 @@ fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
     Ok(fd)
 }
 
-/// Convert a compositor shm buffer to RGBA. wl_shm formats are little-endian
+/// convert a compositor shm buffer to RGBA. wl_shm formats are little-endian
 /// so the in-memory byte order is the reverse of the format name (Argb8888
 /// -> B, G, R, A in memory). Hoisting the format branch out of the per-pixel
 /// loop turns the inner body into one of four tight loops LLVM can
-/// auto-vectorize on a 33MB buffer.
+/// auto-vectorize on a 33MB buffer
 fn decode_to_rgba(
     data: &[u8],
     width: u32,

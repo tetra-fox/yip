@@ -12,10 +12,10 @@ use super::transport;
 
 use super::{Request, Response, read_msg, write_msg};
 
-/// Cross-thread messages: socket worker -> daemon main loop.
+/// cross-thread messages: socket worker -> daemon main loop
 enum DaemonMsg {
-    /// Sent on socket accept (before reading the request) so the daemon
-    /// can pre-capture in parallel with the worker's read+parse.
+    /// sent on socket accept (before reading the request) so the daemon
+    /// can pre-capture in parallel with the worker's read+parse
     Hint,
     Request {
         req: Request,
@@ -26,21 +26,21 @@ enum DaemonMsg {
 struct DaemonApp {
     capturer: Box<dyn Capturer>,
     warmed: Prewarmed,
-    /// Hint-driven pre-capture; invalidated if the output set changes
-    /// between Hint and Request (hot-plug).
+    /// hint-driven pre-capture. invalidated if the output set changes
+    /// between Hint and Request (hot-plug)
     cached: Option<CachedCapture>,
 }
 
 struct CachedCapture {
     outputs: Vec<OutputInfo>,
-    /// Mixed Shm + Dmabuf. The stitch path accepts both; the `-d X` path
-    /// only consumes Shm entries and falls back to a fresh capture otherwise.
+    /// mixed Shm + Dmabuf. the stitch path accepts both. the `-d X` path
+    /// only consumes Shm entries and falls back to a fresh capture otherwise
     captures: Vec<OutputCapture>,
 }
 
 impl DaemonApp {
-    /// Speculative pre-capture on socket accept. Subsequent Request
-    /// consumes the cached frame instead of paying the compositor copy.
+    /// speculative pre-capture on socket accept. subsequent Request
+    /// consumes the cached frame instead of paying the compositor copy
     fn handle_hint(&mut self) {
         if self.cached.is_some() {
             return;
@@ -58,8 +58,8 @@ impl DaemonApp {
         }
     }
 
-    /// Take cached frames if they were captured against the current output
-    /// set. A hot-plug between Hint and Request invalidates the cache.
+    /// take cached frames if they were captured against the current output
+    /// set. a hot-plug between Hint and Request invalidates the cache
     fn take_consistent_cache(&mut self) -> Option<CachedCapture> {
         let current = self.capturer.ready_outputs();
         let cached = self.cached.take()?;
@@ -90,7 +90,7 @@ impl DaemonApp {
                 Destination::from_cli(&req.cli).as_ref(),
                 req.cli.clipboard,
             ),
-            // picker cancellation — exit code 1, matching the one-shot path
+            // picker cancellation -- exit code 1, matching the one-shot path
             Ok(None) => Response {
                 exit_code: 1,
                 stdout: Vec::new(),
@@ -101,8 +101,8 @@ impl DaemonApp {
     }
 }
 
-/// Daemon-side [`write_outputs`]: buffer stdout PNG bytes into the
-/// response payload (the client proxy dumps them on its real stdout).
+/// daemon-side [`write_outputs`]: buffer stdout PNG bytes into the
+/// response payload (the client proxy dumps them on its real stdout)
 fn write_picture(picture: &Picture, dest: Option<&Destination>, clipboard: bool) -> Response {
     let mut stdout_bytes: Vec<u8> = Vec::new();
     match write_outputs(picture, dest, clipboard, &mut stdout_bytes) {
@@ -116,8 +116,8 @@ fn write_picture(picture: &Picture, dest: Option<&Destination>, clipboard: bool)
 }
 
 pub fn run() -> Result<()> {
-    // The capture backend re-reads its output list on every request, so
-    // hot-plug events propagate without extra plumbing here.
+    // the capture backend re-reads its output list on every request, so
+    // hot-plug events propagate without extra plumbing here
     let capturer = crate::capture::new_for_platform()?;
     let warmed = prewarm()?;
 
@@ -146,8 +146,8 @@ pub fn run() -> Result<()> {
     };
 
     // main loop: serialize all capture/wgpu work on this thread. socket
-    // workers send requests via mpsc; the picker (when invoked) runs to
-    // completion before we service the next request.
+    // workers send requests via mpsc. the picker (when invoked) runs to
+    // completion before we service the next request
     while let Ok(msg) = rx.recv() {
         match msg {
             DaemonMsg::Hint => app.handle_hint(),
@@ -165,7 +165,7 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) {
     // tell the daemon to start capturing now, in parallel with our read+parse
     // below. delivered FIFO before the Request below, so when the daemon's
     // main loop sees the Request the cache should already be populated.
-    // errors here just degrade to the slow path (no cache).
+    // errors here just degrade to the slow path (no cache)
     let _ = tx.send(DaemonMsg::Hint);
 
     let req: Request = match read_msg(&mut stream) {

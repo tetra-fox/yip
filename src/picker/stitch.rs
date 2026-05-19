@@ -9,7 +9,7 @@
 //!
 //! Picker-only state (windows, surfaces, render pipeline) lives in
 //! [`super::render`]; this file is the stitch logic + the shared resources
-//! both paths need (bind-group layout, stitch pipeline, screenshot upload).
+//! both paths need (bind-group layout, stitch pipeline, screenshot upload)
 
 use anyhow::{Result, anyhow};
 use bytemuck::{Pod, Zeroable};
@@ -22,20 +22,20 @@ use crate::image::Picture;
 use super::render::{Prewarmed, save_pipeline_cache};
 use super::{OutputCapture, OutputSource};
 
-/// Drags smaller than this in either axis are treated as a misclick - the
-/// picker keeps running rather than emitting a near-zero-pixel region.
+/// drags smaller than this in either axis are treated as a misclick - the
+/// picker keeps running rather than emitting a near-zero-pixel region
 const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
 
 /// `pub(super)` so [`super::render::pipeline_cache_path`] can hash this
 /// alongside the picker shader - the on-disk pipeline cache must invalidate
-/// when either shader's source changes.
+/// when either shader's source changes
 pub(super) const STITCH_SHADER: &str = include_str!("../shaders/stitch.wgsl");
 
-/// Borrowed view of just the fields [`gpu_stitch`] needs. Both
+/// borrowed view of just the fields [`gpu_stitch`] needs. Both
 /// [`super::render::PickerState`] (interactive picker path) and
 /// [`HeadlessStitch`] (no-flag full-desktop path) produce one of these via
 /// their `stitch_ctx()` method, so the actual stitch + readback code is
-/// shared.
+/// shared
 pub(crate) struct StitchCtx<'a> {
     pub(crate) device: &'a wgpu::Device,
     pub(crate) queue: &'a wgpu::Queue,
@@ -46,9 +46,9 @@ pub(crate) struct StitchCtx<'a> {
     pub(crate) bind_group_layout: &'a wgpu::BindGroupLayout,
 }
 
-/// Owned bundle of stitch-relevant GPU + capture state, without any picker
+/// owned bundle of stitch-relevant GPU + capture state, without any picker
 /// UI (no windows, no picker pipeline). Built by [`create_headless_stitch`]
-/// for the full-desktop / explicit-region capture paths.
+/// for the full-desktop / explicit-region capture paths
 pub(crate) struct HeadlessStitch {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -87,7 +87,7 @@ struct StitchUniforms {
 
 /// GPU resources both the picker and the headless stitch path build: the
 /// shared bind-group layout + pipeline layout (the picker reuses these for
-/// its own fragment pipeline), and the stitch-specific sampler + pipeline.
+/// its own fragment pipeline), and the stitch-specific sampler + pipeline
 pub(super) struct StitchResources {
     pub(super) bind_group_layout: wgpu::BindGroupLayout,
     pub(super) pipeline_layout: wgpu::PipelineLayout,
@@ -122,7 +122,7 @@ pub(super) fn build_stitch_resources(
                 binding: 2,
                 // stitch vertex shader reads dst_clip/src_uv to position the
                 // quad; picker fragment shader reads the uniforms. one BGL
-                // serves both pipelines.
+                // serves both pipelines
                 visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
@@ -143,7 +143,7 @@ pub(super) fn build_stitch_resources(
         source: wgpu::ShaderSource::Wgsl(STITCH_SHADER.into()),
     });
     // nearest-neighbor matches the prior CPU `floor()` indexing - sharp, no
-    // smoothing across per-monitor sub-rect boundaries.
+    // smoothing across per-monitor sub-rect boundaries
     let stitch_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("stitch"),
         mag_filter: wgpu::FilterMode::Nearest,
@@ -153,7 +153,7 @@ pub(super) fn build_stitch_resources(
         ..Default::default()
     });
     // stitch pipeline targets Rgba8UnormSrgb regardless of any surface format
-    // (stitch renders to an offscreen texture we read back as PNG bytes).
+    // (stitch renders to an offscreen texture we read back as PNG bytes)
     let stitch_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("stitch"),
         layout: Some(&pipeline_layout),
@@ -190,11 +190,11 @@ pub(super) fn build_stitch_resources(
     }
 }
 
-/// Build the GPU-side assets needed to stitch a region from captured outputs:
+/// build the GPU-side assets needed to stitch a region from captured outputs:
 /// uploaded screenshot textures (or imported dmabufs), stitch pipeline,
 /// sampler, bind-group-layout. No picker UI. Both `create_picker_state` and
 /// the headless full-desktop / region paths use this; the picker adds its
-/// own pipeline + windows on top of the result.
+/// own pipeline + windows on top of the result
 pub(crate) fn create_headless_stitch(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
@@ -210,7 +210,14 @@ pub(crate) fn create_headless_stitch(
     if let Some(cache) = warmed.pipeline_cache.as_ref() {
         save_pipeline_cache(cache, &warmed.adapter);
     }
-    let (placements, screenshot_views) = upload_screenshots(&device, &queue, captures)?;
+    let (placements, screenshot_views) = upload_screenshots(
+        &device,
+        &queue,
+        captures,
+        &stitch_pipeline,
+        &stitch_sampler,
+        &bind_group_layout,
+    )?;
     Ok(HeadlessStitch {
         device,
         queue,
@@ -222,15 +229,23 @@ pub(crate) fn create_headless_stitch(
     })
 }
 
-/// Materialize each capture into a sampleable wgpu Texture. For shm sources
-/// the bytes are uploaded; for dmabuf sources the existing GPU buffer is
-/// imported zero-copy. Returns the textures' views (each holds an Arc to
-/// the texture, keeping it alive) alongside the placements (with Shm
-/// sources replaced by empty vecs so the original bytes can drop).
+/// materialize each capture into a sampleable wgpu Texture. for shm sources
+/// the bytes are uploaded. for dmabuf sources the existing GPU buffer is
+/// imported zero-copy; if `placement.y_invert` is set (compositor reported
+/// `Transform::Flipped180`) we run a one-shot GPU blit through the stitch
+/// pipeline with vertically reversed UVs, so downstream code can treat
+/// every returned view as naturally oriented. returns the textures' views
+/// (each holds an Arc to the texture, keeping it alive) alongside the
+/// placements (with Shm sources replaced by empty vecs so the original
+/// bytes can drop, and `y_invert` cleared since the post-flip texture
+/// is in natural orientation)
 pub(super) fn upload_screenshots(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     placements: Vec<OutputCapture>,
+    stitch_pipeline: &wgpu::RenderPipeline,
+    stitch_sampler: &wgpu::Sampler,
+    bind_group_layout: &wgpu::BindGroupLayout,
 ) -> Result<(Vec<OutputCapture>, Vec<wgpu::TextureView>)> {
     let mut views: Vec<wgpu::TextureView> = Vec::with_capacity(placements.len());
     let mut placements_out: Vec<OutputCapture> = Vec::with_capacity(placements.len());
@@ -268,8 +283,22 @@ pub(super) fn upload_screenshots(
             }
             #[cfg(target_os = "linux")]
             OutputSource::Dmabuf(handle) => {
-                let texture = dmabuf::import_to_wgpu(device, handle, "screenshot-dmabuf")?;
-                texture.create_view(&Default::default())
+                let imported = dmabuf::import_to_wgpu(device, handle, "screenshot-dmabuf")?;
+                if placement.y_invert {
+                    let flipped = blit_y_flip(
+                        device,
+                        queue,
+                        &imported,
+                        placement.physical_size,
+                        stitch_pipeline,
+                        stitch_sampler,
+                        bind_group_layout,
+                    );
+                    placement.y_invert = false;
+                    flipped.create_view(&Default::default())
+                } else {
+                    imported.create_view(&Default::default())
+                }
             }
         };
         views.push(view);
@@ -278,9 +307,89 @@ pub(super) fn upload_screenshots(
     Ok((placements_out, views))
 }
 
-/// Allocate a 2D Rgba8UnormSrgb texture. Used for both source screenshots
+/// blit `source` into a fresh Rgba8UnormSrgb texture with the V coordinate
+/// reversed, undoing a `Transform::Flipped180` capture. reuses the existing
+/// stitch pipeline (full-screen quad, sampler, bind-group layout); the
+/// only thing special is the `src_uv` rect, which goes 1->0 in V instead
+/// of 0->1. one-shot per flipped output per session, so the cost is in
+/// the noise versus capture itself
+#[cfg(target_os = "linux")]
+fn blit_y_flip(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    source: &wgpu::Texture,
+    physical_size: (u32, u32),
+    stitch_pipeline: &wgpu::RenderPipeline,
+    stitch_sampler: &wgpu::Sampler,
+    bind_group_layout: &wgpu::BindGroupLayout,
+) -> wgpu::Texture {
+    let dest = rgba8_texture(
+        device,
+        "screenshot-dmabuf-flipped",
+        physical_size.0,
+        physical_size.1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let source_view = source.create_view(&Default::default());
+    let dest_view = dest.create_view(&Default::default());
+    let uniforms = StitchUniforms {
+        dst_clip: [-1.0, 1.0, 1.0, -1.0],
+        src_uv: [0.0, 1.0, 1.0, 0.0],
+    };
+    let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("y-flip-uniforms"),
+        contents: bytemuck::cast_slice(&[uniforms]),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("y-flip-bg"),
+        layout: bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&source_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(stitch_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: buf.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("y-flip"),
+    });
+    {
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("y-flip"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &dest_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rpass.set_pipeline(stitch_pipeline);
+        rpass.set_bind_group(0, &bg, &[]);
+        rpass.draw(0..4, 0..1);
+    }
+    queue.submit(Some(encoder.finish()));
+    dest
+}
+
+/// allocate a 2D Rgba8UnormSrgb texture. Used for both source screenshots
 /// (TEXTURE_BINDING | COPY_DST) and stitch destinations (RENDER_ATTACHMENT |
-/// COPY_SRC).
+/// COPY_SRC)
 fn rgba8_texture(
     device: &wgpu::Device,
     label: &str,
@@ -310,7 +419,7 @@ fn rgba8_texture(
 ///
 /// Outputs larger than the GPU's `max_texture_dimension_2d` are split into
 /// tiles and rendered sequentially; the per-tile readback writes directly
-/// into its slot in the final RGBA buffer. Common case is a single tile.
+/// into its slot in the final RGBA buffer. Common case is a single tile
 pub(crate) fn gpu_stitch(
     ctx: &StitchCtx<'_>,
     corner_a: (f64, f64),
@@ -390,7 +499,7 @@ pub(crate) fn gpu_stitch(
     }))
 }
 
-/// Where in the final output Vec a single tile's pixels should land.
+/// where in the final output Vec a single tile's pixels should land
 struct TileTarget<'a> {
     rgba: &'a mut [u8],
     col_offset_bytes: usize,
@@ -398,10 +507,10 @@ struct TileTarget<'a> {
     row_stride_bytes: usize,
 }
 
-/// Render one tile of the stitch and copy it into the right slot of the
+/// render one tile of the stitch and copy it into the right slot of the
 /// output buffer. The tile texture and staging buffer are sized to the
 /// actual tile (not the GPU max), so the partial last-row/column tiles
-/// don't waste memory.
+/// don't waste memory
 fn stitch_one_tile(
     ctx: &StitchCtx<'_>,
     intersecting: &[usize],
@@ -423,7 +532,7 @@ fn stitch_one_tile(
     let tile_view = tile_tex.create_view(&Default::default());
 
     // build a quad per intersecting monitor that overlaps THIS tile. monitors
-    // entirely outside this tile's VD rect contribute nothing.
+    // entirely outside this tile's VD rect contribute nothing
     let mut bind_groups: Vec<wgpu::BindGroup> = Vec::new();
     let mut uniforms_holder: Vec<wgpu::Buffer> = Vec::new();
     for &i in intersecting {
@@ -570,9 +679,9 @@ fn stitch_one_tile(
     let mapped = slice.get_mapped_range();
     let row_bytes = (tile_w as usize) * 4;
     let src_stride = bpr as usize;
-    // Fast path: single contiguous tile (no wgpu padding, no column offset,
+    // fast path: single contiguous tile (no wgpu padding, no column offset,
     // dst stride matches row width) -> one bulk memcpy. Common case at 4K-
-    // and 8K-wide tiles where width%64 == 0 so bpr aligns to 256 naturally.
+    // and 8K-wide tiles where width%64 == 0 so bpr aligns to 256 naturally
     let tile_h_usize = tile_h as usize;
     let start = target.row_start * target.row_stride_bytes + target.col_offset_bytes;
     if src_stride == row_bytes

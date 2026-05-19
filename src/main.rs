@@ -7,9 +7,9 @@ mod daemon;
 mod image;
 mod picker;
 
-/// Program name. Single source of truth: cargo's `[package].name`. Used for
+/// program name. single source of truth: cargo's `[package].name`. used for
 /// the unix socket name, window title / app_id, memfd label, and the prefix
-/// on stderr / Response::err messages.
+/// on stderr / Response::err messages
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
 use cli::{Cli, RegionArg};
@@ -48,9 +48,9 @@ fn main() -> Result<()> {
 
     let argv = bare_region_before_flag(argv);
     let mut cli = Cli::parse_from(argv);
-    // -d X and explicit -r are mutually exclusive: -d picks one display
-    // outright; explicit -r picks an arbitrary rect in VD coords (already
-    // says where to capture from). Combining them is ambiguous, so reject.
+    // -d X and explicit -r are mutually exclusive. -d picks one display
+    // outright. explicit -r picks an arbitrary rect in VD coords (already
+    // says where to capture from). combining them is ambiguous, so reject
     if cli.display.is_some() && matches!(cli.region, Some(RegionArg::Explicit(_))) {
         bail!(
             "-d and explicit -r can't be combined - the region already \
@@ -58,10 +58,10 @@ fn main() -> Result<()> {
              intersects). drop -d, or use -r without a value to pick interactively."
         );
     }
-    // Require an explicit destination. A pipe/redirect on stdout counts (it
-    // implies "send the bytes here"); a TTY does not. This avoids both the
-    // surprise of `awrf` dumping binary bytes into the user's prompt
-    // AND the mess of magic-default file locations littering the filesystem.
+    // require an explicit destination. a pipe/redirect on stdout counts (it
+    // implies "send the bytes here"). a TTY does not. avoids both the
+    // surprise of `awrf` dumping binary bytes into the user's prompt and
+    // the mess of magic-default file locations littering the filesystem
     if cli.output.is_none()
         && !cli.clipboard
         && std::io::IsTerminal::is_terminal(&std::io::stdout())
@@ -75,7 +75,7 @@ fn main() -> Result<()> {
     // expand strftime in the output path (`snap-%Y%m%d-%H%M%S.png` etc) so
     // hotkey users can produce timestamped filenames without wrapping in a
     // shell. `%` not followed by a valid spec -> jiff returns Err, which we
-    // surface so the user gets a clear message instead of a corrupted path.
+    // surface so the user gets a clear message instead of a corrupted path
     if let Some(p) = cli.output_file_path()
         && p.to_string_lossy().contains('%')
     {
@@ -85,7 +85,7 @@ fn main() -> Result<()> {
             .with_context(|| format!("expanding strftime in output path {template:?}"))?;
         cli.output = Some(std::path::PathBuf::from(formatted));
     }
-    // resolve to absolute so the daemon (different cwd) finds the file.
+    // resolve to absolute so the daemon (different cwd) finds the file
     if let Some(p) = cli.output_file_path() {
         cli.output = Some(std::path::absolute(p).context("resolving output path")?);
     }
@@ -93,8 +93,8 @@ fn main() -> Result<()> {
         std::process::exit(code);
     }
 
-    // Kick wgpu prewarm in parallel with capture-backend setup. Skipped
-    // for `-d X`, which is the only no-wgpu path.
+    // kick wgpu prewarm in parallel with capture-backend setup. skipped
+    // for `-d X`, which is the only no-wgpu path
     let prewarm = cli.needs_wgpu().then(picker::start_prewarm);
 
     let mut capturer = capture::new_for_platform()?;
@@ -128,9 +128,9 @@ fn main() -> Result<()> {
         cli.clipboard,
         std::io::BufWriter::new(stdout.lock()),
     )?;
-    // summary always goes to stderr - keeps stdout clean for piping
+    // summary always goes to stderr -- keeps stdout clean for piping
     // regardless of destination (matters most for stdout-mode where stdout
-    // is binary PNG, but consistency is worth it for the other modes too).
+    // is binary PNG, but consistency is worth it for the other modes too)
     eprintln!("{}", output_summary(&picture, dest.as_ref(), cli.clipboard));
     Ok(())
 }

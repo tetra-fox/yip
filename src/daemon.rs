@@ -1,9 +1,9 @@
-//! IPC daemon. The server holds a long-lived capture backend and warmed
-//! wgpu state across invocations; the client forwards a parsed [`Cli`]
+//! ipc daemon. the server holds a long-lived capture backend and warmed
+//! wgpu state across invocations. the client forwards a parsed [`Cli`]
 //! over a [`transport`]-supplied stream and prints the daemon's
-//! stdout/stderr verbatim. Manual lifecycle - start with `awrf
-//! daemon`, stop with SIGTERM. Falls back to in-process when no daemon
-//! is reachable, so daemon-less use is unchanged.
+//! stdout/stderr verbatim. manual lifecycle: start with `awrf daemon`,
+//! stop with SIGTERM. falls back to in-process when no daemon is
+//! reachable, so daemon-less use is unchanged
 
 use std::io::{Read, Write};
 
@@ -24,8 +24,8 @@ pub(crate) struct Request {
 }
 
 /// `stdout` is `Vec<u8>` (not `String`) so the daemon can ship raw PNG bytes
-/// back when the user pipes (`awrf > foo.png` etc). Summary text and
-/// errors stay in `stderr` as UTF-8.
+/// back when the user pipes (`awrf > foo.png` etc). summary text and
+/// errors stay in `stderr` as UTF-8
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Response {
     pub exit_code: i32,
@@ -34,8 +34,8 @@ pub(crate) struct Response {
 }
 
 impl Response {
-    /// Build a non-zero-exit response with the canonical `<name>: ...` prefix
-    /// and trailing newline. Callers pass the bare message body.
+    /// build a non-zero-exit response with the canonical `<name>: ...` prefix
+    /// and trailing newline. callers pass the bare message body
     pub fn err(msg: impl AsRef<str>) -> Self {
         Self {
             exit_code: 1,
@@ -58,14 +58,14 @@ pub(crate) fn read_msg<R: Read, T: for<'de> Deserialize<'de>>(stream: &mut R) ->
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf)?;
     let len = u32::from_le_bytes(len_buf) as usize;
-    // sanity bound - most messages are tiny (request) or summary-text-sized,
+    // sanity bound -- most messages are tiny (request) or summary-text-sized,
     // but the picker stdout-mode response carries raw PNG bytes for the
     // selected region. 256MB covers a 7K-wide selection at ~30B/pixel
-    // worst-case encode; anything bigger is a corrupt or hostile client.
+    // worst-case encode. anything bigger is a corrupt or hostile client
     if len > 256 * 1024 * 1024 {
         bail!("oversized message: {len} bytes");
     }
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf)?;
-    postcard::from_bytes(&buf).map_err(|e| anyhow!("decode: {e}").into())
+    postcard::from_bytes(&buf).map_err(|e| anyhow!("decode: {e}"))
 }

@@ -1,6 +1,6 @@
-//! Cross-platform IPC transport. Linux: unix socket at
-//! `$XDG_RUNTIME_DIR/<name>.sock`. Future Windows: named pipe at
-//! `\\.\pipe\<name>`.
+//! cross-platform IPC transport. linux: unix socket at
+//! `$XDG_RUNTIME_DIR/<name>.sock`. future windows: named pipe at
+//! `\\.\pipe\<name>`
 
 #[cfg(unix)]
 mod unix;
