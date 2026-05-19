@@ -613,10 +613,12 @@ fn stitch_one_tile(
                 view: &tile_view,
                 resolve_target: None,
                 depth_slice: None,
-                // clear to opaque black: monitor-gap pixels not covered by
-                // any quad fall back to this (matches prior CPU behavior)
+                // clear to transparent: monitor-gap pixels not covered by
+                // any quad keep alpha=0. covered pixels get alpha=1 from
+                // the fragment shader (REPLACE blend), so the output is
+                // solid monitors over transparent gaps
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
             })],

@@ -38,15 +38,22 @@ pub trait Capturer {
     fn dmabuf_available(&self) -> bool;
 
     /// SHM-only capture path. slower than dmabuf but always available.
-    /// used by `-d X` (no GPU readback needed -- already CPU-side bytes)
-    fn capture_shm(&mut self, outputs: &[OutputInfo]) -> Result<Vec<Picture>>;
+    /// used by `-d X` (no GPU readback needed -- already CPU-side bytes).
+    /// `include_cursor` -> protocol's `paint_cursors` option
+    fn capture_shm(
+        &mut self,
+        outputs: &[OutputInfo],
+        include_cursor: bool,
+    ) -> Result<Vec<Picture>>;
 
     /// dmabuf-preferred with shm fallback. `warmed` is needed to query
-    /// the vulkan adapter's supported dmabuf modifiers
+    /// the vulkan adapter's supported dmabuf modifiers. `include_cursor`
+    /// -> protocol's `paint_cursors` option
     fn capture_all(
         &mut self,
         outputs: &[OutputInfo],
         warmed: &Prewarmed,
+        include_cursor: bool,
     ) -> Result<Vec<OutputCapture>>;
 }
 

@@ -264,7 +264,7 @@ pub fn produce_picture(
         let warmed = warmed.context("internal: wgpu prewarm required for picker mode")?;
         let captures = match cached {
             Some(c) => c,
-            None => capturer.capture_all(outputs, warmed)?,
+            None => capturer.capture_all(outputs, warmed, cli.include_cursor)?,
         };
         return pick(captures, warmed);
     }
@@ -285,7 +285,7 @@ pub fn produce_picture(
             None => {
                 // capture_shm always returns 1 result for a 1-element input
                 capturer
-                    .capture_shm(std::slice::from_ref(info))?
+                    .capture_shm(std::slice::from_ref(info), cli.include_cursor)?
                     .into_iter()
                     .next()
                     .unwrap()
@@ -299,7 +299,7 @@ pub fn produce_picture(
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
     let captures = match cached {
         Some(c) => c,
-        None => capturer.capture_all(outputs, warmed)?,
+        None => capturer.capture_all(outputs, warmed, cli.include_cursor)?,
     };
     let picture = match &cli.region {
         Some(RegionArg::Explicit(r)) => capture_region(captures, warmed, r)?,

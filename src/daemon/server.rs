@@ -36,11 +36,18 @@ struct CachedCapture {
     /// mixed Shm + Dmabuf. the stitch path accepts both. the `-d X` path
     /// only consumes Shm entries and falls back to a fresh capture otherwise
     captures: Vec<OutputCapture>,
+    /// cursor mode the cache was captured with. mismatched requests
+    /// (`--include-cursor` after a cursor-less hint, or vice versa) drop
+    /// the cache and capture fresh
+    include_cursor: bool,
 }
 
 impl DaemonApp {
     /// speculative pre-capture on socket accept. subsequent Request
-    /// consumes the cached frame instead of paying the compositor copy
+    /// consumes the cached frame instead of paying the compositor copy.
+    /// the hint path doesn't know yet whether the request will want
+    /// `--include-cursor`, so it speculates without; cursor-on requests
+    /// drop the cache and capture fresh
     fn handle_hint(&mut self) {
         if self.cached.is_some() {
             return;
@@ -49,8 +56,14 @@ impl DaemonApp {
         if outputs.is_empty() {
             return;
         }
-        match self.capturer.capture_all(&outputs, &self.warmed) {
-            Ok(captures) => self.cached = Some(CachedCapture { outputs, captures }),
+        match self.capturer.capture_all(&outputs, &self.warmed, false) {
+            Ok(captures) => {
+                self.cached = Some(CachedCapture {
+                    outputs,
+                    captures,
+                    include_cursor: false,
+                });
+            }
             Err(_) => {
                 // silently drop; the actual Request will retry serially with
                 // a real error path
@@ -59,10 +72,14 @@ impl DaemonApp {
     }
 
     /// take cached frames if they were captured against the current output
-    /// set. a hot-plug between Hint and Request invalidates the cache
-    fn take_consistent_cache(&mut self) -> Option<CachedCapture> {
+    /// set and match the request's cursor mode. a hot-plug between Hint
+    /// and Request, or a cursor-mode mismatch, invalidates the cache
+    fn take_consistent_cache(&mut self, want_cursor: bool) -> Option<CachedCapture> {
         let current = self.capturer.ready_outputs();
         let cached = self.cached.take()?;
+        if cached.include_cursor != want_cursor {
+            return None;
+        }
         let same = cached.outputs.len() == current.len()
             && cached
                 .outputs
@@ -73,7 +90,7 @@ impl DaemonApp {
     }
 
     fn handle_request(&mut self, req: Request) -> Response {
-        let cache = self.take_consistent_cache();
+        let cache = self.take_consistent_cache(req.cli.include_cursor);
         let outputs = match &cache {
             Some(c) => c.outputs.clone(),
             None => self.capturer.ready_outputs(),

@@ -1,47 +1,82 @@
 # awrf
 
-a gpu-accelerated, (mostly) zero-copy screen capture utility
+a screen capture utility that uses your graphics processor for graphics work. selection stays smooth on multi-4k, the picker respects fractional scale, and capture across displays works correctly under mixed dpi.
 
 ## features
 
-- **zero-copy capture** via `linux-dmabuf-v1` + vulkan-hal - compositor writes straight into a wgpu-imported texture, ~4ms vs ~50-150ms shm. transparent fallback to shm if any step in the chain doesn't cooperate.
+- **zero-copy capture** - compositor writes straight into a wgpu-imported texture, ~4ms vs ~50-150ms shm. transparent fallback to shm if any step in the chain doesn't cooperate.
 - **gpu picker** - wgpu-rendered overlay on `wlr-layer-shell` with mailbox present + 1-frame max latency. 1px crisp selection border, live tooltip showing cursor coords + selection size in physical pixels.
-- **multi-monitor stitching** - capture or select across displays; HiDPI lands at native resolution; gaps between monitors fill with opaque black. uses xdg-output for the true logical layout (avoids the fractional-scale rounding bugs you get from `wl_output.scale`).
-- **window-mode picker** - press `Space` in the picker and the selection snaps to whatever window the cursor is over (macOS-style). hyprland today; sway / kde / cosmic when their IPCs are wired up.
-- **always-warm daemon** - long-lived process keeps the wayland connection + warmed wgpu state across invocations. plus a speculative pre-capture that fires the moment a client connects, before the request is even read off the socket.
-- **fractional-scale aware** - uses `wp-fractional-scale-v1` for crisp 1:1 sampling on HiDPI panels; falls back to integer `set_buffer_scale` on compositors that don't expose it.
-- **strftime in output paths** - `-o snap-%Y%m%d-%H%M%S.png` expands against local time, so hotkey users get timestamped filenames without shell wrapping.
+- **multi-monitor stitching** - capture or select across displays. HiDPI lands at native resolution, gaps between monitors are transparent. uses the OS's logical layout (not just buffer-scale, which rounds at fractional scales)
+- **window-mode picker** - press `Space` in the picker and the selection snaps to whatever window the cursor is over (macOS-style)
+- **always-warm daemon** - long-lived process keeps the compositor connection + warmed wgpu state across invocations. plus a speculative pre-capture that fires the moment a client connects, before the request is even read off the socket.
+- **fractional-scale aware** - samples at native resolution on HiDPI panels even at non-integer scales (1.25×, 1.5×, 1.666×); falls back to integer scaling on systems that don't expose it
 - **multi-destination output** - write to a file, pipe to stdout (`-o -` or just a redirect), copy to clipboard (`-c`), or any combination at once.
-- **persistent on-disk pipeline cache** - vulkan shader cache hashes the shader sources and persists between runs, so cold starts skip pipeline compile after the first run on a given GPU.
 - **cross-platform-ready** - capture, picker windowing, and daemon IPC transport all live behind traits with cfg-gated backends. the windows port is structurally in place, just unwritten.
+
+## install
+
+nix flake:
+
+```nix
+inputs.awrf.url = "github:tetra-fox/awrf";
+```
+
+one-shot via nix: `nix run github:tetra-fox/awrf`
+
+cargo (any distro with vulkan + wayland dev headers): `cargo install --git https://github.com/tetra-fox/awrf`
 
 ## usage
 
-### one-shot
+```shell
+awrf                                      # all displays, png to stdout
+awrf -c                                   # all displays -> clipboard
+awrf -r                                   # interactive picker -> stdout
+awrf -r -c                                # picker -> clipboard
+awrf -r -o snap.png                       # picker -> file
+awrf -r -o 'snap-%Y%m%d-%H%M%S.png' -c    # interactive picker -> file + clipboard, timestamped
+awrf -d 1 -c                              # display index 1 -> clipboard
+awrf -r 0,0,1920,1080 -o out.png          # explicit region in physical pixels
+awrf --include-cursor -c                  # all displays, OS cursor included
+awrf daemon                               # start the daemon for warm cold-start
+awrf daemon --register-hotkeys            # start daemon with global hotkeys
+```
 
-`awrf
+at least one destination (`-o`, `-c`, or a piped/redirected stdout) is required - running with no destination at an interactive terminal is an error.
 
-## keybinds
+## interactive picker keybinds
 
-| key | detail |
-| - | - |
-| `MouseDrag` | draws a region to capture |
-| `Ctrl+MouseDrag` | translates the selected region |
-| `Shift+MouseDrag` | locks region selection to 1:1 aspect ratio |
-| `Alt+MouseDrag` | center-anchored selection |
-| `Shift+Alt+MouseDrag` | centered square (combines the two above) |
-| `Escape` | dismiss region selector/deselect region |
-| `Up/Down/Left/Right` | nudge mouse by 1px |
-| `Shift+Up/Down/Left/Right` | nudge mouse by 10px |
+| key                        | detail                                                          |
+| -------------------------- | --------------------------------------------------------------- |
+| `MouseDrag`                | select a region                                                 |
+| `Space`                    | enable window picker mode                                       |
+| `Escape`                   | dismiss region selector/exit window picker mode/deselect region |
+| `Ctrl+MouseDrag`           | translate the region                                            |
+| `Shift+MouseDrag`          | lock region aspect ratio to 1:1                                 |
+| `Alt+MouseDrag`            | center-anchored selection                                       |
+| `Up/Down/Left/Right`       | nudge mouse by 1px                                              |
+| `Shift+Up/Down/Left/Right` | nudge mouse by 10px                                             |
+
+## platform support
+
+|                   | hyprland | sway | kwin | cosmic | gnome | windows |
+| ----------------- | -------- | ---- | ---- | ------ | ----- | ------- |
+| capture           | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| picker            | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| zero-copy capture | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| window mode       | ✓        | -    | -    | -      | -     | -       |
+| cursor nudge      | ✓        | ✓    | -    | -      | -     | -       |
+
+capture uses `ext-image-capture-source-v1` + `ext-image-copy-capture-v1`, the modern replacement for `wlr-screencopy`. gnome exposes neither these nor `wlr-layer-shell` for the picker overlay; gnome support would route through `xdg-desktop-portal` and isn't on the roadmap.
+
+window mode needs a per-compositor IPC to find the toplevel under the cursor (hyprland today, others when wired). cursor nudge uses `wlr-virtual-pointer-unstable-v1` to send `wl_fixed` (24.8) sub-pixel deltas, so a key press maps to exactly 1 physical pixel even on fractional/HiDPI scales. compositors that don't expose the protocol (KWin, COSMIC) still update the selection rectangle correctly. the cursor state is updated predictively before the warp request, but the visible OS cursor doesn't follow the arrow keys.
 
 ## wayland notes
 
-- arboard is used for copy to clipboard functionality. on wayland, the clipboard owner serves the data, so when awrf exits, the clipboard is emptied. [`wl-clip-persist`](https://github.com/Linus789/wl-clip-persist) is recommended to work around this.
-- arrow-key cursor nudging uses `wlr-virtual-pointer-unstable-v1` directly, sending wl_fixed (24.8) sub-pixel deltas so a press = exactly 1 physical pixel even on fractional/HiDPI scales. compositors that don't expose this protocol (KWin, COSMIC) will still update the selection rectangle correctly — the cursor_vd state is updated predictively before the warp request — but the visible OS cursor won't move with the arrow keys. screen capture and clipboard work fine on those compositors; only the cursor sync is lost.
-- captures don't include the mouse pointer (we pass `Options::empty()` to the screencopy session). this is intentional - the picker draws its own UI and the OS cursor is rarely what you want in a screenshot.
-- awrf's picker windows use `app_id = "awrf"`, useful for compositor windowrules (e.g. hyprland: `windowrulev2 = noanim, class:^(awrf)$`).
+- arboard is used for copy to clipboard functionality. on wayland, the clipboard owner serves the data, so when awrf exits, the clipboard is emptied. either using daemon mode or [`wl-clip-persist`](https://github.com/Linus789/wl-clip-persist) is recommended to work around this.
 
----
+## motivation
+
+a graphics program should use the graphics processor.
 
 fueled by my disdain for ShareX -- specifically [their refusal to improve high-resolution performance](https://github.com/ShareX/ShareX/issues/3231). I filed that issue back in 2018, was essentially told 'works on my machine', and ShareX still runs as slow as ever.
 

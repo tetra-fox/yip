@@ -62,6 +62,13 @@ pub struct Cli {
     /// -o (or `-o -`) to also write a file or pipe to stdout
     #[arg(short, long)]
     pub clipboard: bool,
+
+    /// composite the OS cursor onto the captured frame. off by default;
+    /// the picker draws its own UI and the OS cursor is rarely what you
+    /// want in a screenshot. uses the protocol's `paint_cursors` option
+    /// (`ext-image-copy-capture-v1`)
+    #[arg(long)]
+    pub include_cursor: bool,
 }
 
 impl Cli {

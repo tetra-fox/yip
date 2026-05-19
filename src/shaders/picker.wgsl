@@ -311,10 +311,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let hi = u.selection_max + hpx;
         let in_y_strip = in.uv.y >= lo.y && in.uv.y <= hi.y;
         let in_x_strip = in.uv.x >= lo.x && in.uv.x <= hi.x;
-        let near_left = in.uv.x >= u.selection_min.x - hpx.x && in.uv.x <= u.selection_min.x + hpx.x;
-        let near_right = in.uv.x >= u.selection_max.x - hpx.x && in.uv.x <= u.selection_max.x + hpx.x;
-        let near_top = in.uv.y >= u.selection_min.y - hpx.y && in.uv.y <= u.selection_min.y + hpx.y;
-        let near_bottom = in.uv.y >= u.selection_max.y - hpx.y && in.uv.y <= u.selection_max.y + hpx.y;
+        // edge tests in physical-pixel space. the same test in UV space
+        // dropped the bottom/right edges of full-display selections,
+        // because the boundary equality `uv == 1 - hpx` needed bit-exact
+        // GPU/CPU agreement and f32 precision near 1 isn't always there.
+        // in pixel space precision is uniform and the half-pixel + sliver
+        // bound catches the edge pixel without depending on equality
+        let frag_px = in.uv / u.pixel_size;
+        let sel_min_px = u.selection_min / u.pixel_size;
+        let sel_max_px = u.selection_max / u.pixel_size;
+        let near_left = abs(frag_px.x - sel_min_px.x) <= 0.501;
+        let near_right = abs(frag_px.x - sel_max_px.x) <= 0.501;
+        let near_top = abs(frag_px.y - sel_min_px.y) <= 0.501;
+        let near_bottom = abs(frag_px.y - sel_max_px.y) <= 0.501;
         let on_edge = (((u.edges & 1u) != 0u) && near_left && in_y_strip) ||
             (((u.edges & 2u) != 0u) && near_right && in_y_strip) ||
             (((u.edges & 4u) != 0u) && near_top && in_x_strip) ||

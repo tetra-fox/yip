@@ -62,9 +62,15 @@ impl Bindings {
         event_queue: &mut EventQueue<State>,
         state: &mut State,
         driver_modifiers: &dyn Fn(u32) -> Vec<u64>,
+        include_cursor: bool,
     ) -> Result<Option<Vec<DmabufCapture>>> {
         let Some(linux_dmabuf) = self.linux_dmabuf.as_ref() else {
             return Ok(None);
+        };
+        let opts = if include_cursor {
+            Options::PaintCursors
+        } else {
+            Options::empty()
         };
 
         // phase 1: negotiate. Open sessions, await Done on each, collect each
@@ -77,7 +83,7 @@ impl Bindings {
             let source = self.source_mgr.create_source(&info.output, &self.qh, ());
             let session = self
                 .capture_mgr
-                .create_session(&source, Options::empty(), &self.qh, id);
+                .create_session(&source, opts, &self.qh, id);
             sessions.push((id, source, session));
         }
         while sessions.iter().any(|(id, _, _)| {

@@ -190,16 +190,25 @@ impl crate::capture::Capturer for WaylandCapturer {
         self.bindings.dmabuf_available()
     }
 
-    fn capture_shm(&mut self, outputs: &[OutputInfo]) -> Result<Vec<Picture>> {
+    fn capture_shm(
+        &mut self,
+        outputs: &[OutputInfo],
+        include_cursor: bool,
+    ) -> Result<Vec<Picture>> {
         let resolved = self.resolve(outputs)?;
-        self.bindings
-            .capture_outputs(&resolved, &mut self.event_queue, &mut self.state)
+        self.bindings.capture_outputs(
+            &resolved,
+            &mut self.event_queue,
+            &mut self.state,
+            include_cursor,
+        )
     }
 
     fn capture_all(
         &mut self,
         outputs: &[OutputInfo],
         warmed: &Prewarmed,
+        include_cursor: bool,
     ) -> Result<Vec<OutputCapture>> {
         let debug = std::env::var_os("AWRF_DEBUG").is_some();
         let t0 = std::time::Instant::now();
@@ -214,6 +223,7 @@ impl crate::capture::Capturer for WaylandCapturer {
                 &mut self.event_queue,
                 &mut self.state,
                 &driver_mods,
+                include_cursor,
             )?
         {
             if debug {
@@ -230,9 +240,12 @@ impl crate::capture::Capturer for WaylandCapturer {
                 .collect());
         }
 
-        let frames =
-            self.bindings
-                .capture_outputs(&resolved, &mut self.event_queue, &mut self.state)?;
+        let frames = self.bindings.capture_outputs(
+            &resolved,
+            &mut self.event_queue,
+            &mut self.state,
+            include_cursor,
+        )?;
         if debug {
             eprintln!(
                 "[diag] shm captured {} output(s) in {:.1}ms",

@@ -32,7 +32,13 @@ impl Bindings {
         outputs: &[WaylandOutput],
         event_queue: &mut EventQueue<State>,
         state: &mut State,
+        include_cursor: bool,
     ) -> Result<Vec<Picture>> {
+        let opts = if include_cursor {
+            Options::PaintCursors
+        } else {
+            Options::empty()
+        };
         let mut sessions = Vec::with_capacity(outputs.len());
         for info in outputs {
             let id = info.global_name;
@@ -40,7 +46,7 @@ impl Bindings {
             let source = self.source_mgr.create_source(&info.output, &self.qh, ());
             let session = self
                 .capture_mgr
-                .create_session(&source, Options::empty(), &self.qh, id);
+                .create_session(&source, opts, &self.qh, id);
             sessions.push((id, source, session));
         }
 
