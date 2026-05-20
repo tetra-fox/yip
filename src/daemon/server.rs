@@ -50,6 +50,7 @@ impl DaemonApp {
             Ok(Some(pic)) => self.write_picture(
                 &pic,
                 Destination::from_cli(&req.cli).as_ref(),
+                req.cli.compression,
                 req.cli.clipboard,
             ),
             // picker cancellation -- exit code 1, matching the one-shot path
@@ -69,10 +70,11 @@ impl DaemonApp {
         &mut self,
         picture: &Picture,
         dest: Option<&Destination>,
+        compression: crate::cli::Compression,
         clipboard: bool,
     ) -> Response {
         let mut stdout_bytes: Vec<u8> = Vec::new();
-        if let Err(e) = write_outputs(picture, dest, &mut stdout_bytes) {
+        if let Err(e) = write_outputs(picture, dest, compression, &mut stdout_bytes) {
             return Response::err(e.to_string());
         }
         if clipboard && let Err(e) = self.set_clipboard(picture) {

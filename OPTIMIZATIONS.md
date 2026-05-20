@@ -23,7 +23,7 @@ things awrf does to keep screenshot latency low. ordered roughly by which path e
 
 - **zero-copy dmabuf** on linux. the compositor writes pixels into a buffer that wgpu imports as a texture; no CPU readback for capture. shm fallback if anything in the chain doesn't cooperate.
 - **output-set filtering by region.** `-r X,Y,W,H` only captures the displays the rect intersects. skips two out of three monitors when the region's on one.
-- **fast paths that skip wgpu entirely**: `-d N`, single-monitor bare invocation, and `-r` rectangles that exactly cover one output. capture is a single shm decode; no stitch, no GPU readback.
+- **fast paths that skip wgpu entirely**: `-d N`, single-monitor bare invocation, `-r` rectangles that exactly cover one output, and `-r` rectangles fully inside one output (one-shot only). capture is a single shm decode plus optional CPU memcpy crop; no stitch, no GPU readback. the partial-region case is one-shot-only because the daemon's warmed dmabuf+GPU path is faster than shm+CPU-crop when the device is already initialized (17 ms vs 42 ms measured on a 300×200 region).
 - **parallel multi-monitor capture.** every output's compositor copy happens concurrently; wall time is `max(per-monitor)` instead of `sum`.
 
 ## startup
@@ -60,16 +60,28 @@ three-monitor bare daemon went from ~210 ms to ~67 ms across the optimization au
 
 ## vs other linux screenshot tools
 
-same machine (see [measurements](#measurements) above), same time window. all numbers via hyperfine, 5-10 runs each, wayland-native — no XWayland fallback.
+same machine (see [measurements](#measurements) above), same time window. all numbers via hyperfine, 5-10 runs each, wayland-native, no XWayland fallback.
 
-| operation                       | wayshot     | grim default | grim `-l 1` | awrf one-shot | **awrf daemon** |
-| ------------------------------- | ----------- | ------------ | ----------- | ------------- | --------------- |
-| full-desktop (3×4k stitch)      | 1751 ± 8 ms | 1592 ± 7 ms  | 786 ± 6 ms  | 448 ± 8 ms    | **70 ± 3 ms**   |
-| single 4k display (`-o` / `-d`) | 538 ± 25 ms | 400 ± 4 ms   | 233 ± 6 ms  | 74 ± 7 ms     | **63 ± 9 ms**   |
+every number is full capture → PNG encode → bytes written to disk (or to stdout, then flushed). hyperfine's wall-clock runs until the tool exits, and every tool exits after the file is closed. for awrf daemon, the client returns to hyperfine after the daemon sends its `Response`, which it sends after `write_outputs` returns, which only returns after the `BufWriter` over `File` is dropped and flushed. so the daemon's 17 ms is "file exists on disk," not "capture ready in memory."
 
-awrf daemon is 22-25× faster than the others on the full-desktop case (11× even against grim's fastest-compression mode), 4-6× faster on the single-display case. one-shot awrf is a more modest 2-3× because the wgpu prewarm has to run cold each invocation.
+grim's `-g` and wayshot's `-g` take logical-coord rects; awrf's `-r` takes physical-pixel rects at max-scale; same physical area in each row, expressed in each tool's syntax. wayshot column uses git `main` (literal-geometry-string support is post-1.4.6, unreleased as of bench date); the four cases that hit wayshot's post-screenshot exit hang on NVIDIA are timed via a kill-after-file-stable harness so the hang doesn't pollute the number.
 
-trade-off: awrf's PNG output is ~1.5-2× larger than the other tools' default. that's the cost of `Fast` deflate. for hotkey screenshots, file size on disk matters less than the time you spent staring at the screen waiting for the file to exist.
+| operation                                    | wayshot      | grim default | grim `-l 1` | awrf one-shot | **awrf daemon** |
+| -------------------------------------------- | ------------ | ------------ | ----------- | ------------- | --------------- |
+| full-desktop (3×4k stitch)                   | 1724 ± 10 ms | 1592 ± 7 ms  | 786 ± 6 ms  | 445 ± 14 ms   | **70 ± 3 ms**   |
+| single 4k display (`-o` / `-d`)              | 468 ± 17 ms  | 400 ± 4 ms   | 233 ± 6 ms  | 68 ± 6 ms     | **53 ± 6 ms**   |
+| region: tiny (300×200, one monitor)          | 120 ± 5 ms   | 42 ± 8 ms    | 45 ± 7 ms   | 52 ± 2 ms     | **17 ± 0 ms**   |
+| region: medium (1920×1080, one monitor)      | 183 ± 4 ms   | 100 ± 2 ms   | 84 ± 2 ms   | 64 ± 2 ms     | **17 ± 2 ms**   |
+| region: cross-seam (1600×1080, two monitors) | 269 ± 11 ms  | 183 ± 3 ms   | 116 ± 6 ms  | 317 ± 6 ms    | **17 ± 1 ms**   |
+
+a few things stand out:
+
+- **awrf daemon stays flat at ~17 ms across all three region cases**, regardless of region size or whether it crosses a monitor seam. that's the region-aware output filter (only captures intersecting outputs) plus parallel multi-monitor capture.
+- **grim and wayshot both scale with pixel area and pay ~80-90 ms extra when the region crosses a seam** — they capture both monitors then crop on CPU. awrf doesn't pay that penalty.
+- **awrf one-shot is competitive with grim on single-monitor regions** (52 ms tiny / 64 ms medium vs grim's 42-100 ms) because the partial-region case takes the shm fast path — same shape as grim's approach, no wgpu cold-start. cross-seam still pays the ~317 ms wgpu init tax because a true stitch is required and there's no way around the device init.
+- on the full-desktop case awrf daemon beats grim default by ~22× and wayshot main by ~25× (11× even against grim's fastest-compression mode), and beats one-shot awrf by ~6× too — daemon mode is the meaningful comparison for hotkey workflows.
+
+trade-off: awrf's PNG output is larger than the other tools' default because of `Fast` deflate. the Truecolor (RGB) encoding on the buffered path closes most of the gap — single-monitor and small-region screenshots come out roughly on par with grim's default-compression file sizes. full-desktop stitches still bear the `Fast` cost because that path streams through `gpu_stitch_to_png` and stays on TruecolorAlpha (see the PNG-encoding section for why). pass `-l default` or `-l high` if you'd rather have smaller files at ~+10 ms or ~+55 ms encode cost respectively.
 
 tools tested but excluded:
 

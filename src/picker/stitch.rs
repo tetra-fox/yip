@@ -523,6 +523,7 @@ pub(crate) fn gpu_stitch_to_png<W: Write>(
     ctx: &StitchCtx<'_>,
     corner_a: (f64, f64),
     corner_b: (f64, f64),
+    compression: crate::cli::Compression,
     writer: W,
 ) -> Result<Option<(u32, u32)>> {
     let Some(plan) = intended_output(ctx.placements, corner_a, corner_b) else {
@@ -552,7 +553,14 @@ pub(crate) fn gpu_stitch_to_png<W: Write>(
         lx <= min_x && ly <= min_y && lx + lw >= max_x && ly + lh >= max_y
     };
 
-    write_png_streaming(out_w, out_h, writer, |encoder| {
+    // streaming stays on TruecolorAlpha: the strip is ~99 MB on a 3x4k
+    // stitch, and the RGBA->RGB repack would put ~12 ms of serial work on
+    // the critical path. mtpng's parallel deflate (Fast + zlib-rs) runs
+    // alongside the next strip's GPU+memcpy work, so shrinking the encode
+    // here doesn't shorten total wall time -- but adding the repack would.
+    // the buffered single-output path (write_png) still goes RGB because
+    // there's no parallel encode to mask the repack against
+    write_png_streaming(out_w, out_h, compression, crate::image::PngColor::Rgba, writer, |encoder| {
         for ty in 0..tiles_tall {
             let tile_y0 = ty * tile_size;
             let tile_h = (out_h - tile_y0).min(tile_size);

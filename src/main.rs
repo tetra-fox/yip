@@ -115,8 +115,9 @@ fn main() -> Result<()> {
     }
 
     // start wgpu prewarm only when `produce_*` won't route to the shm
-    // fast path. covers `-d N`, bare-on-single-monitor, and `-r`
-    // rectangles that exactly match one output.
+    // fast path. covers `-d N`, bare-on-single-monitor, `-r`
+    // rectangles that exactly match one output, and `-r` rectangles
+    // fully inside one output (the cropped fast path).
     //
     // it's tempting to kick prewarm off earlier (parallel with the
     // capture-backend connect, ~10-30ms win) and drop the handle on
@@ -124,7 +125,7 @@ fn main() -> Result<()> {
     // driver, and on NVIDIA the driver's process-exit cleanup blocks
     // waiting for an in-flight init thread to finish, hanging the
     // process indefinitely. observed empirically 2026-05-19
-    let prewarm = (cli.needs_wgpu() && pipeline::single_display_idx(&cli, &outputs).is_none())
+    let prewarm = (cli.needs_wgpu() && pipeline::single_output_path(&cli, &outputs).is_none())
         .then(gpu::start_prewarm);
 
     let warmed = match prewarm {
@@ -172,6 +173,7 @@ fn main() -> Result<()> {
     write_outputs(
         &picture,
         dest.as_ref(),
+        cli.compression,
         std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
     )?;
     if cli.clipboard {

@@ -148,6 +148,7 @@ mod tests {
             output: Some(std::path::PathBuf::from("/tmp/snap.png")),
             clipboard: false,
             include_cursor: false,
+            compression: crate::cli::Compression::Fast,
         }
     }
 

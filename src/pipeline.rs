@@ -105,6 +105,37 @@ fn produce_single_display(
     }
 }
 
+/// crop `picture` to `crop` (in picture-pixel coords). returns a new
+/// Picture whose rgba is the contiguous sub-rect. crop is clamped to
+/// the picture's bounds so an off-by-one round from
+/// `single_output_path`'s f64->i32 conversion doesn't index past the
+/// buffer; the typical case is an exact-fit crop where no clamping
+/// applies
+fn crop_picture(picture: Picture, crop: &Region) -> Picture {
+    let src_w = picture.width as i32;
+    let src_h = picture.height as i32;
+    let x0 = crop.x.clamp(0, src_w);
+    let y0 = crop.y.clamp(0, src_h);
+    let x1 = (crop.x + crop.w as i32).clamp(0, src_w);
+    let y1 = (crop.y + crop.h as i32).clamp(0, src_h);
+    let out_w = (x1 - x0) as usize;
+    let out_h = (y1 - y0) as usize;
+    let src_stride = picture.width as usize * 4;
+    let dst_stride = out_w * 4;
+    let mut rgba = vec![0u8; out_h * dst_stride];
+    for row in 0..out_h {
+        let src_row = (y0 as usize + row) * src_stride + x0 as usize * 4;
+        let dst_row = row * dst_stride;
+        rgba[dst_row..dst_row + dst_stride]
+            .copy_from_slice(&picture.rgba[src_row..src_row + dst_stride]);
+    }
+    Picture {
+        rgba,
+        width: out_w as u32,
+        height: out_h as u32,
+    }
+}
+
 /// outputs whose max-scale physical bounds intersect the region.
 /// `None` if any output is missing mode info (can't compute the
 /// conversion safely); caller falls back to capturing every output.
@@ -131,39 +162,82 @@ fn intersecting_outputs(outputs: &[OutputInfo], r: &Region) -> Option<Vec<Output
     )
 }
 
-/// idx the request can be routed to the single-display shm fast path on.
-/// fires for `-d N`, bare invocation on a single-monitor desktop, and
-/// `-r X,Y,W,H` rectangles that exactly equal one output's max-scale
-/// physical bounds. callers (one-shot main, daemon, pipeline routing)
+/// fast-path routing for requests that can be served from a single
+/// output without wgpu. `Full` means use that output's shm capture
+/// verbatim; `Cropped` means use the output's shm capture then memcpy
+/// out the sub-rect. callers (one-shot main, daemon, pipeline routing)
 /// share this so the decision and the prewarm-skip stay in sync
-pub fn single_display_idx(cli: &Cli, outputs: &[OutputInfo]) -> Option<usize> {
+pub enum SingleOutputPath {
+    /// the whole captured frame from output[idx] is the answer
+    Full(usize),
+    /// shm-capture output[idx], then crop the rgba to `crop`. `crop` is
+    /// in the capture buffer's own pixel coords (top-left = (0,0))
+    Cropped { idx: usize, crop: Region },
+}
+
+/// detect a single-output fast path that bypasses wgpu. fires for:
+/// - `-d N` (full output N)
+/// - bare invocation on a single-monitor desktop (full output 0)
+/// - `-r` rectangles that exactly equal one output's max-scale physical bounds
+/// - `-r` rectangles fully contained within one output
+///
+/// the partial-region case (`Cropped`) wins when the region doesn't cross
+/// a monitor seam: shm-capture one output then memcpy the sub-rect is
+/// cheaper than spinning up wgpu just to crop. picker mode (`-r` bare)
+/// blocks the fast path because the picker UI itself needs wgpu
+pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Option<SingleOutputPath> {
     // explicit -d N. picker mode (-r bare) overrides
     if cli.display.is_some() && !matches!(cli.region, Some(RegionArg::Pick)) {
-        return cli.display;
+        return cli.display.map(SingleOutputPath::Full);
     }
     // bare invocation, single monitor: nothing to stitch, no region to crop
     if outputs.len() == 1 && cli.region.is_none() && cli.display.is_none() {
-        return Some(0);
+        return Some(SingleOutputPath::Full(0));
     }
-    // explicit region exactly covering one output
     let Some(RegionArg::Explicit(r)) = &cli.region else {
         return None;
     };
-    let scale = OutputCapture::info_global_scale(outputs)?;
+    let global_scale = OutputCapture::info_global_scale(outputs)?;
     // epsilon tolerates rounding from fractional scale (logical_width *
-    // scale isn't always an exact integer)
+    // global_scale isn't always an exact integer)
     let approx_eq = |a: f64, b: f64| (a - b).abs() < 0.5;
-    outputs.iter().enumerate().find_map(|(i, o)| {
-        let px = (o.logical_x as f64) * scale;
-        let py = (o.logical_y as f64) * scale;
-        let pw = (o.logical_width as f64) * scale;
-        let ph = (o.logical_height as f64) * scale;
-        let matches = approx_eq(r.x as f64, px)
+    for (i, o) in outputs.iter().enumerate() {
+        let px = (o.logical_x as f64) * global_scale;
+        let py = (o.logical_y as f64) * global_scale;
+        let pw = (o.logical_width as f64) * global_scale;
+        let ph = (o.logical_height as f64) * global_scale;
+        if approx_eq(r.x as f64, px)
             && approx_eq(r.y as f64, py)
             && approx_eq(r.w as f64, pw)
-            && approx_eq(r.h as f64, ph);
-        matches.then_some(i)
-    })
+            && approx_eq(r.h as f64, ph)
+        {
+            return Some(SingleOutputPath::Full(i));
+        }
+        let inside = (r.x as f64) >= px - 0.5
+            && (r.y as f64) >= py - 0.5
+            && (r.x as f64) + (r.w as f64) <= px + pw + 0.5
+            && (r.y as f64) + (r.h as f64) <= py + ph + 0.5;
+        if inside {
+            // translate max-scale region coords into this output's actual
+            // capture-buffer coords. when this output's physical resolution
+            // is lower than its max-scale projection (heterogeneous-scale
+            // multi-monitor), the region needs the same ratio scaling so
+            // the crop reaches the right pixels
+            let ratio = (o.physical_width as f64) / pw;
+            let local_x = ((r.x as f64) - px) * ratio;
+            let local_y = ((r.y as f64) - py) * ratio;
+            let local_w = (r.w as f64) * ratio;
+            let local_h = (r.h as f64) * ratio;
+            let crop = Region {
+                x: local_x.round() as i32,
+                y: local_y.round() as i32,
+                w: local_w.round().max(0.0) as u32,
+                h: local_h.round().max(0.0) as u32,
+            };
+            return Some(SingleOutputPath::Cropped { idx: i, crop });
+        }
+    }
+    None
 }
 
 /// run `on_stitch` against whichever stitch the cli selected (picker,
@@ -228,12 +302,12 @@ where
 }
 
 /// produce a Picture for the cli. `Ok(None)` = picker cancelled. picks
-/// the single-display fast path when `single_display_idx` resolves a
-/// candidate (`-d X`, or `-r X,Y,W,H` covering exactly one output),
-/// otherwise goes through the gpu_stitch pipeline.
+/// the single-output fast path when `single_output_path` resolves a
+/// candidate (`-d X`, or `-r X,Y,W,H` covering or contained within one
+/// output), otherwise goes through the gpu_stitch pipeline.
 ///
 /// `cached` = daemon hint-cached captures (`None` for one-shot). `warmed`
-/// is required except when single_display_idx fires
+/// is required except when single_output_path fires
 pub fn produce_picture(
     cli: &Cli,
     capturer: &mut dyn Capturer,
@@ -244,9 +318,21 @@ pub fn produce_picture(
     if outputs.is_empty() {
         bail!("no outputs available");
     }
-    if let Some(idx) = single_display_idx(cli, outputs) {
-        return produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)
-            .map(Some);
+    match single_output_path(cli, outputs) {
+        Some(SingleOutputPath::Full(idx)) => {
+            return produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)
+                .map(Some);
+        }
+        // shm-capture-then-CPU-crop only wins when wgpu isn't already
+        // warm. with a warmed device available (daemon), the dmabuf path
+        // captures zerocopy and the GPU readback is only the cropped
+        // pixels, beating shm's full-output memcpy. measured 17 ms vs
+        // 42 ms for a 300x200 region on a 4k monitor
+        Some(SingleOutputPath::Cropped { idx, crop }) if warmed.is_none() => {
+            let pic = produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)?;
+            return Ok(Some(crop_picture(pic, &crop)));
+        }
+        _ => {}
     }
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
     with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
@@ -272,16 +358,27 @@ pub fn produce_streamed<W: std::io::Write>(
     if outputs.is_empty() {
         bail!("no outputs available");
     }
-    if let Some(idx) = single_display_idx(cli, outputs) {
-        // single-display shm decode produces a Picture already, so the
-        // streaming entry point just encodes that
-        let picture = produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)?;
-        crate::image::write_png(&picture, writer)?;
+    // Cropped only wins for one-shot; see produce_picture comment
+    let fast_path = match single_output_path(cli, outputs) {
+        Some(SingleOutputPath::Full(idx)) => Some((idx, None)),
+        Some(SingleOutputPath::Cropped { idx, crop }) if warmed.is_none() => {
+            Some((idx, Some(crop)))
+        }
+        _ => None,
+    };
+    if let Some((idx, crop)) = fast_path {
+        let mut picture =
+            produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)?;
+        if let Some(crop) = crop {
+            picture = crop_picture(picture, &crop);
+        }
+        crate::image::write_png(&picture, cli.compression, writer)?;
         return Ok(Some((picture.width, picture.height)));
     }
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
+    let compression = cli.compression;
     with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
-        gpu_stitch_to_png(&stitch.stitch_ctx(), a, b, writer)?
+        gpu_stitch_to_png(&stitch.stitch_ctx(), a, b, compression, writer)?
             .ok_or_else(|| anyhow!("stitch returned no pixels"))
     })
 }
@@ -370,64 +467,145 @@ mod tests {
             output: None,
             clipboard: false,
             include_cursor: false,
+            compression: crate::cli::Compression::Fast,
+        }
+    }
+
+    fn full_idx(p: Option<SingleOutputPath>) -> Option<usize> {
+        match p {
+            Some(SingleOutputPath::Full(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    fn cropped(p: Option<SingleOutputPath>) -> Option<(usize, Region)> {
+        match p {
+            Some(SingleOutputPath::Cropped { idx, crop }) => Some((idx, crop)),
+            _ => None,
         }
     }
 
     #[test]
-    fn single_display_idx_honors_d_flag() {
+    fn single_output_path_honors_d_flag() {
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
         let cli = cli_with(None, Some(1));
-        assert_eq!(single_display_idx(&cli, &outs), Some(1));
+        assert_eq!(full_idx(single_output_path(&cli, &outs)), Some(1));
     }
 
     #[test]
-    fn single_display_idx_bare_invocation_single_monitor() {
+    fn single_output_path_bare_invocation_single_monitor() {
         // bare `awrf` with one connected display should hit the shm path
         // (nothing to stitch). pins the prewarm-skip in main.rs against
         // a regression
         let outs = vec![info(0, 0, 1920, 1080, 1.0)];
         let cli = cli_with(None, None);
-        assert_eq!(single_display_idx(&cli, &outs), Some(0));
+        assert_eq!(full_idx(single_output_path(&cli, &outs)), Some(0));
     }
 
     #[test]
-    fn single_display_idx_bare_invocation_multi_monitor_falls_through() {
+    fn single_output_path_bare_invocation_multi_monitor_falls_through() {
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
         let cli = cli_with(None, None);
-        assert_eq!(single_display_idx(&cli, &outs), None);
+        assert!(single_output_path(&cli, &outs).is_none());
     }
 
     #[test]
-    fn single_display_idx_picker_overrides_d_flag() {
+    fn single_output_path_picker_overrides_d_flag() {
         // -d N + -r (bare/pick) means picker; the cli validation forbids
         // -d + explicit -r but bare -r passes through, and picker mode must
-        // not short-circuit to a single display
+        // not short-circuit to a single output
         let outs = vec![info(0, 0, 1920, 1080, 1.0)];
         let cli = cli_with(Some(RegionArg::Pick), Some(0));
-        assert_eq!(single_display_idx(&cli, &outs), None);
+        assert!(single_output_path(&cli, &outs).is_none());
     }
 
     #[test]
-    fn single_display_idx_region_equals_one_output_at_scale_1() {
+    fn single_output_path_region_equals_one_output_at_scale_1() {
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
         let cli = cli_with(Some(RegionArg::Explicit(region(1920, 0, 1920, 1080))), None);
-        assert_eq!(single_display_idx(&cli, &outs), Some(1));
+        assert_eq!(full_idx(single_output_path(&cli, &outs)), Some(1));
     }
 
     #[test]
-    fn single_display_idx_region_equals_one_output_under_hidpi() {
+    fn single_output_path_region_equals_one_output_under_hidpi() {
         // scale=2 4K logical 0,0,1920,1080 has max-scale physical 0,0,3840,2160.
-        // user passing `-r 0,0,3840,2160` should hit the shm fast path
+        // user passing `-r 0,0,3840,2160` should hit the Full fast path
         let outs = vec![info(0, 0, 1920, 1080, 2.0)];
         let cli = cli_with(Some(RegionArg::Explicit(region(0, 0, 3840, 2160))), None);
-        assert_eq!(single_display_idx(&cli, &outs), Some(0));
+        assert_eq!(full_idx(single_output_path(&cli, &outs)), Some(0));
     }
 
     #[test]
-    fn single_display_idx_partial_region_falls_through() {
-        // partial region needs cropping -- can't use the shm fast path
+    fn single_output_path_partial_region_inside_one_output_is_cropped() {
+        // partial region fully inside one output: should take the shm+crop
+        // path. at scale=1 the region is its own crop
         let outs = vec![info(0, 0, 1920, 1080, 1.0)];
         let cli = cli_with(Some(RegionArg::Explicit(region(100, 100, 800, 600))), None);
-        assert_eq!(single_display_idx(&cli, &outs), None);
+        let got = cropped(single_output_path(&cli, &outs)).expect("partial inside one output");
+        assert_eq!(got.0, 0);
+        assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (100, 100, 800, 600));
+    }
+
+    #[test]
+    fn single_output_path_partial_region_under_hidpi_translates_to_local_pixels() {
+        // scale=2 4K output. max-scale region 200,200,400x300 lands inside
+        // the output. capture buffer is at physical 3840x2160 so the local
+        // crop is the same coordinates (this output IS the max-scale one)
+        let outs = vec![info(0, 0, 1920, 1080, 2.0)];
+        let cli = cli_with(Some(RegionArg::Explicit(region(200, 200, 400, 300))), None);
+        let got = cropped(single_output_path(&cli, &outs)).expect("partial inside one output");
+        assert_eq!(got.0, 0);
+        assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (200, 200, 400, 300));
+    }
+
+    #[test]
+    fn single_output_path_partial_region_heterogeneous_scale_targets_lower_dpi_output() {
+        // global_scale = 2. output 0 is scale=1 1080p at logical 0,0;
+        // its max-scale projection is 0,0 to 3840,2160 but the capture
+        // buffer is only 1920x1080. a max-scale region 500,400,200x100
+        // on this output translates to 250,200,100x50 in capture buffer
+        // coords
+        let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 2.0)];
+        let cli = cli_with(Some(RegionArg::Explicit(region(500, 400, 200, 100))), None);
+        let got = cropped(single_output_path(&cli, &outs)).expect("partial inside one output");
+        assert_eq!(got.0, 0);
+        assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (250, 200, 100, 50));
+    }
+
+    #[test]
+    fn single_output_path_cross_seam_region_falls_through() {
+        // region spans two monitors -- shm+crop can't help, must stitch
+        let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
+        let cli = cli_with(Some(RegionArg::Explicit(region(1800, 100, 400, 300))), None);
+        assert!(single_output_path(&cli, &outs).is_none());
+    }
+
+    #[test]
+    fn crop_picture_extracts_subrect() {
+        // build a 4x4 RGBA where pixel (x,y) is (x,y,0,255) so we can
+        // assert the right cells after cropping
+        let w = 4u32;
+        let h = 4u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i] = x as u8;
+                rgba[i + 1] = y as u8;
+                rgba[i + 3] = 255;
+            }
+        }
+        let pic = Picture {
+            rgba,
+            width: w,
+            height: h,
+        };
+        let out = crop_picture(pic, &region(1, 1, 2, 2));
+        assert_eq!((out.width, out.height), (2, 2));
+        // (1,1), (2,1), (1,2), (2,2)
+        assert_eq!(out.rgba[0..4], [1, 1, 0, 255]);
+        assert_eq!(out.rgba[4..8], [2, 1, 0, 255]);
+        assert_eq!(out.rgba[8..12], [1, 2, 0, 255]);
+        assert_eq!(out.rgba[12..16], [2, 2, 0, 255]);
     }
 }

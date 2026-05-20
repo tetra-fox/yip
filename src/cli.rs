@@ -69,6 +69,37 @@ pub struct Cli {
     /// (`ext-image-copy-capture-v1`)
     #[arg(long)]
     pub include_cursor: bool,
+
+    /// PNG compression bucket. mtpng wraps zlib at levels 1 / 6 / 9
+    /// respectively; intermediate zlib levels would produce identical
+    /// output to one of these three, so we expose only the buckets that
+    /// matter. default `fast` is awrf's "hotkey screenshot" identity --
+    /// screenshots aren't archival, encode latency matters more
+    #[arg(short = 'l', long = "compression", default_value_t = Compression::Fast, value_enum)]
+    pub compression: Compression,
+}
+
+/// PNG compression level, exposing exactly the three buckets mtpng can
+/// actually distinguish. names mirror mtpng's enum
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Compression {
+    /// fastest encode, ~15% larger files than `default` (zlib level 1)
+    #[default]
+    Fast,
+    /// zlib's default balance (level 6). ~3x slower encode than `fast`
+    Default,
+    /// smallest files, ~5-10x slower than `fast` (zlib level 9)
+    High,
+}
+
+impl std::fmt::Display for Compression {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Fast => "fast",
+            Self::Default => "default",
+            Self::High => "high",
+        })
+    }
 }
 
 impl Cli {
