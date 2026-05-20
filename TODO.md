@@ -4,6 +4,37 @@ Deferred work with concrete trigger conditions. Not a wishlist.
 
 ---
 
+## Interactive TUI toplevel picker (`--choose-toplevel`)
+
+**Trigger:** if the native + matched ext-protocol paths still leave
+a non-trivial percentage of window-mode captures falling back to
+crop. Modeled after `wayshot --choose-toplevel`
+([wayshot/src/screenshot.rs:115](https://github.com/waycrate/wayshot/blob/main/wayshot/src/screenshot.rs#L115)).
+
+**Why:** a TUI fuzzy-select over `ext-foreign-toplevel-list-v1`
+bypasses the geometry-to-identifier mapping entirely - the user
+picks from a list of `"app_id title"` lines and the wayland handle
+is known directly. Doesn't help the point-and-click flow but is a
+clean fallback for cases where matching can't disambiguate (and
+for headless / scripted use).
+
+**Scope:**
+
+- New flag `--choose-toplevel` parallel to `--choose-output` (also
+  TBD). Mutually exclusive with `-r` / `-R` / `-d`.
+- TUI = `dialoguer::FuzzySelect`. Reads from the existing
+  `Capturer::enumerate_toplevels` snapshot, no new capture
+  machinery.
+- Output via the same `Capturer::capture_toplevel(identifier)`
+  path that the visual picker already uses, so 90% of the code is
+  reused.
+
+**Out of scope:** integrating the TUI into the visual picker as a
+disambiguation fallback. Cool idea but probably more UX harm than
+help (modal switch mid-pick).
+
+---
+
 ## Migrate dmabuf import to wgpu 30's `texture_from_dmabuf_fd`
 
 **Trigger:** wgpu 30 stable release. As of 2026-05-15 it's in trunk only;
@@ -209,56 +240,6 @@ with `--physical` to mirror `-R`.
 
 **Out of scope:** capture, file/clipboard output, anything beyond
 coords. Those are `awrf`'s job. `awrf-pick` stays a selector.
-
----
-
-## True per-window capture in window mode
-
-**Trigger:** any time. Fixes the "selected window was behind another
-window, so the capture has the foreground window in it too" failure
-mode — currently we crop the window's rect out of a full-desktop
-capture, so anything occluding it ends up in the output.
-
-**Why:** the user pressed Space to snap to a window. The intent is
-"I want this window," not "I want this rectangle of pixels." Cropping
-from the desktop capture is the wrong primitive; capturing the
-window's own buffer is the right one.
-
-**Protocol path:** `ext-foreign-toplevel-image-capture-source-manager-v1`
-
-- existing `ext-image-copy-capture-manager-v1`. We already enumerate
-  toplevels via `ext-foreign-toplevel-list-v1` in
-  [src/picker/wayland/toplevels.rs](src/picker/wayland/toplevels.rs) —
-  the handles needed to create a toplevel-sourced capture session are
-  in hand. The new wiring is: in window mode, instead of (or in
-  addition to) capturing outputs and cropping, create a capture source
-  from the selected toplevel handle and copy from it. Same dmabuf
-  import path, same wgpu side; only the _source_ changes.
-
-**Hyprland fallback:** `hyprland-toplevel-export-v1` for older
-Hyprland or compositors that ship the Hyprland-native path before
-the ext-_variant. Lower priority — implement the ext-_ path first,
-add the hyprland-native path only if a user reports the ext-\* path
-missing on their version.
-
-**Compositor support:** Hyprland ✓. Sway ✓ (recent versions). KWin
-partial — output capture works, toplevel-source variant support is
-incomplete; verify before relying on it. GNOME never exposes this
-directly (portal-only).
-
-**Fallback behavior:** if the compositor doesn't advertise
-`ext-foreign-toplevel-image-capture-source-manager-v1` (nor
-`hyprland-toplevel-export-v1`), window mode silently falls back to
-the current crop-from-desktop path. No flag, no user-visible knob —
-the user picked a window, give them the cleanest window capture the
-compositor allows.
-
-**Caveat to document, not work around:** occluded windows may return
-a stale buffer (compositor suppresses frame callbacks while
-occluded; animated apps freeze on the last visible frame). Static
-apps are unaffected. Mention this in the README's wayland-notes
-section once the feature lands; don't try to fix it from our side —
-the compositor decides what buffer exists.
 
 ---
 

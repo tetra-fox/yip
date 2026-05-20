@@ -16,16 +16,12 @@ use wayland_client::{
     EventQueue,
     protocol::{wl_buffer, wl_output},
 };
-use wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1::ExtImageCaptureSourceV1;
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
-use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::Options;
-use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
 
-use crate::NAME;
 use crate::capture::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
 
-use super::{Bindings, SessionState, State, WaylandOutput};
+use super::{Bindings, CaptureSession, SessionState, State, WaylandOutput, cursor_opts};
 
 /// per-output result of a successful dmabuf capture. pairs the dmabuf handle
 /// (owns the fd + keeps the gbm BO alive) with the frame's effective transform
@@ -34,10 +30,6 @@ pub struct DmabufCapture {
     pub handle: DmabufHandle,
     pub y_invert: bool,
 }
-
-/// in-flight capture session keyed by `output.global_name`. held in a Vec
-/// alongside the source/session proxies the dmabuf path destroys at teardown
-type CaptureSession = (u32, ExtImageCaptureSourceV1, ExtImageCopyCaptureSessionV1);
 
 impl Bindings {
     /// whether the compositor exposed linux-dmabuf-v1 at setup time. cheap;
@@ -65,18 +57,10 @@ impl Bindings {
         driver_modifiers: &dyn Fn(u32) -> Vec<u64>,
         include_cursor: bool,
     ) -> Result<Option<Vec<DmabufCapture>>> {
-        let Some(linux_dmabuf) = self.linux_dmabuf.as_ref() else {
+        if self.linux_dmabuf.is_none() {
             return Ok(None);
-        };
-        let opts = if include_cursor {
-            Options::PaintCursors
-        } else {
-            Options::empty()
-        };
-
-        // phase 1: negotiate. Open sessions, await Done on each, collect each
-        // session's (dmabuf_device, dmabuf_formats). Identical shape to the
-        // shm path so the teardown semantics line up
+        }
+        let opts = cursor_opts(include_cursor);
         let mut sessions = Vec::with_capacity(outputs.len());
         for info in outputs {
             let id = info.global_name;
@@ -85,6 +69,28 @@ impl Bindings {
             let session = self.capture_mgr.create_session(&source, opts, &self.qh, id);
             sessions.push((id, source, session));
         }
+        self.drive_dmabuf_capture(sessions, event_queue, state, driver_modifiers)
+    }
+
+    /// run the negotiation, allocation and capture loop against a list of
+    /// already-opened sessions. shared by the per-output and per-toplevel
+    /// paths; only the source-creation step differs upstream. caller must
+    /// ensure `self.linux_dmabuf` is `Some` before opening sessions
+    pub(super) fn drive_dmabuf_capture(
+        &self,
+        sessions: Vec<CaptureSession>,
+        event_queue: &mut EventQueue<State>,
+        state: &mut State,
+        driver_modifiers: &dyn Fn(u32) -> Vec<u64>,
+    ) -> Result<Option<Vec<DmabufCapture>>> {
+        let linux_dmabuf = self
+            .linux_dmabuf
+            .as_ref()
+            .expect("caller must check linux_dmabuf before opening sessions");
+
+        // phase 1: negotiate. await Done on each session, collect each
+        // session's (dmabuf_device, dmabuf_formats). Identical shape to the
+        // shm path so the teardown semantics line up
         while sessions.iter().any(|(id, _, _)| {
             let s = &state.sessions[id];
             !s.done && s.failed.is_none()
@@ -118,7 +124,7 @@ impl Bindings {
             common_dev = Some(dev);
             let Some((fourcc, mods)) = pick_dmabuf_format(&s.dmabuf_formats, driver_modifiers)
             else {
-                if std::env::var_os("AWRF_DEBUG").is_some() {
+                if tracing::enabled!(tracing::Level::DEBUG) {
                     let advertised: Vec<String> = s
                         .dmabuf_formats
                         .iter()
@@ -133,22 +139,24 @@ impl Bindings {
                             )
                         })
                         .collect();
-                    eprintln!(
-                        "[diag] dmabuf: no (fourcc, modifier) overlap for output {id}; \
-                         compositor advertised: {}",
-                        advertised.join("; ")
+                    tracing::debug!(
+                        output = id,
+                        advertised = advertised.join("; "),
+                        "dmabuf: no (fourcc, modifier) overlap; falling back to shm",
                     );
                 }
                 return Ok(self.dmabuf_negotiation_teardown(sessions, state, event_queue));
             };
-            if std::env::var_os("AWRF_DEBUG").is_some() {
-                eprintln!(
-                    "[diag] dmabuf: output {id} picked fourcc={fourcc:#x} \
-                     intersection_mods=[{}]",
-                    mods.iter()
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                tracing::debug!(
+                    output = id,
+                    fourcc = format!("{fourcc:#x}"),
+                    intersection_mods = mods
+                        .iter()
                         .map(|m| format!("{m:#x}"))
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    "dmabuf picked format",
                 );
             }
             chosen.push((dev, fourcc, mods));
@@ -161,7 +169,7 @@ impl Bindings {
         let allocator = match DmabufAllocator::from_dev_t(dev) {
             Ok(a) => a,
             Err(e) => {
-                eprintln!("{NAME}: dmabuf allocator init failed ({e:#}); falling back to shm");
+                tracing::warn!("dmabuf allocator init failed ({e:#}); falling back to shm");
                 return Ok(self.dmabuf_negotiation_teardown(sessions, state, event_queue));
             }
         };
@@ -193,8 +201,8 @@ impl Bindings {
             let bo = match allocator.allocate(width, height, *fourcc, mods) {
                 Ok(bo) => bo,
                 Err(e) => {
-                    eprintln!(
-                        "{NAME}: gbm allocate failed for output {id} \
+                    tracing::warn!(
+                        "gbm allocate failed for output {id} \
                          ({width}x{height} fourcc={fourcc:#x}): {e:#}; falling back to shm"
                     );
                     drop(per_capture);
@@ -202,10 +210,10 @@ impl Bindings {
                 }
             };
             if bo.plane_count() != 1 {
-                eprintln!(
-                    "{NAME}: compositor's chosen format yielded {} planes; \
+                tracing::warn!(
+                    planes = bo.plane_count(),
+                    "compositor's chosen format yielded multi-plane buffer; \
                      dmabuf path only handles single-plane formats; falling back to shm",
-                    bo.plane_count()
                 );
                 drop(bo);
                 drop(per_capture);
@@ -265,7 +273,7 @@ impl Bindings {
             });
         }
 
-        if std::env::var_os("AWRF_DEBUG").is_some() {
+        if tracing::enabled!(tracing::Level::TRACE) {
             for p in &per_capture {
                 let advertised = &state.sessions[&p.id].dmabuf_formats;
                 let chosen_mods: Vec<u64> = advertised
@@ -273,19 +281,18 @@ impl Bindings {
                     .find(|(f, _)| *f == p.fourcc)
                     .map(|(_, m)| m.clone())
                     .unwrap_or_default();
-                eprintln!(
-                    "[diag] dmabuf attach output {}: fourcc={:#x} chosen_mod={:#x} \
-                     stride={} offset={} advertised_mods=[{}]",
-                    p.id,
-                    p.fourcc,
-                    p.modifier,
-                    p.stride,
-                    p.offset,
-                    chosen_mods
+                tracing::trace!(
+                    output = p.id,
+                    fourcc = format!("{:#x}", p.fourcc),
+                    chosen_mod = format!("{:#x}", p.modifier),
+                    stride = p.stride,
+                    offset = p.offset,
+                    advertised_mods = chosen_mods
                         .iter()
                         .map(|m| format!("{m:#x}"))
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    "dmabuf attach",
                 );
             }
         }
@@ -302,10 +309,10 @@ impl Bindings {
         // failures bail
         for p in &per_capture {
             if let Some(reason) = state.sessions[&p.id].failed {
-                eprintln!(
-                    "{NAME}: compositor rejected dmabuf for output {} ({reason:?}); \
-                     falling back to shm",
-                    p.id
+                tracing::warn!(
+                    output = p.id,
+                    reason = ?reason,
+                    "compositor rejected dmabuf; falling back to shm",
                 );
                 for p in &per_capture {
                     p.frame.destroy();

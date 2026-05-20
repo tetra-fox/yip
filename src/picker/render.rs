@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
@@ -8,6 +10,50 @@ use crate::gpu::Prewarmed;
 
 use super::geom::{Modifiers, selection_corners};
 use super::stitch::{StitchResources, upload_screenshots};
+
+/// pair of corners describing a selection rect in VD coords
+pub(super) type Corners = ((f64, f64), (f64, f64));
+
+/// how long the window-mode rect takes to slide from its previous
+/// position to the newly-hovered window. 150ms with ease-out-cubic
+/// (snappy start, gentle finish) reads as "responsive but smooth"
+const TWEEN_DURATION: Duration = Duration::from_millis(150);
+
+/// running tween between two rects. lives only in window-mode while
+/// the rect is mid-flight to a new target; cleared as soon as it
+/// settles
+pub(super) struct Tween {
+    pub(super) start: Corners,
+    pub(super) end: Corners,
+    pub(super) started: Instant,
+}
+
+impl Tween {
+    pub(super) fn at(&self, now: Instant) -> Corners {
+        let elapsed = now.duration_since(self.started);
+        if elapsed >= TWEEN_DURATION {
+            return self.end;
+        }
+        let t = elapsed.as_secs_f64() / TWEEN_DURATION.as_secs_f64();
+        // ease-out-cubic
+        let e = 1.0 - (1.0 - t).powi(3);
+        let lerp = |a: f64, b: f64| a + (b - a) * e;
+        (
+            (
+                lerp(self.start.0.0, self.end.0.0),
+                lerp(self.start.0.1, self.end.0.1),
+            ),
+            (
+                lerp(self.start.1.0, self.end.1.0),
+                lerp(self.start.1.1, self.end.1.1),
+            ),
+        )
+    }
+
+    pub(super) fn done(&self, now: Instant) -> bool {
+        now.duration_since(self.started) >= TWEEN_DURATION
+    }
+}
 
 /// backend-supplied raw handles for one picker window. the backend MUST
 /// keep the native surface (wl_surface / HWND / etc.) alive for the
@@ -72,8 +118,26 @@ pub(crate) struct PickerState {
     /// magnifier source-rect side length, in source pixels. adjusted by
     /// scroll wheel, clamped at the input handler
     pub(super) magnifier_viewport_pixels: u32,
+    /// the corners last shown to the user in window-mode. used as the
+    /// start point when the cursor moves to a new window and we begin
+    /// a tween from where the rect currently sits. None outside window
+    /// mode or before the first window-mode frame
+    pub(super) last_window_corners: Option<Corners>,
+    /// active rect-slide animation, set only while a tween is in
+    /// progress. the wayland backend's tween-tick timer polls
+    /// `tween.is_some()` to decide whether to keep firing
+    pub(super) tween: Option<Tween>,
     /// windows pending redraw. push from input handler, drain between dispatches
     pub(crate) dirty: Vec<usize>,
+}
+
+impl PickerState {
+    /// true while an animation is mid-flight. the wayland backend's
+    /// tween-tick timer polls this every 16ms to decide whether to
+    /// schedule the next frame
+    pub(crate) fn tween_active(&self) -> bool {
+        self.tween.is_some()
+    }
 }
 
 /// picker sub-mode. toggled with Space, Escape backs out to Drag
@@ -112,15 +176,33 @@ impl PickerState {
     /// monitor - shouldn't happen in practice since the picker covers all
     /// outputs, but stays safe under hot-plug races
     pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
+        self.window_mode_rect_and_id_at(cursor).map(|(r, _)| r)
+    }
+
+    /// like [`Self::window_mode_rect_at`] but also returns whichever
+    /// window handles the picker resolved for that toplevel. all
+    /// handles `None` when the cursor is on the monitor-fallback path
+    /// (no toplevel under the cursor) or when neither matcher had a
+    /// usable id for that window
+    pub(super) fn window_mode_rect_and_id_at(
+        &self,
+        cursor: (f64, f64),
+    ) -> Option<((f64, f64, f64, f64), crate::capture::WindowHandles)> {
         for w in &self.toplevels {
             if w.contains(cursor.0, cursor.1) {
-                return Some(w.vd_rect);
+                return Some((
+                    w.vd_rect,
+                    crate::capture::WindowHandles {
+                        hyprland_address: w.hyprland_address.clone(),
+                        wayland_identifier: w.identifier.clone(),
+                    },
+                ));
             }
         }
         for p in &self.placements {
             let (x, y, lw, lh) = p.logical_rect();
             if cursor.0 >= x && cursor.0 < x + lw && cursor.1 >= y && cursor.1 < y + lh {
-                return Some((x, y, lw, lh));
+                return Some(((x, y, lw, lh), crate::capture::WindowHandles::default()));
             }
         }
         None
@@ -344,19 +426,16 @@ pub(crate) fn create_picker_state(
         pipeline: prewarmed_pipeline,
     } = warmed.picker_resources.clone();
 
-    let debug = std::env::var_os("AWRF_DEBUG").is_some();
-    if debug {
-        eprintln!("[diag] {} captures to place:", captures.len());
+    tracing::debug!(count = captures.len(), "captures to place");
+    if tracing::enabled!(tracing::Level::TRACE) {
         for (i, c) in captures.iter().enumerate() {
-            eprintln!(
-                "[diag]  cap {}: name={:?} physical={}x{} logical_origin={:?} logical_size={}x{}",
-                i,
-                c.name,
-                c.physical_size.0,
-                c.physical_size.1,
-                c.logical_origin,
-                c.logical_size.0,
-                c.logical_size.1,
+            tracing::trace!(
+                cap = i,
+                name = ?c.name,
+                physical = format!("{}x{}", c.physical_size.0, c.physical_size.1),
+                logical_origin = ?c.logical_origin,
+                logical = format!("{}x{}", c.logical_size.0, c.logical_size.1),
+                "placement",
             );
         }
     }
@@ -514,6 +593,8 @@ pub(crate) fn create_picker_state(
         window_mode_hint_shown: false,
         cursor_warp: None,
         magnifier_viewport_pixels: DEFAULT_MAGNIFIER_VIEWPORT,
+        last_window_corners: None,
+        tween: None,
         dirty: Vec::new(),
     })
 }

@@ -6,7 +6,7 @@
 
 use anyhow::{Result, bail};
 
-use crate::capture::OutputCapture;
+use crate::capture::{OutputCapture, ToplevelInfo, WindowHandles};
 use crate::cli::CoordinateSpace;
 use crate::gpu::Prewarmed;
 use crate::picker::stitch::Stitch;
@@ -24,31 +24,43 @@ pub(crate) mod toplevels;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 
-/// interactive region picker. runs `on_stitch` against the assembled
-/// `Stitch` and selection corners once the user releases; the closure
-/// decides whether to build a Picture or stream directly to a writer.
-/// `Ok(None)` on user cancel. `tooltip_space` controls which coordinate
-/// space the picker's cursor/size readout reports in -- logical
-/// (slurp-style) or physical (max-scale pixels)
-pub(crate) fn pick<F, T>(
+/// what the picker hands back to the pipeline on a successful selection.
+/// `stitch` is the assembled desktop capture; `corner_a`/`corner_b` are
+/// the selection rect in logical coords. `handles` carries any window
+/// identifiers the picker resolved -- when at least one is set the
+/// pipeline tries `Capturer::capture_toplevel(handles)` first and falls
+/// back to stitching the rect on any failure
+pub(crate) struct Picked {
+    pub stitch: Stitch,
+    pub corner_a: (f64, f64),
+    pub corner_b: (f64, f64),
+    pub handles: WindowHandles,
+}
+
+/// interactive region picker. returns the user's selection (rect plus
+/// the assembled stitch) on press-release, `Ok(None)` on cancel.
+/// `tooltip_space` controls which coordinate space the picker's
+/// cursor/size readout reports in -- logical (slurp-style) or physical
+/// (max-scale pixels). `toplevels` is the capturer's snapshot of
+/// currently-mapped wayland toplevels (empty when the compositor
+/// doesn't expose ext-foreign-toplevel-list-v1); the picker uses it
+/// to attach an identifier to each window-mode rect
+pub(crate) fn pick(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
     tooltip_space: CoordinateSpace,
-    on_stitch: F,
-) -> Result<Option<T>>
-where
-    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
-{
+    toplevels: Vec<ToplevelInfo>,
+) -> Result<Option<Picked>> {
     if captures.is_empty() {
         bail!("no captures supplied to picker");
     }
     #[cfg(target_os = "linux")]
     {
-        wayland::run(captures, warmed, tooltip_space, on_stitch)
+        wayland::run(captures, warmed, tooltip_space, toplevels)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (captures, warmed, tooltip_space, on_stitch);
+        let _ = (captures, warmed, tooltip_space, toplevels);
         bail!("picker not yet implemented on this platform");
     }
 }

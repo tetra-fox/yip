@@ -3,28 +3,42 @@ use crate::capture::OutputCapture;
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-    MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState, Uniforms,
+    Corners, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState, Tween,
+    Uniforms,
 };
 /// wl_fixed_t precision (24.8) -> ~1/256 logical pixel. Rounding nudge
 /// deltas to this grain ensures the predicted `cursor_vd` matches the
 /// position the compositor will report in its Motion echo bit-for-bit,
 /// so PointerMoved's equality dedupe swallows the echo
 const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
+
+/// drag distance below this many logical pixels from press position is
+/// treated as a click, not a drag. anything above flips window-mode to
+/// drag-mode so the user can drag out a region from inside a window.
+/// 4 px covers typical mouse jitter between mouse-down and mouse-up
+/// without swallowing intentional drags
+const WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX: f64 = 4.0;
 use super::stitch::{ensure_alloc_fits, intended_output};
 
 /// result of one picker input tick. the caller decides how to react: the
 /// one-shot backend exits its event loop; the daemon backend replies on the
 /// request channel and tears down the picker session.
 ///
-/// `Selected` carries only the chosen rect, not a Picture. gpu_stitch
-/// runs in the backend's teardown path so the wayland overlay can be
-/// dismissed before the stitch starts
+/// `Selected` carries only the chosen rect (plus, when the user picked
+/// a window in window-mode, the toplevel's wayland identifier), not a
+/// Picture. gpu_stitch runs in the backend's teardown path so the wayland
+/// overlay can be dismissed before the stitch starts
 pub(crate) enum PickerOutcome {
     Continue,
     Cancelled,
     Selected {
         corner_a: (f64, f64),
         corner_b: (f64, f64),
+        /// every window handle the picker could resolve for the
+        /// selected window. caller hands this to
+        /// `Capturer::capture_toplevel`; on any failure it falls back
+        /// to cropping the desktop capture at (corner_a, corner_b)
+        handles: crate::capture::WindowHandles,
     },
     Error(anyhow::Error),
 }
@@ -59,6 +73,20 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             if state.drag_start.is_none() {
                 return PickerOutcome::Continue;
             }
+            // window-mode + cursor-over-toplevel: grab whichever window
+            // handles the picker resolved (Hyprland address and/or
+            // wayland identifier). monitor-fallback rects (cursor
+            // outside any toplevel) leave both `None`, so the pipeline
+            // crops the desktop capture instead
+            let handles = if state.mode == PickerMode::Window {
+                state
+                    .cursor_vd
+                    .and_then(|c| state.window_mode_rect_and_id_at(c))
+                    .map(|(_, h)| h)
+                    .unwrap_or_default()
+            } else {
+                crate::capture::WindowHandles::default()
+            };
             match state.current_corners() {
                 Some((a, b)) => {
                     // sub-pixel drag or no monitor intersect: keep the
@@ -85,6 +113,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
                     PickerOutcome::Selected {
                         corner_a: a,
                         corner_b: b,
+                        handles,
                     }
                 }
                 None => PickerOutcome::Continue,
@@ -102,12 +131,24 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             }
             state.cursor_vd = Some(position);
             // Window-mode -> Drag-mode handoff: if the user pressed while in
-            // window-mode (drag_start was captured at press time) and is now
-            // actually moving, treat that as the start of a drag - drag_start
-            // already points at the press position, so the drag rect grows
-            // from there as expected
-            if state.mode == PickerMode::Window && state.drag_start.is_some() {
-                state.mode = PickerMode::Drag;
+            // window-mode (drag_start was captured at press time) and is
+            // actually dragging, treat that as the start of a drag -
+            // drag_start already points at the press position, so the drag
+            // rect grows from there as expected.
+            //
+            // The threshold rejects mouse jitter between mouse-down and
+            // mouse-up so a user pressing Space then clicking a window
+            // doesn't accidentally turn it into a one-pixel drag and lose
+            // the window-mode commit (which is the only path that carries
+            // the toplevel identifier through to capture_toplevel)
+            if state.mode == PickerMode::Window
+                && let Some(start) = state.drag_start
+            {
+                let dx = position.0 - start.0;
+                let dy = position.1 - start.1;
+                if (dx * dx + dy * dy).sqrt() > WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX {
+                    state.mode = PickerMode::Drag;
+                }
             }
             if state.drag_start.is_some()
                 && state.modifiers.ctrl
@@ -149,8 +190,85 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
     }
 }
 
+/// project `state.current_corners()` through the rect-slide animator.
+/// in window mode this returns the eased-in-progress rect (and starts
+/// or rebases a tween as the target shifts); in drag mode it passes
+/// through unchanged and clears any leftover tween from a prior
+/// window-mode session
+fn animated_corners(state: &mut PickerState) -> Option<Corners> {
+    let target = state.current_corners();
+    if state.mode != PickerMode::Window {
+        // clear any in-flight tween; reset last-shown so re-entering
+        // window mode snaps to the first hovered window instead of
+        // animating from wherever the drag rect happened to be
+        state.tween = None;
+        state.last_window_corners = None;
+        return target;
+    }
+    let target = match target {
+        Some(t) => t,
+        None => {
+            state.tween = None;
+            state.last_window_corners = None;
+            return None;
+        }
+    };
+    let now = std::time::Instant::now();
+    let display = match state.tween.take() {
+        Some(t) if t.end == target => {
+            if t.done(now) {
+                target
+            } else {
+                let here = t.at(now);
+                state.tween = Some(t);
+                here
+            }
+        }
+        Some(t) => {
+            // target moved mid-flight - rebase the tween from the
+            // currently-visible position so the rect doesn't jump
+            let from = t.at(now);
+            state.tween = Some(Tween {
+                start: from,
+                end: target,
+                started: now,
+            });
+            from
+        }
+        None => match state.last_window_corners {
+            Some(last) if last != target => {
+                state.tween = Some(Tween {
+                    start: last,
+                    end: target,
+                    started: now,
+                });
+                last
+            }
+            _ => target,
+        },
+    };
+    state.last_window_corners = Some(display);
+    Some(display)
+}
+
+/// advance the picker's tween by one frame. called by the wayland
+/// backend's wl_surface.frame callback once per vsync while a tween
+/// is in flight; no-op when nothing is animating. ensures at least
+/// one window is dirty so the next commit attaches a buffer and the
+/// frame-callback chain keeps firing (a sub-pixel tick that doesn't
+/// change uniforms would otherwise stall the animation mid-flight)
+pub(crate) fn tick_tween(state: &mut PickerState) {
+    if !state.tween_active() {
+        return;
+    }
+    update_uniforms_and_redraw(state);
+    if state.dirty.is_empty() && !state.windows.is_empty() {
+        mark_window_dirty(state, 0);
+    }
+}
+
 fn update_uniforms_and_redraw(state: &mut PickerState) {
-    let corners = state.current_corners();
+    let corners = animated_corners(state);
     let cursor_vd = state.cursor_vd;
     let magnifier_viewport = state.magnifier_viewport_pixels;
     for i in 0..state.windows.len() {
@@ -426,10 +544,9 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
                 PickerMode::Drag => {
                     if state.toplevels.is_empty() && !state.window_mode_hint_shown {
                         state.window_mode_hint_shown = true;
-                        eprintln!(
-                            "[{}] window-mode: no toplevel source for this compositor - \
-                             falling back to per-monitor selection",
-                            crate::NAME,
+                        tracing::info!(
+                            "window-mode: no toplevel source for this compositor - \
+                             falling back to per-monitor selection"
                         );
                     }
                     state.mode = PickerMode::Window;

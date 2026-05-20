@@ -4,7 +4,6 @@ use std::thread;
 
 use anyhow::Result;
 
-use crate::NAME;
 use crate::capture::Capturer;
 use crate::gpu::{Prewarmed, start_prewarm};
 use crate::image::{
@@ -239,6 +238,12 @@ fn install_shutdown_signals(_tx: Sender<DaemonMsg>) -> Result<()> {
 }
 
 pub fn run() -> Result<()> {
+    // daemon has no -v on its own argv (clients pass -v on the request
+    // side and read their own client-local tracing). 0 keeps the daemon
+    // quiet by default; `RUST_LOG=awrf=debug awrf daemon` overrides for
+    // operators tailing the daemon's terminal
+    crate::log::init(0);
+
     // tune glibc's mmap/trim thresholds so the repeating ~96 MB output
     // buffer recycles through the sbrk heap instead of mmap/munmap
     // (see comment on the helper)
@@ -252,10 +257,7 @@ pub fn run() -> Result<()> {
     let (tx, rx) = channel::<DaemonMsg>();
     install_shutdown_signals(tx.clone())?;
     let listener = transport::listen()?;
-    eprintln!(
-        "{NAME}-daemon: listening on {}",
-        transport::endpoint_display()
-    );
+    tracing::info!("daemon listening on {}", transport::endpoint_display());
     thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
@@ -263,7 +265,7 @@ pub fn run() -> Result<()> {
                     let tx = tx.clone();
                     thread::spawn(move || handle_connection(stream, tx));
                 }
-                Err(e) => eprintln!("{NAME}-daemon: accept failed: {e}"),
+                Err(e) => tracing::error!("accept failed: {e}"),
             }
         }
     });
@@ -287,11 +289,11 @@ pub fn run() -> Result<()> {
     let clipboard = match clipboard_h.join() {
         Ok(Ok(cb)) => Some(cb),
         Ok(Err(e)) => {
-            eprintln!("{NAME}-daemon: clipboard prewarm failed: {e}; will retry per-request");
+            tracing::warn!("clipboard prewarm failed: {e}; will retry per-request");
             None
         }
         Err(_) => {
-            eprintln!("{NAME}-daemon: clipboard prewarm thread panicked; will retry per-request");
+            tracing::warn!("clipboard prewarm thread panicked; will retry per-request");
             None
         }
     };

@@ -6,6 +6,7 @@ mod cli;
 mod daemon;
 mod gpu;
 mod image;
+mod log;
 mod picker;
 mod pipeline;
 mod prof;
@@ -56,6 +57,7 @@ fn main() -> Result<()> {
 
     let argv = bare_region_before_flag(argv);
     let mut cli = Cli::parse_from(argv);
+    log::init(cli.verbose);
     // -d X and an explicit region (-r or -R) are mutually exclusive. -d
     // picks one display outright; an explicit region already specifies
     // where to capture (it can span any displays the rect intersects).
@@ -120,12 +122,14 @@ fn main() -> Result<()> {
     // picker tooltip reports numbers in whichever space the user typed
     pipeline::normalize_region(&mut cli, &outputs)?;
 
-    let debug = std::env::var_os("AWRF_DEBUG").is_some();
-    if debug {
+    if tracing::enabled!(tracing::Level::DEBUG) {
         for o in &outputs {
-            eprintln!(
-                "[diag] output id={} name={:?} logical_pos=({},{}) logical_size={}x{}",
-                o.id, o.name, o.logical_x, o.logical_y, o.logical_width, o.logical_height,
+            tracing::debug!(
+                id = o.id,
+                name = ?o.name,
+                logical_pos = format!("({},{})", o.logical_x, o.logical_y),
+                logical_size = format!("{}x{}", o.logical_width, o.logical_height),
+                "output",
             );
         }
     }

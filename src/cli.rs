@@ -95,6 +95,14 @@ pub struct Cli {
     #[arg(short = 'l', long = "compression", default_value_t = Compression::Fast, value_enum)]
     pub compression: Compression,
 
+    /// verbosity. `-v` info, `-vv` debug, `-vvv` trace. default is
+    /// warn (quiet -- only warnings and errors print). `RUST_LOG`
+    /// overrides this when set, e.g. `RUST_LOG=awrf::capture=trace`
+    /// for per-module filtering
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+    #[serde(default)]
+    pub verbose: u8,
+
     /// coordinate space the user asked for on the region flag. derived
     /// state populated by `pipeline::normalize_region` after outputs are
     /// known; only meaningful when `region == Some(Pick)` so the picker

@@ -38,8 +38,6 @@ use ash::vk;
 use drm_fourcc::{DrmFourcc, DrmModifier};
 use gbm::{BufferObject, BufferObjectFlags, Device as GbmDevice};
 
-use crate::NAME;
-
 // `BufferObject` is used as a return type by `Allocator::allocate`; the
 // caller (wayland.rs) extracts fds from it and drops it before constructing
 // a `DmabufHandle`. See the note on `DmabufHandle` about kernel refcounts.
@@ -314,9 +312,9 @@ pub fn try_open_device_with_dmabuf_modifier(
     let open_device = match open_device {
         Ok(d) => d,
         Err(e) => {
-            eprintln!(
-                "{NAME}: open_with_callback failed ({e}); falling back to \
-                 wgpu device init without VK_EXT_image_drm_format_modifier"
+            tracing::warn!(
+                "open_with_callback failed ({e}); falling back to wgpu device init \
+                 without VK_EXT_image_drm_format_modifier"
             );
             return None;
         }
@@ -324,10 +322,7 @@ pub fn try_open_device_with_dmabuf_modifier(
     match unsafe { adapter.create_device_from_hal::<Vulkan>(open_device, desc) } {
         Ok((device, queue)) => Some((device, queue)),
         Err(e) => {
-            eprintln!(
-                "{NAME}: create_device_from_hal failed ({e}); falling back to \
-                 wgpu device init"
-            );
+            tracing::warn!("create_device_from_hal failed ({e}); falling back to wgpu device init");
             None
         }
     }

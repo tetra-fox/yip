@@ -16,10 +16,7 @@ pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
         return Ok(None);
     };
 
-    let req = Request {
-        cli: cli.clone(),
-        debug: std::env::var_os("AWRF_DEBUG").is_some(),
-    };
+    let req = Request { cli: cli.clone() };
     write_msg(&mut stream, &req)?;
 
     // stream the response straight to stdout. for `-o -` the daemon's

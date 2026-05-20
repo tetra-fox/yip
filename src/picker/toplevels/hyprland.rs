@@ -1,5 +1,6 @@
-//! Compositor-specific toplevel enumeration. Today: Hyprland over its
-//! IPC socket. Sway / KDE / etc. would land as parallel impls
+//! Hyprland IPC backend for toplevel enumeration. talks to
+//! `$XDG_RUNTIME_DIR/hypr/$INSTANCE/.socket.sock` (the same socket
+//! `hyprctl` uses) and parses `j/clients` JSON
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -9,12 +10,16 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::picker::toplevels::{WindowRect, WindowSource};
+use super::{WindowRect, WindowSource};
 
 /// subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
-/// logical pixels (= our VD coords). `focusHistoryID == 0` is topmost
+/// logical pixels (= our VD coords). `focusHistoryID == 0` is topmost.
+/// `address` is Hyprland's stable per-window pointer-as-hex-string,
+/// fed straight to `hyprland-toplevel-export-v1` for unambiguous
+/// capture
 #[derive(Deserialize)]
 struct HyprClient {
+    address: String,
     at: [i32; 2],
     size: [i32; 2],
     class: String,
@@ -26,7 +31,7 @@ struct HyprClient {
     focus_history_id: i64,
 }
 
-pub(super) struct HyprlandSource {
+struct HyprlandSource {
     socket_path: PathBuf,
 }
 
@@ -73,6 +78,8 @@ impl WindowSource for HyprlandSource {
                         ),
                         app_id: c.class,
                         title: c.title,
+                        identifier: None,
+                        hyprland_address: Some(c.address),
                     },
                 )
             })
@@ -84,7 +91,7 @@ impl WindowSource for HyprlandSource {
     }
 }
 
-pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
+pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
     let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
     HyprlandSource::new(&instance)
         .ok()

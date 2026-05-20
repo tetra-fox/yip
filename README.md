@@ -59,21 +59,23 @@ at least one destination (`-o`, `-c`, or a piped/redirected stdout) is required 
 
 ## platform support
 
-|                   | hyprland | sway | kwin | cosmic | gnome | windows |
-| ----------------- | -------- | ---- | ---- | ------ | ----- | ------- |
-| capture           | ✓        | ✓    | ✓    | ✓      | -     | -       |
-| picker            | ✓        | ✓    | ✓    | ✓      | -     | -       |
-| zero-copy capture | ✓        | ✓    | ✓    | ✓      | -     | -       |
-| window mode       | ✓        | -    | -    | -      | -     | -       |
-| cursor nudge      | ✓        | ✓    | -    | -      | -     | -       |
+|                          | hyprland | sway | kwin | cosmic | gnome | windows |
+| ------------------------ | -------- | ---- | ---- | ------ | ----- | ------- |
+| capture                  | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| picker                   | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| zero-copy capture        | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| window mode (point)      | ✓        | -    | -    | -      | -     | -       |
+| window mode (true window)| ✓        | ✓    | -    | -      | -     | -       |
+| cursor nudge             | ✓        | ✓    | -    | -      | -     | -       |
 
 capture uses `ext-image-capture-source-v1` + `ext-image-copy-capture-v1`, the modern replacement for `wlr-screencopy`. gnome exposes neither these nor `wlr-layer-shell` for the picker overlay; gnome support would route through `xdg-desktop-portal` and isn't on the roadmap.
 
-window mode needs a per-compositor IPC to find the toplevel under the cursor (hyprland today, others when wired). cursor nudge uses `wlr-virtual-pointer-unstable-v1` to send `wl_fixed` (24.8) sub-pixel deltas, so a key press maps to exactly 1 physical pixel even on fractional/HiDPI scales. compositors that don't expose the protocol (KWin, COSMIC) still update the selection rectangle correctly. the cursor state is updated predictively before the warp request, but the visible OS cursor doesn't follow the arrow keys.
+window mode has two halves. **Pointing** (which window is under the cursor) needs a per-compositor IPC; only hyprland is wired today (others when their IPC is added). **True window capture** (the buffer of just that window, not a desktop crop) works wherever either `hyprland-toplevel-export-v1` (hyprland-native) or `ext-foreign-toplevel-image-capture-source-manager-v1` (portable) is advertised; the picker prefers the native path when available because it has no metadata-matching ambiguity for same-app duplicate windows. cursor nudge uses `wlr-virtual-pointer-unstable-v1` to send `wl_fixed` (24.8) sub-pixel deltas, so a key press maps to exactly 1 physical pixel even on fractional/HiDPI scales. compositors that don't expose the protocol (KWin, COSMIC) still update the selection rectangle correctly. the cursor state is updated predictively before the warp request, but the visible OS cursor doesn't follow the arrow keys.
 
 ## wayland notes
 
 - arboard is used for copy to clipboard functionality. on wayland, the clipboard owner serves the data, so when awrf exits, the clipboard is emptied. either using daemon mode or [`wl-clip-persist`](https://github.com/Linus789/wl-clip-persist) is recommended to work around this.
+- window-mode capture prefers `hyprland-toplevel-export-v1` on hyprland (identifies the window by its hyprctl address, never ambiguous), falls back to `ext-foreign-toplevel-image-capture-source-manager-v1` on other compositors (1-to-1 `(app_id, title)` matching only), and falls back to cropping the window's rect from the desktop capture when neither protocol can pin the window. crop will include any overlapping window. occluded windows may also return a stale buffer: the compositor suppresses frame callbacks while a window is fully covered, so animated apps freeze on the last visible frame; static apps are unaffected.
 
 ## motivation
 

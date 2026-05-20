@@ -4,8 +4,6 @@
 //! doesn't ship them. Each `run` opens its own `wl_display` connection
 //! (the daemon's capture connection is not shared) for clean teardown
 
-pub(super) mod toplevels;
-
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -73,8 +71,8 @@ use super::render::{
     BackendSurface, OsCursorWarp, PickerState, create_picker_state, reconfigure_surface,
     render_window,
 };
-use super::stitch::Stitch;
 use crate::NAME;
+use crate::capture::ToplevelInfo;
 
 /// fractional path is preferred (zero-scale at display time);
 /// `Integer` falls back when wp_viewporter/wp_fractional_scale aren't bound
@@ -148,6 +146,10 @@ struct AppState {
     /// required by `get_keyboard_with_repeat` (installs a calloop timer
     /// for the repeat callback)
     loop_handle: LoopHandle<'static, Self>,
+    /// queue handle, stashed so post-dispatch code (e.g. `pump_dirty`)
+    /// can register `wl_surface.frame` callbacks for animation without
+    /// re-deriving the handle each call
+    qh: QueueHandle<Self>,
 
     pointer: Option<ThemedPointer>,
     keyboard: Option<WlKeyboard>,
@@ -164,29 +166,29 @@ struct AppState {
     outcome: Option<PickerOutcome>,
 }
 
-pub(crate) fn run<F, T>(
+pub(crate) fn run(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
     tooltip_space: crate::cli::CoordinateSpace,
-    on_stitch: F,
-) -> Result<Option<T>>
-where
-    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
-{
+    capturer_toplevels: Vec<ToplevelInfo>,
+) -> Result<Option<crate::picker::Picked>> {
     // kick off the toplevel enumeration on a worker thread so it runs
     // in parallel with the picker's wayland connect / globals bind /
     // layer-surface configure roundtrips. result joined right before
-    // create_picker_state which is what consumes it
-    let toplevels_handle = std::thread::spawn(|| {
-        crate::picker::toplevels::detect()
+    // create_picker_state which is what consumes it. the capturer-side
+    // toplevel snapshot moves into the closure so window-mode rects
+    // come back with their identifiers already bound
+    let toplevels_handle = std::thread::spawn(move || {
+        let rects = crate::picker::toplevels::detect()
             .and_then(|src| match src.list() {
                 Ok(t) => Some(t),
                 Err(e) => {
-                    eprintln!("[{}] toplevel enumeration failed: {e}", NAME);
+                    tracing::warn!("toplevel enumeration failed: {e}");
                     None
                 }
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        crate::picker::toplevels::merge_identifiers(rects, capturer_toplevels)
     });
 
     let conn = Connection::connect_to_env().context("connecting to wayland for picker")?;
@@ -228,6 +230,7 @@ where
         virtual_pointer: None,
         loop_signal,
         loop_handle,
+        qh: qh.clone(),
         pointer: None,
         keyboard: None,
         pointer_focus: None,
@@ -319,7 +322,7 @@ where
     if let Some(o) = state.outcome.take() {
         // early-setup bail before any window configured: outcome is
         // Cancelled or Error, never Selected
-        return finish(state, &conn, o, on_stitch);
+        return finish(state, &conn, o);
     }
 
     // build wgpu surfaces from the now-configured layer surfaces
@@ -369,7 +372,7 @@ where
         .context("calloop run")?;
 
     let outcome = state.outcome.take().unwrap_or(PickerOutcome::Cancelled);
-    finish(state, &conn, outcome, on_stitch)
+    finish(state, &conn, outcome)
 }
 
 /// manually pump dispatches until `cond` flips false (initial-setup roundtrip)
@@ -386,15 +389,11 @@ fn drain_until<F: FnMut(&AppState) -> bool>(
     Ok(())
 }
 
-fn finish<F, T>(
+fn finish(
     mut state: AppState,
     conn: &Connection,
     outcome: PickerOutcome,
-    on_stitch: F,
-) -> Result<Option<T>>
-where
-    F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
-{
+) -> Result<Option<crate::picker::Picked>> {
     // detach the stitch-only wgpu state from the picker UI. windows hold
     // wgpu surfaces which hold refs to wl_surfaces, so the picker has to
     // drop before the wayland state does. None when the early-setup bail
@@ -404,14 +403,23 @@ where
     // force-flush queued destroy requests, otherwise they sit in the
     // client send buffer and Hyprland leaves the overlay on-screen until
     // the socket close races through. on Selected this is what dismisses
-    // the overlay before on_stitch runs
+    // the overlay before the caller's gpu_stitch / capture_toplevel runs
     let _ = conn.flush();
     match outcome {
         PickerOutcome::Continue => unreachable!("Continue never escapes route_input"),
         PickerOutcome::Cancelled => Ok(None),
-        PickerOutcome::Selected { corner_a, corner_b } => {
+        PickerOutcome::Selected {
+            corner_a,
+            corner_b,
+            handles,
+        } => {
             let stitch = stitch.expect("Selected only fires after the picker is built");
-            on_stitch(&stitch, corner_a, corner_b).map(Some)
+            Ok(Some(crate::picker::Picked {
+                stitch,
+                corner_a,
+                corner_b,
+                handles,
+            }))
         }
         PickerOutcome::Error(e) => Err(e),
     }
@@ -421,8 +429,26 @@ fn pump_dirty(state: &mut AppState) {
     let Some(picker) = state.picker.as_mut() else {
         return;
     };
+    // animation drive: while a tween is in flight, attach a
+    // wl_surface.frame callback to the next commit so the compositor
+    // wakes us at the right moment for the next animation step.
+    // vsync-aligned and adapts to whatever refresh rate the monitor
+    // is at. one callback total (not per dirty window) -- it just
+    // needs *some* surface that's about to commit a buffer; the
+    // post-dispatch flow re-marks dirty for the next tick
+    let want_frame_callback = picker.tween_active();
     let dirty = std::mem::take(&mut picker.dirty);
+    let mut frame_callback_registered = false;
     for idx in dirty {
+        if want_frame_callback && !frame_callback_registered {
+            let surface = state.windows[idx].layer.wl_surface().clone();
+            // user_data = surface clone so CompositorHandler::frame
+            // can identify which window the callback was for. wgpu's
+            // present() inside render_window commits this surface
+            // right after, so the frame request lands on that commit
+            surface.frame(&state.qh, surface.clone());
+            frame_callback_registered = true;
+        }
         if let Err(e) = render_window(picker, idx) {
             state.outcome = Some(PickerOutcome::Error(e));
             return;
@@ -505,7 +531,17 @@ impl CompositorHandler for AppState {
         _: wayland_client::protocol::wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
+        // wl_surface.frame callback we registered in pump_dirty has
+        // resolved -- the compositor is ready for our next animation
+        // frame. tick the tween (writes new uniforms + marks dirty);
+        // pump_dirty will render and request the next callback as
+        // long as tween_active stays true
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        super::app::tick_tween(picker);
+    }
     fn surface_enter(
         &mut self,
         _: &Connection,
@@ -560,7 +596,7 @@ impl SeatHandler for AppState {
                     ThemeSpec::default(),
                 ) {
                     Ok(p) => self.pointer = Some(p),
-                    Err(e) => eprintln!("[{}] themed pointer init failed: {e}", crate::NAME),
+                    Err(e) => tracing::warn!("themed pointer init failed: {e}"),
                 }
             }
             Capability::Keyboard if self.keyboard.is_none() => {
@@ -713,7 +749,7 @@ impl PointerHandler for AppState {
                     if let Some(p) = self.pointer.as_ref()
                         && let Err(e) = p.set_cursor(conn, CursorIcon::Crosshair)
                     {
-                        eprintln!("[{}] set_cursor(crosshair) failed: {e}", crate::NAME);
+                        tracing::warn!("set_cursor(crosshair) failed: {e}");
                     }
                     send_pointer_moved(self, idx, ev.position.0, ev.position.1);
                 }

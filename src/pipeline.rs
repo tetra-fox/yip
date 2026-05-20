@@ -282,11 +282,11 @@ pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Option<SingleOut
     None
 }
 
-/// run `on_stitch` against whichever stitch the cli selected (picker,
-/// full-desktop, or explicit region). takes care of `cached` capture
-/// reuse and the picker-cancel `None` path. callers pick what the
-/// closure does -- `produce_picture` builds a Picture, `produce_streamed`
-/// writes straight to a writer
+/// run `on_stitch` against whichever stitch the cli selected for
+/// non-picker paths (full-desktop, explicit region). handles `cached`
+/// capture reuse. the picker path bypasses this -- see [`run_picker`].
+/// callers pick what the closure does -- `produce_picture` builds a
+/// Picture, `produce_streamed` writes straight to a writer
 fn with_stitch<F, T>(
     cli: &Cli,
     capturer: &mut dyn Capturer,
@@ -331,7 +331,7 @@ where
         }
     };
     match &cli.region {
-        Some(RegionArg::Pick) => crate::picker::pick(captures, warmed, cli.picker_space, on_stitch),
+        Some(RegionArg::Pick) => unreachable!("guarded above"),
         Some(RegionArg::Explicit(r)) => {
             // missing mode info -> fall back to the captures' own
             // global_scale (today's behavior)
@@ -340,6 +340,76 @@ where
         }
         None => capture_full(captures, warmed, on_stitch).map(Some),
     }
+}
+
+/// what `run_picker` produces. `Toplevel` carries an already-captured
+/// CPU-side Picture (compositor wrote into our shm buffer); `Stitch`
+/// carries the assembled desktop capture plus the rect, leaving the
+/// caller to dispatch through `gpu_stitch` (picture) or
+/// `gpu_stitch_to_png` (streaming)
+enum PickerCapture {
+    Toplevel(Picture),
+    Stitch {
+        stitch: Stitch,
+        corner_a: (f64, f64),
+        corner_b: (f64, f64),
+    },
+}
+
+/// the picker branch. enumerates toplevels first so the picker can match
+/// window-mode rects to wayland identifiers, then drives the picker.
+/// returns `None` on user cancel. on a window-mode selection with a known
+/// identifier, asks the capturer for the toplevel's own buffer; on any
+/// failure (no protocol support, toplevel closed, compositor refused)
+/// returns the `Stitch` variant so the caller falls back to stitching
+/// the rect from the desktop capture
+fn run_picker(
+    cli: &Cli,
+    capturer: &mut dyn Capturer,
+    warmed: &Prewarmed,
+    outputs: &[OutputInfo],
+    cached: Option<Vec<OutputCapture>>,
+) -> Result<Option<PickerCapture>> {
+    let captures = match cached {
+        Some(c) => c,
+        None => {
+            let modifier_query = dmabuf_modifier_query(warmed);
+            capturer.capture_all(outputs, &modifier_query, cli.include_cursor)?
+        }
+    };
+    let toplevels = capturer.enumerate_toplevels();
+    let Some(picked) = crate::picker::pick(captures, warmed, cli.picker_space, toplevels)? else {
+        return Ok(None);
+    };
+    tracing::debug!(
+        corner_a = ?picked.corner_a,
+        corner_b = ?picked.corner_b,
+        handles = ?picked.handles,
+        "picker returned",
+    );
+    if !picked.handles.is_empty() {
+        match capturer.capture_toplevel(&picked.handles, cli.include_cursor) {
+            Ok(pic) => {
+                tracing::debug!(
+                    width = pic.width,
+                    height = pic.height,
+                    "toplevel capture succeeded",
+                );
+                return Ok(Some(PickerCapture::Toplevel(pic)));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    handles = ?picked.handles,
+                    "toplevel capture failed ({e:#}); falling back to crop-from-desktop",
+                );
+            }
+        }
+    }
+    Ok(Some(PickerCapture::Stitch {
+        stitch: picked.stitch,
+        corner_a: picked.corner_a,
+        corner_b: picked.corner_b,
+    }))
 }
 
 /// produce a Picture for the cli. `Ok(None)` = picker cancelled. picks
@@ -376,6 +446,21 @@ pub fn produce_picture(
         _ => {}
     }
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
+    if matches!(cli.region, Some(RegionArg::Pick)) {
+        return match run_picker(cli, capturer, warmed, outputs, cached)? {
+            None => Ok(None),
+            Some(PickerCapture::Toplevel(pic)) => Ok(Some(pic)),
+            Some(PickerCapture::Stitch {
+                stitch,
+                corner_a,
+                corner_b,
+            }) => {
+                let pic = gpu_stitch(&stitch.stitch_ctx(), corner_a, corner_b)?
+                    .ok_or_else(|| anyhow!("stitch returned no pixels"))?;
+                Ok(Some(pic))
+            }
+        };
+    }
     with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
         gpu_stitch(&stitch.stitch_ctx(), a, b)?.ok_or_else(|| anyhow!("stitch returned no pixels"))
     })
@@ -418,6 +503,32 @@ pub fn produce_streamed<W: std::io::Write>(
     }
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
     let compression = cli.compression;
+    if matches!(cli.region, Some(RegionArg::Pick)) {
+        return match run_picker(cli, capturer, warmed, outputs, cached)? {
+            None => Ok(None),
+            Some(PickerCapture::Toplevel(pic)) => {
+                // toplevel buffers are one window's worth of pixels; the
+                // streaming optimization is for full-desktop sized buffers,
+                // a plain in-memory write_png is fine here
+                let mut writer = writer;
+                crate::image::write_png(&pic, compression, &mut writer)?;
+                Ok(Some((pic.width, pic.height)))
+            }
+            Some(PickerCapture::Stitch {
+                stitch,
+                corner_a,
+                corner_b,
+            }) => gpu_stitch_to_png(
+                &stitch.stitch_ctx(),
+                corner_a,
+                corner_b,
+                compression,
+                writer,
+            )?
+            .ok_or_else(|| anyhow!("stitch returned no pixels"))
+            .map(Some),
+        };
+    }
     with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
         gpu_stitch_to_png(&stitch.stitch_ctx(), a, b, compression, writer)?
             .ok_or_else(|| anyhow!("stitch returned no pixels"))
@@ -510,6 +621,7 @@ mod tests {
             clipboard: false,
             include_cursor: false,
             compression: crate::cli::Compression::Fast,
+            verbose: 0,
             picker_space: Default::default(),
         }
     }

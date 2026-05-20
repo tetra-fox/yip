@@ -15,12 +15,11 @@ use wayland_client::{
     protocol::{wl_buffer, wl_output, wl_shm, wl_shm_pool},
 };
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
-use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::Options;
 
 use crate::NAME;
 use crate::image::Picture;
 
-use super::{Bindings, SessionState, State, WaylandOutput};
+use super::{Bindings, CaptureSession, SessionState, State, WaylandOutput, cursor_opts};
 
 impl Bindings {
     /// capture every passed output in parallel. all sessions are created up
@@ -34,11 +33,7 @@ impl Bindings {
         state: &mut State,
         include_cursor: bool,
     ) -> Result<Vec<Picture>> {
-        let opts = if include_cursor {
-            Options::PaintCursors
-        } else {
-            Options::empty()
-        };
+        let opts = cursor_opts(include_cursor);
         let mut sessions = Vec::with_capacity(outputs.len());
         for info in outputs {
             let id = info.global_name;
@@ -47,7 +42,19 @@ impl Bindings {
             let session = self.capture_mgr.create_session(&source, opts, &self.qh, id);
             sessions.push((id, source, session));
         }
+        self.drive_shm_capture(sessions, event_queue, state)
+    }
 
+    /// run the capture+decode loop against a list of already-opened sessions.
+    /// shared by the per-output path and the per-toplevel path; the only
+    /// difference between the two is what kind of capture source the
+    /// session was created from
+    pub(super) fn drive_shm_capture(
+        &self,
+        sessions: Vec<CaptureSession>,
+        event_queue: &mut EventQueue<State>,
+        state: &mut State,
+    ) -> Result<Vec<Picture>> {
         // wait until every session has reported BufferSize / ShmFormat / Done
         while sessions.iter().any(|(id, _, _)| {
             let s = &state.sessions[id];
@@ -73,7 +80,7 @@ impl Bindings {
             buffer: wl_buffer::WlBuffer,
             frame: ExtImageCopyCaptureFrameV1,
         }
-        let mut per_capture = Vec::with_capacity(outputs.len());
+        let mut per_capture = Vec::with_capacity(sessions.len());
         for (id, _source, session) in &sessions {
             let s = &state.sessions[id];
             if s.width == 0 || s.height == 0 {
@@ -201,7 +208,7 @@ fn pick_format(offered: &[wl_shm::Format]) -> Option<wl_shm::Format> {
     .find(|p| offered.contains(p))
 }
 
-fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
+pub(super) fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
     let cname = CString::new(name)?;
     let raw = unsafe { libc::memfd_create(cname.as_ptr(), libc::MFD_CLOEXEC) };
     if raw < 0 {
@@ -220,7 +227,7 @@ fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
 /// -> B, G, R, A in memory). hoisting the format branch out of the per-pixel
 /// loop turns the inner body into one of four tight loops LLVM can
 /// auto-vectorize on a 33MB buffer
-fn decode_to_rgba(
+pub(super) fn decode_to_rgba(
     data: &[u8],
     width: u32,
     height: u32,

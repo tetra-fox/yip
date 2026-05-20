@@ -20,7 +20,6 @@ pub mod transport;
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Request {
     pub cli: Cli,
-    pub debug: bool,
 }
 
 /// `stdout` is `Vec<u8>` (not `String`) so the daemon can ship raw PNG bytes
@@ -150,16 +149,14 @@ mod tests {
             clipboard: false,
             include_cursor: false,
             compression: crate::cli::Compression::Fast,
+            verbose: 0,
             picker_space: Default::default(),
         }
     }
 
     #[test]
     fn write_then_read_request_roundtrip() {
-        let req = Request {
-            cli: sample_cli(),
-            debug: true,
-        };
+        let req = Request { cli: sample_cli() };
         let mut buf = Vec::new();
         write_msg(&mut buf, &req).unwrap();
         let mut cursor = Cursor::new(buf);

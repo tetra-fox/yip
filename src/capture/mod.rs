@@ -33,6 +33,45 @@ pub struct OutputInfo {
     pub physical_height: u32,
 }
 
+/// backend-neutral toplevel metadata. populated only when the platform
+/// has a way to capture individual windows (Wayland with
+/// ext-foreign-toplevel-list-v1 + ext-foreign-toplevel-image-capture-
+/// source-manager-v1; on other backends the list is always empty)
+#[derive(Clone, Debug)]
+pub struct ToplevelInfo {
+    /// compositor-assigned stable string. unique per mapped toplevel for
+    /// the toplevel's lifetime; two independent clients see the same
+    /// value (per ext-foreign-toplevel-list-v1). picker uses it as the
+    /// cross-connection key into [`Capturer::capture_toplevel`]
+    pub identifier: String,
+    pub title: String,
+    pub app_id: String,
+}
+
+/// every way the picker knows to identify a window the user clicked.
+/// `hyprland_address` and `wayland_identifier` are alternatives: the
+/// capturer picks whichever it can use, preferring `hyprland_address`
+/// when both the field and the Hyprland-native protocol are present
+/// (no metadata-matching ambiguity). either being `None` is fine; both
+/// `None` is an error - the caller should fall back to a region capture
+#[derive(Clone, Debug, Default)]
+pub struct WindowHandles {
+    /// hyprctl `address` field, hex form (e.g. `"0x55cba2a0c0a0"`).
+    /// Hyprland's `hyprland-toplevel-export-v1` uses this directly so
+    /// there's no metadata matching needed
+    pub hyprland_address: Option<String>,
+    /// ext-foreign-toplevel-list-v1 identifier. set only when the
+    /// picker was able to disambiguate this window by `(app_id, title)`;
+    /// portable across compositors that ship the ext protocol
+    pub wayland_identifier: Option<String>,
+}
+
+impl WindowHandles {
+    pub fn is_empty(&self) -> bool {
+        self.hyprland_address.is_none() && self.wayland_identifier.is_none()
+    }
+}
+
 /// enumerate + capture outputs. `&mut self` so the impl can own its
 /// event queue / capture session / etc. behind the trait
 pub trait Capturer {
@@ -60,6 +99,24 @@ pub trait Capturer {
         modifier_query: &dyn Fn(u32) -> Vec<u64>,
         include_cursor: bool,
     ) -> Result<Vec<OutputCapture>>;
+
+    /// snapshot of currently-mapped toplevels. backends that have no
+    /// per-window capture protocol return an empty list and the picker's
+    /// window-mode silently falls back to crop-from-desktop
+    fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo>;
+
+    /// capture the named toplevel as a CPU-side Picture. the capturer
+    /// dispatches internally: Hyprland's native protocol when both the
+    /// `hyprland_address` and the protocol are available (preferred -
+    /// no metadata-matching ambiguity), else
+    /// `ext-foreign-toplevel-image-capture-source-manager-v1` with the
+    /// `wayland_identifier`, else `Err`. caller falls back to a region
+    /// capture on `Err`
+    fn capture_toplevel(
+        &mut self,
+        handles: &WindowHandles,
+        include_cursor: bool,
+    ) -> Result<Picture>;
 }
 
 #[cfg(target_os = "linux")]
