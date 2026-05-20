@@ -27,7 +27,7 @@ use crate::capture::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dm
 
 use super::{Bindings, SessionState, State, WaylandOutput};
 
-/// per-output result of a successful dmabuf capture. Pairs the dmabuf handle
+/// per-output result of a successful dmabuf capture. pairs the dmabuf handle
 /// (owns the fd + keeps the gbm BO alive) with the frame's effective transform
 /// so the picker can flip y-inverted captures the same way the shm path does
 pub struct DmabufCapture {
@@ -35,21 +35,21 @@ pub struct DmabufCapture {
     pub y_invert: bool,
 }
 
-/// in-flight capture session keyed by `output.global_name`. Held in a Vec
+/// in-flight capture session keyed by `output.global_name`. held in a Vec
 /// alongside the source/session proxies the dmabuf path destroys at teardown
 type CaptureSession = (u32, ExtImageCaptureSourceV1, ExtImageCopyCaptureSessionV1);
 
 impl Bindings {
-    /// whether the compositor exposed linux-dmabuf-v1 at setup time. Cheap;
+    /// whether the compositor exposed linux-dmabuf-v1 at setup time. cheap;
     /// callers use this to decide whether to even try `capture_outputs_dmabuf`
     pub fn dmabuf_available(&self) -> bool {
         self.linux_dmabuf.is_some()
     }
 
-    /// capture every output into a freshly-allocated dmabuf. All-or-nothing:
+    /// capture every output into a freshly-allocated dmabuf. all-or-nothing:
     /// if the compositor doesn't advertise dmabuf for every requested output,
     /// or if any gbm allocation fails, returns `Ok(None)` so the caller can
-    /// fall back to [`Self::capture_outputs`] (shm). Hard errors (protocol
+    /// fall back to [`Self::capture_outputs`] (shm). hard errors (protocol
     /// failures, dispatch errors) still propagate as `Err`.
     ///
     /// `driver_modifiers` queries the vulkan driver's supported modifier

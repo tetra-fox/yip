@@ -12,7 +12,7 @@ use super::render::{
 const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
 use super::stitch::{ensure_alloc_fits, intended_output};
 
-/// Result of one picker input tick. The caller decides how to react: the
+/// result of one picker input tick. the caller decides how to react: the
 /// one-shot backend exits its event loop; the daemon backend replies on the
 /// request channel and tears down the picker session.
 ///
@@ -30,7 +30,7 @@ pub(crate) enum PickerOutcome {
 }
 
 /// pure picker input handler - no event-loop side effects, no backend types.
-/// Backends translate their native events into [`PickerInput`] and route them
+/// backends translate their native events into [`PickerInput`] and route them
 /// through here
 pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -> PickerOutcome {
     match input {
@@ -309,9 +309,9 @@ fn fill_tooltip(
     uniforms.tooltip_glyphs2 = glyphs2;
 }
 
-/// populate the magnifier fields on `uniforms`. Only fills when the
+/// populate the magnifier fields on `uniforms`. only fills when the
 /// cursor is over this monitor; other monitors stay magnifier-hidden.
-/// The on-screen footprint stays roughly constant across viewport sizes
+/// the on-screen footprint stays roughly constant across viewport sizes
 /// so per-source-pixel cell size shrinks/grows with the source rect
 fn fill_magnifier(
     uniforms: &mut Uniforms,

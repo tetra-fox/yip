@@ -7,9 +7,9 @@ use anyhow::Result;
 /// one window's footprint in compositor VD (logical) pixels
 #[derive(Clone, Debug)]
 pub(crate) struct WindowRect {
-    /// `(x, y, width, height)`. Width/height > 0.
+    /// `(x, y, width, height)`. width/height > 0
     pub vd_rect: (f64, f64, f64, f64),
-    /// Wayland app_id / X11 WM_CLASS / Win32 window class. Reserved for
+    /// Wayland app_id / X11 WM_CLASS / Win32 window class. reserved for
     /// the planned hover tooltip; hit-test only uses `vd_rect` today
     #[allow(dead_code)]
     pub app_id: String,

@@ -28,7 +28,7 @@ pub(crate) struct Prewarmed {
     /// handles rather than re-running the pipeline build
     pub(crate) stitch_resources: StitchResources,
     /// shared picker shader + pre-built picker render pipeline against
-    /// the canonical surface format. lets create_picker_state skip the
+    /// the prewarmed surface format. lets create_picker_state skip the
     /// pipeline build on the dominant linux path
     pub(crate) picker_resources: PickerResources,
     /// staging buffers (`MAP_READ | COPY_DST`) recycled across stitch
@@ -197,7 +197,7 @@ pub(crate) fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u
 }
 
 /// stable per-(adapter, shader-set) cache file. `None` if no cache dir.
-/// Bump the `"v1"` schema tag below when pipeline create-info (formats,
+/// bump the `"v1"` schema tag below when pipeline create-info (formats,
 /// blend, topology) changes in a way that invalidates the on-disk cache
 fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
@@ -221,7 +221,7 @@ fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
     )))
 }
 
-/// try to build a `PipelineCache` from a previously-saved file. Returns
+/// try to build a `PipelineCache` from a previously-saved file. returns
 /// `None` if the feature isn't enabled, the file doesn't exist or can't be
 /// read, or `create_pipeline_cache` rejects it
 fn load_pipeline_cache(

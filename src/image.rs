@@ -68,7 +68,7 @@ impl Destination {
     }
 }
 
-/// per-image color type. Truecolor (RGB, no alpha) is the right choice
+/// per-image color type. truecolor (RGB, no alpha) is the right choice
 /// when callers can repack RGBA->RGB cheaply before encode -- screenshots
 /// are always opaque after compositing, so dropping alpha is correctness-
 /// neutral and saves ~25% bytes through DEFLATE and in file size. on the

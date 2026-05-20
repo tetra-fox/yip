@@ -22,7 +22,7 @@ enum DaemonMsg {
         respond: SyncSender<Response>,
     },
     /// SIGINT / SIGTERM was caught by the signal-forwarder thread.
-    /// Tells the main loop to break so `DaemonApp` and its wgpu state
+    /// tells the main loop to break so `DaemonApp` and its wgpu state
     /// drop in declared order before the process exits
     Shutdown,
 }

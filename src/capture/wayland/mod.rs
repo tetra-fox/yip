@@ -30,7 +30,7 @@ mod shm;
 use crate::capture::{OutputCapture, OutputInfo};
 use crate::image::Picture;
 
-/// event-queue state. Module-private -- outside callers use [`WaylandCapturer`]
+/// event-queue state. module-private -- outside callers use [`WaylandCapturer`]
 #[derive(Default)]
 pub(super) struct State {
     pub(super) sessions: HashMap<u32, SessionState>,
@@ -127,7 +127,7 @@ impl WaylandOutput {
     }
 }
 
-/// owned handles to the compositor globals we need. Module-private -
+/// owned handles to the compositor globals we need. module-private -
 /// callers go through [`WaylandCapturer`]
 struct Bindings {
     pub(super) shm: wl_shm::WlShm,
@@ -138,11 +138,11 @@ struct Bindings {
     pub(super) qh: QueueHandle<State>,
 }
 
-/// Wayland [`crate::capture::Capturer`]. Owns the connection, event queue,
+/// Wayland [`crate::capture::Capturer`]. owns the connection, event queue,
 /// protocol handles, and per-output state behind the trait
 pub struct WaylandCapturer {
     // sctk globals Arc-hold this; must outlive the event queue, so just
-    // own it here. Not directly dispatched against
+    // own it here. not directly dispatched against
     _conn: Connection,
     bindings: Bindings,
     state: State,
@@ -163,7 +163,7 @@ impl WaylandCapturer {
         })
     }
 
-    /// neutral id -> wayland record. Errors on stale ids (hot-unplug between
+    /// neutral id -> wayland record. errors on stale ids (hot-unplug between
     /// `ready_outputs` and capture)
     fn resolve(&self, outputs: &[OutputInfo]) -> Result<Vec<WaylandOutput>> {
         outputs
@@ -266,7 +266,7 @@ impl crate::capture::Capturer for WaylandCapturer {
 }
 
 /// bind globals + roundtrip until every wl_output has its xdg-output
-/// layout. Outputs are then accessible via [`State::ready_outputs`]
+/// layout. outputs are then accessible via [`State::ready_outputs`]
 fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<State>)> {
     let (globals, mut event_queue) = registry_queue_init::<State>(conn)?;
     let qh = event_queue.handle();

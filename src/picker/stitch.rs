@@ -424,7 +424,7 @@ fn rgba8_texture(
 
 /// what gpu_stitch will produce for a selection: physical dims, the
 /// indices of monitors that contribute, the max physical/logical scale
-/// across them, and the canonical sorted bounds in logical coords. None
+/// across them, and the sorted bounds in logical coords. None
 /// when the rect is sub-pixel or doesn't intersect any monitor. callers
 /// use this to size-check before invoking gpu_stitch
 pub(crate) struct IntendedOutput {
@@ -472,13 +472,13 @@ pub(crate) fn intended_output(
     })
 }
 
-/// GPU-resident final stitch. For each monitor that intersects the selection
+/// GPU-resident final stitch. for each monitor that intersects the selection
 /// rect, render a quad sampling the screenshot texture into the destination,
 /// then read back as PNG-ready bytes.
 ///
-/// Outputs larger than the GPU's `max_texture_dimension_2d` are split into
-/// tiles and rendered sequentially; the per-tile readback writes directly
-/// into its slot in the final RGBA buffer. Common case is a single tile
+/// outputs larger than the GPU's `max_texture_dimension_2d` are split into
+/// tiles and rendered sequentially. the per-tile readback writes directly
+/// into its slot in the final RGBA buffer. common case is a single tile
 pub(crate) fn gpu_stitch(
     ctx: &StitchCtx<'_>,
     corner_a: (f64, f64),

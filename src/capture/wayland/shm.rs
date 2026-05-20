@@ -23,9 +23,9 @@ use crate::image::Picture;
 use super::{Bindings, SessionState, State, WaylandOutput};
 
 impl Bindings {
-    /// capture every passed output in parallel. All sessions are created up
+    /// capture every passed output in parallel. all sessions are created up
     /// front, then all frames are kicked off together, then we wait for every
-    /// ready event before tearing down. Wall time on multi-monitor setups
+    /// ready event before tearing down. wall time on multi-monitor setups
     /// drops from `sum(per-monitor)` to roughly `max(per-monitor)`
     pub fn capture_outputs(
         &self,
@@ -217,7 +217,7 @@ fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
 
 /// convert a compositor shm buffer to RGBA. wl_shm formats are little-endian
 /// so the in-memory byte order is the reverse of the format name (Argb8888
-/// -> B, G, R, A in memory). Hoisting the format branch out of the per-pixel
+/// -> B, G, R, A in memory). hoisting the format branch out of the per-pixel
 /// loop turns the inner body into one of four tight loops LLVM can
 /// auto-vectorize on a 33MB buffer
 fn decode_to_rgba(

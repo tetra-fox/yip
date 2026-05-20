@@ -9,7 +9,7 @@ use crate::gpu::Prewarmed;
 use super::geom::{Modifiers, selection_corners};
 use super::stitch::{StitchResources, upload_screenshots};
 
-/// backend-supplied raw handles for one picker window. The backend MUST
+/// backend-supplied raw handles for one picker window. the backend MUST
 /// keep the native surface (wl_surface / HWND / etc.) alive for the
 /// picker session
 pub(crate) struct BackendSurface {
@@ -22,10 +22,10 @@ pub(crate) struct BackendSurface {
 
 /// backend-injected hook for nudging the OS pointer with sub-pixel
 /// precision. Wayland implements this via wlr-virtual-pointer-v1's
-/// `motion` request (wl_fixed deltas, 24.8 fixed-point). Future
+/// `motion` request (wl_fixed deltas, 24.8 fixed-point). future
 /// backends supply their own impl (e.g. Windows SendInput). `None` if
 /// the platform/compositor doesn't expose a warp mechanism -- cursor_vd
-/// still updates internally and the rect/magnifier still respond; the
+/// still updates internally and the rect/magnifier still respond. the
 /// OS crosshair just doesn't follow arrow keys
 pub(crate) trait OsCursorWarp {
     /// move the OS pointer by `(dx, dy)` in compositor logical pixels,
@@ -44,7 +44,7 @@ pub(crate) struct PickerState {
     /// derived from the user's region flag at request start: `-r` -> logical,
     /// `-R` -> physical (max-scale)
     pub(super) tooltip_space: crate::cli::CoordinateSpace,
-    /// one view per placement (parallel indexing). Cached to avoid
+    /// one view per placement (parallel indexing). cached to avoid
     /// recreating views per tile per monitor in the stitch loop
     screenshot_views: Vec<wgpu::TextureView>,
     /// stitch resources. `bind_group_layout` is shared with the picker
@@ -57,26 +57,26 @@ pub(crate) struct PickerState {
     /// picker invocations don't re-mmap a fresh 96 MB staging buffer
     staging_pool: std::sync::Arc<crate::gpu::StagingBufferPool>,
     pub(super) drag_start: Option<(f64, f64)>,
-    /// Cursor in VD coords. `None` until the first CursorMoved
+    /// cursor in VD coords. `None` until the first CursorMoved
     pub(super) cursor_vd: Option<(f64, f64)>,
     pub(super) modifiers: Modifiers,
-    /// topmost-first. Empty -> window-mode falls back to per-monitor
+    /// topmost-first. empty -> window-mode falls back to per-monitor
     pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
     pub(super) mode: PickerMode,
     /// one-shot stderr-hint flag for backends without a toplevel source
     pub(super) window_mode_hint_shown: bool,
-    /// backend-supplied OS pointer warp (sub-pixel precise). Set by the
-    /// backend after `create_picker_state`; `None` when the platform
+    /// backend-supplied OS pointer warp (sub-pixel precise). set by the
+    /// backend after `create_picker_state`. `None` when the platform
     /// doesn't support warping (cursor_vd still updates internally)
     pub(crate) cursor_warp: Option<Box<dyn OsCursorWarp>>,
-    /// magnifier source-rect side length, in source pixels. Adjusted by
-    /// scroll wheel; clamped at the input handler
+    /// magnifier source-rect side length, in source pixels. adjusted by
+    /// scroll wheel, clamped at the input handler
     pub(super) magnifier_viewport_pixels: u32,
-    /// Windows pending redraw. Push from input handler; drain between dispatches
+    /// windows pending redraw. push from input handler, drain between dispatches
     pub(crate) dirty: Vec<usize>,
 }
 
-/// Picker sub-mode. Toggled with Space; Escape backs out to Drag
+/// picker sub-mode. toggled with Space, Escape backs out to Drag
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum PickerMode {
     /// default: click-and-drag a rectangle
@@ -108,7 +108,7 @@ impl PickerState {
     /// in window-mode, the rect to highlight under the cursor: the topmost
     /// toplevel containing the cursor, falling back to the monitor under
     /// the cursor when no toplevel matches (or when no toplevel source is
-    /// available at all). Returns `None` if the cursor is outside every
+    /// available at all). returns `None` if the cursor is outside every
     /// monitor - shouldn't happen in practice since the picker covers all
     /// outputs, but stays safe under hot-plug races
     pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
@@ -242,16 +242,16 @@ pub(crate) const PICKER_SHADER: &str = include_str!("../shaders/picker.wgsl");
 /// it, and it's almost always what the existing "first sRGB format"
 /// heuristic lands on. surfaces that don't offer it fall back to a
 /// per-session pipeline rebuild
-pub(super) const CANONICAL_SURFACE_FORMAT: wgpu::TextureFormat =
+pub(super) const PREWARMED_SURFACE_FORMAT: wgpu::TextureFormat =
     wgpu::TextureFormat::Bgra8UnormSrgb;
 
-/// Picker GPU resources built once in [`crate::gpu::prewarm`] and reused
+/// picker GPU resources built once in [`crate::gpu::prewarm`] and reused
 /// across picker invocations: shader + pre-built render pipeline against
-/// the canonical surface format. `Clone` is shallow (wgpu Arc handles)
+/// the prewarmed surface format. `Clone` is shallow (wgpu Arc handles)
 #[derive(Clone)]
 pub(crate) struct PickerResources {
     pub(crate) shader: wgpu::ShaderModule,
-    /// pipeline pre-built for `CANONICAL_SURFACE_FORMAT`. exotic surface
+    /// pipeline pre-built for `PREWARMED_SURFACE_FORMAT`. exotic surface
     /// formats fall back to building a fresh pipeline against the actual
     /// format using `shader`
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -270,7 +270,7 @@ pub(crate) fn build_picker_resources(
         device,
         pipeline_layout,
         &shader,
-        CANONICAL_SURFACE_FORMAT,
+        PREWARMED_SURFACE_FORMAT,
         cache,
     );
     PickerResources { shader, pipeline }
@@ -394,7 +394,7 @@ pub(crate) fn create_picker_state(
             })?
         };
         let surface_caps = surface.get_capabilities(&adapter);
-        // prefer `CANONICAL_SURFACE_FORMAT` so we hit the pre-built picker
+        // prefer `PREWARMED_SURFACE_FORMAT` so we hit the pre-built picker
         // pipeline. fall back through any sRGB format then the first
         // offered format -- matches the prior heuristic for exotic
         // compositors that don't advertise Bgra8UnormSrgb
@@ -403,7 +403,7 @@ pub(crate) fn create_picker_state(
                 .formats
                 .iter()
                 .copied()
-                .find(|f| *f == CANONICAL_SURFACE_FORMAT)
+                .find(|f| *f == PREWARMED_SURFACE_FORMAT)
                 .or_else(|| surface_caps.formats.iter().copied().find(|f| f.is_srgb()))
                 .unwrap_or(surface_caps.formats[0])
         });
@@ -465,10 +465,10 @@ pub(crate) fn create_picker_state(
         });
 
         if pipeline.is_none() {
-            // canonical format -> reuse the pipeline prewarm already
+            // matching format -> reuse the pipeline prewarm already
             // built. exotic format -> rebuild against this surface's
             // format using the shared shader module
-            pipeline = Some(if format == CANONICAL_SURFACE_FORMAT {
+            pipeline = Some(if format == PREWARMED_SURFACE_FORMAT {
                 prewarmed_pipeline.clone()
             } else {
                 build_picker_pipeline(
@@ -518,10 +518,10 @@ pub(crate) fn create_picker_state(
     })
 }
 
-/// default source-rect side for the magnifier (in source pixels). Odd
+/// default source-rect side for the magnifier (in source pixels). odd
 /// so the center is a real pixel under the cursor
 pub(super) const DEFAULT_MAGNIFIER_VIEWPORT: u32 = 9;
-/// min/max viewport size -- clamps scroll-wheel adjustments. Both are
+/// min/max viewport size -- clamps scroll-wheel adjustments. both are
 /// odd so center-pixel highlighting stays well-defined across the range
 pub(super) const MIN_MAGNIFIER_VIEWPORT: u32 = 3;
 pub(super) const MAX_MAGNIFIER_VIEWPORT: u32 = 41;

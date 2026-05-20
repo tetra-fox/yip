@@ -1,10 +1,10 @@
 use super::geom::Modifiers;
 
-/// backend-agnostic picker event. Each backend translates its native
+/// backend-agnostic picker event. each backend translates its native
 /// pointer/keyboard events into this and feeds [`super::app::handle_picker_input`].
 ///
-/// No surface-lifecycle variants (close / configure / resize) -- backends
-/// handle those internally; the redraw loop is driven by `PickerState.dirty`
+/// no surface-lifecycle variants (close / configure / resize) -- backends
+/// handle those internally. the redraw loop is driven by `PickerState.dirty`
 pub(crate) enum PickerInput {
     /// key releases are ignored -- modifier state comes through `Modifiers`
     KeyPressed {
@@ -14,14 +14,14 @@ pub(crate) enum PickerInput {
         button: PickerButton,
         pressed: bool,
     },
-    /// position in **VD coords** (compositor logical pixels). Backends
+    /// position in **VD coords** (compositor logical pixels). backends
     /// translate from native window-local coords before sending
     PointerMoved {
         position: (f64, f64),
     },
     /// vertical mouse-wheel / touchpad scroll, in *logical steps* (one
-    /// per wheel notch). Positive = scroll up (zoom in); negative =
-    /// scroll down (zoom out). Backends sign-normalize before sending
+    /// per wheel notch). positive = scroll up (zoom in), negative =
+    /// scroll down (zoom out). backends sign-normalize before sending
     PointerScroll {
         delta_steps: i32,
     },
