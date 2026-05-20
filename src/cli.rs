@@ -289,5 +289,4 @@ mod tests {
         assert!("0,0 0x100".parse::<Region>().is_err());
         assert!("0,0 100x0".parse::<Region>().is_err());
     }
-
 }
