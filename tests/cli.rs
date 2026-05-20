@@ -26,7 +26,7 @@ fn rejects_d_combined_with_explicit_r() {
 }
 
 #[test]
-fn rejects_d_combined_with_explicit_R() {
+fn rejects_d_combined_with_explicit_physical() {
     // same contract for -R (physical-coord variant)
     let out = awrf()
         .args(["-d", "0", "-R", "0,0 100x100"])
@@ -38,7 +38,7 @@ fn rejects_d_combined_with_explicit_R() {
 }
 
 #[test]
-fn rejects_r_and_R_combined() {
+fn rejects_r_and_region_physical_combined() {
     // clap-level conflict: -r and -R describe the same rect in
     // different coordinate spaces, so picking both is meaningless
     let out = awrf()
