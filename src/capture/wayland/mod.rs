@@ -334,13 +334,9 @@ impl WaylandCapturer {
     /// 3. allocate a memfd-backed wl_shm buffer matching the announced
     ///    format/size and call `frame.copy(buffer, ignore_damage=1)`
     /// 4. wait for `ready` (or `failed`) and decode the buffer to RGBA
-    fn capture_hyprland_toplevel(
-        &mut self,
-        handle: u32,
-        include_cursor: bool,
-    ) -> Result<Picture> {
-        use std::os::fd::AsFd;
+    fn capture_hyprland_toplevel(&mut self, handle: u32, include_cursor: bool) -> Result<Picture> {
         use memmap2::MmapMut;
+        use std::os::fd::AsFd;
 
         let Some(mgr) = self.bindings.hypr_export_mgr.as_ref() else {
             anyhow::bail!("hyprland-toplevel-export-v1 not bound");
@@ -444,8 +440,8 @@ impl WaylandCapturer {
 /// arg passes that value verbatim
 fn parse_hyprland_address(s: &str) -> Result<u32> {
     let trimmed = s.strip_prefix("0x").unwrap_or(s);
-    let full = u64::from_str_radix(trimmed, 16)
-        .with_context(|| format!("not a hex integer: {s:?}"))?;
+    let full =
+        u64::from_str_radix(trimmed, 16).with_context(|| format!("not a hex integer: {s:?}"))?;
     Ok(full as u32)
 }
 
@@ -528,9 +524,10 @@ impl crate::capture::Capturer for WaylandCapturer {
     ) -> Result<Picture> {
         // hyprland-native path first - no metadata-matching, no
         // ambiguity between same-app duplicate windows
-        if let (Some(addr_str), Some(_)) =
-            (handles.hyprland_address.as_deref(), self.bindings.hypr_export_mgr.as_ref())
-        {
+        if let (Some(addr_str), Some(_)) = (
+            handles.hyprland_address.as_deref(),
+            self.bindings.hypr_export_mgr.as_ref(),
+        ) {
             match parse_hyprland_address(addr_str) {
                 Ok(handle) => return self.capture_hyprland_toplevel(handle, include_cursor),
                 Err(e) => tracing::warn!(
@@ -641,7 +638,8 @@ fn setup(
     // Hyprland-only. preferred when present because the address-based
     // capture has no metadata-matching ambiguity. fall through to the
     // ext path on other compositors
-    let hypr_export_mgr: Option<HyprlandToplevelExportManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let hypr_export_mgr: Option<HyprlandToplevelExportManagerV1> =
+        globals.bind(&qh, 1..=1, ()).ok();
 
     let mut state = State::default();
     bind_outputs(&globals, &qh, &xdg_output_mgr, &mut state)?;
