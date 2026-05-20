@@ -256,12 +256,11 @@ pub fn run() -> Result<()> {
         "{NAME}-daemon: listening on {}",
         transport::endpoint_display()
     );
-    let accept_tx = tx.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
                 Ok(stream) => {
-                    let tx = accept_tx.clone();
+                    let tx = tx.clone();
                     thread::spawn(move || handle_connection(stream, tx));
                 }
                 Err(e) => eprintln!("{NAME}-daemon: accept failed: {e}"),
