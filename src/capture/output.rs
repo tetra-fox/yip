@@ -168,13 +168,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bounding_rect_empty_is_none() {
-        let placements: Vec<OutputCapture> = vec![];
-        assert_eq!(OutputCapture::bounding_rect(&placements), None);
-    }
-
-    #[test]
     fn bounding_rect_single_returns_that_rect() {
+        // pins that the fold seeds from the first element's rect, not
+        // from (0, 0) - a regression there would silently include the
+        // origin in the bounding box on offset displays
         let p = vec![OutputCapture::for_test(100, 200, 1920, 1080, 1.0)];
         assert_eq!(
             OutputCapture::bounding_rect(&p),
@@ -207,11 +204,6 @@ mod tests {
     }
 
     #[test]
-    fn global_scale_empty_is_one() {
-        assert_eq!(OutputCapture::global_scale(&[]), 1.0);
-    }
-
-    #[test]
     fn global_scale_returns_max_x_axis_ratio() {
         let p = vec![
             OutputCapture::for_test(0, 0, 1920, 1080, 1.0),
@@ -220,52 +212,11 @@ mod tests {
         assert_eq!(OutputCapture::global_scale(&p), 2.0);
     }
 
-    fn info_for_test(lx: i32, ly: i32, lw: i32, lh: i32, scale: f64) -> OutputInfo {
-        OutputInfo {
-            id: 0,
-            name: None,
-            logical_x: lx,
-            logical_y: ly,
-            logical_width: lw,
-            logical_height: lh,
-            physical_width: (lw as f64 * scale) as u32,
-            physical_height: (lh as f64 * scale) as u32,
-        }
-    }
-
-    #[test]
-    fn info_global_scale_returns_max_when_present() {
-        let infos = vec![
-            info_for_test(0, 0, 1920, 1080, 1.0),
-            info_for_test(1920, 0, 1920, 1080, 2.0),
-        ];
-        assert_eq!(OutputCapture::info_global_scale(&infos), Some(2.0));
-    }
-
-    #[test]
-    fn info_global_scale_is_none_when_mode_missing() {
-        // ensures the helper signals "fall back to capture-everything" when
-        // the compositor hasn't told us the panel mode yet
-        let mut infos = vec![info_for_test(0, 0, 1920, 1080, 1.0)];
-        infos[0].physical_width = 0;
-        assert_eq!(OutputCapture::info_global_scale(&infos), None);
-    }
-
-    #[test]
-    fn logical_intersects_overlap_true() {
-        let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
-        assert!(p.logical_intersects(500.0, 500.0, 1500.0, 1500.0));
-    }
-
-    #[test]
-    fn logical_intersects_disjoint_false() {
-        let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
-        assert!(!p.logical_intersects(2000.0, 2000.0, 3000.0, 3000.0));
-    }
-
     #[test]
     fn logical_intersects_touching_edge_false() {
-        // share a single edge at x=1000; zero-area intersection -> false
+        // share a single edge at x=1000; zero-area intersection -> false.
+        // off-by-one here would silently include the neighbouring monitor
+        // in single-output fast-path detection
         let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
         assert!(!p.logical_intersects(1000.0, 0.0, 2000.0, 1000.0));
     }

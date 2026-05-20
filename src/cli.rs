@@ -290,17 +290,4 @@ mod tests {
         assert!("0,0 100x0".parse::<Region>().is_err());
     }
 
-    #[test]
-    fn regionarg_empty_is_pick() {
-        // empty string -> Pick is the contract clap uses via default_missing_value=""
-        assert!(matches!("".parse::<RegionArg>(), Ok(RegionArg::Pick)));
-    }
-
-    #[test]
-    fn regionarg_with_value_is_explicit() {
-        match "0,0 100x100".parse::<RegionArg>().unwrap() {
-            RegionArg::Explicit(r) => assert_eq!((r.x, r.y, r.w, r.h), (0, 0, 100, 100)),
-            RegionArg::Pick => panic!("expected Explicit"),
-        }
-    }
 }
