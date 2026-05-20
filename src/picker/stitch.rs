@@ -46,6 +46,7 @@ pub(crate) struct StitchCtx<'a> {
     pub(crate) stitch_pipeline: &'a wgpu::RenderPipeline,
     pub(crate) stitch_sampler: &'a wgpu::Sampler,
     pub(crate) bind_group_layout: &'a wgpu::BindGroupLayout,
+    pub(crate) staging_pool: &'a crate::gpu::StagingBufferPool,
 }
 
 /// owned bundle of stitch-relevant GPU + capture state: device, queue,
@@ -61,6 +62,7 @@ pub(crate) struct Stitch {
     pub(super) stitch_pipeline: wgpu::RenderPipeline,
     pub(super) stitch_sampler: wgpu::Sampler,
     pub(super) bind_group_layout: wgpu::BindGroupLayout,
+    pub(super) staging_pool: std::sync::Arc<crate::gpu::StagingBufferPool>,
 }
 
 impl Stitch {
@@ -76,6 +78,7 @@ impl Stitch {
             stitch_pipeline: &self.stitch_pipeline,
             stitch_sampler: &self.stitch_sampler,
             bind_group_layout: &self.bind_group_layout,
+            staging_pool: &self.staging_pool,
         }
     }
 }
@@ -231,6 +234,7 @@ pub(crate) fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) ->
         stitch_pipeline,
         stitch_sampler,
         bind_group_layout,
+        staging_pool: warmed.staging_pool.clone(),
     })
 }
 
@@ -776,12 +780,9 @@ fn submit_tile(
 
     // wgpu requires bytes_per_row to be a multiple of 256
     let bpr = (tile_w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("stitch-staging"),
-        size: bpr as u64 * tile_h as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
+    // pool the staging buffer: across daemon requests with a stable
+    // monitor layout the size matches and we skip ~96 MB of mmap+munmap
+    let staging = ctx.staging_pool.acquire(bpr as u64 * tile_h as u64);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &tile_tex,
@@ -874,6 +875,7 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
     }
     drop(mapped);
     t.staging.unmap();
+    ctx.staging_pool.release(t.staging);
     Ok(())
 }
 

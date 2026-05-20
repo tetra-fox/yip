@@ -96,6 +96,38 @@ impl DaemonApp {
     }
 }
 
+/// raise the malloc->mmap cutoff so the daemon's repeating ~96 MB
+/// output buffer allocation lands in the sbrk heap instead of getting
+/// fresh-mmap'd every request. without this, glibc's default mmap
+/// threshold (~32 MB ceiling) forces every freed output Vec to
+/// munmap and the next one to mmap, costing ~12 ms per request that
+/// shows up as `<std::alloc::System as GlobalAlloc>::dealloc` -> munmap
+/// in the bare full-desktop profile. matching M_TRIM_THRESHOLD keeps
+/// glibc from giving the page range back to the OS via brk between
+/// requests. this is process-wide; the daemon's allocation shape
+/// (one big buffer alloc/free in lockstep, no concurrent giant
+/// allocations) doesn't fragment under the tuned thresholds.
+/// libc-musl exposes `mallopt` as a no-op stub, so this is safe to
+/// call unconditionally on linux
+#[cfg(target_os = "linux")]
+fn tune_allocator_for_repeating_large_buffers() {
+    // glibc-specific tunables. M_MMAP_THRESHOLD = -3, M_TRIM_THRESHOLD = -1
+    const M_TRIM_THRESHOLD: libc::c_int = -1;
+    const M_MMAP_THRESHOLD: libc::c_int = -3;
+    unsafe extern "C" {
+        fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
+    }
+    // 200 MiB ceiling: comfortably above our 96 MB output buffer and
+    // any plausible single allocation in mtpng / wgpu / arboard, but
+    // well below i32::MAX (mallopt's value arg is c_int)
+    unsafe {
+        mallopt(M_MMAP_THRESHOLD, 200 * 1024 * 1024);
+        mallopt(M_TRIM_THRESHOLD, 200 * 1024 * 1024);
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn tune_allocator_for_repeating_large_buffers() {}
+
 /// write fd of the self-pipe used by the signal handler. installed
 /// once in [`install_shutdown_signals`] and read by the forwarder
 /// thread that converts a signal write into a `Shutdown` message
@@ -180,6 +212,11 @@ fn install_shutdown_signals(_tx: Sender<DaemonMsg>) -> Result<()> {
 }
 
 pub fn run() -> Result<()> {
+    // tune glibc's mmap/trim thresholds so the repeating ~96 MB output
+    // buffer recycles through the sbrk heap instead of mmap/munmap
+    // (see comment on the helper)
+    tune_allocator_for_repeating_large_buffers();
+
     // bind the listener and start accepting connections BEFORE doing the
     // slow startup work. clients that fire a hotkey during the daemon's
     // first ~50-100ms of warmup queue up via mpsc and get served as soon

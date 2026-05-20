@@ -48,6 +48,10 @@ pub(crate) struct PickerState {
     stitch_pipeline: wgpu::RenderPipeline,
     stitch_sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
+    /// shared staging buffer pool. moves into the resulting `Stitch`
+    /// when the picker tears down -- daemon-lifetime cache so repeat
+    /// picker invocations don't re-mmap a fresh 96 MB staging buffer
+    staging_pool: std::sync::Arc<crate::gpu::StagingBufferPool>,
     pub(super) drag_start: Option<(f64, f64)>,
     /// Cursor in VD coords. `None` until the first CursorMoved
     pub(super) cursor_vd: Option<(f64, f64)>,
@@ -130,6 +134,7 @@ impl PickerState {
             stitch_pipeline: self.stitch_pipeline,
             stitch_sampler: self.stitch_sampler,
             bind_group_layout: self.bind_group_layout,
+            staging_pool: self.staging_pool,
         }
     }
 }
@@ -483,6 +488,7 @@ pub(crate) fn create_picker_state(
 
     let pipeline = pipeline.context("no windows were created")?;
 
+    let staging_pool = warmed.staging_pool.clone();
     Ok(PickerState {
         device,
         queue,
@@ -493,6 +499,7 @@ pub(crate) fn create_picker_state(
         stitch_pipeline,
         stitch_sampler,
         bind_group_layout,
+        staging_pool,
         drag_start: None,
         cursor_vd: None,
         modifiers: Modifiers::default(),

@@ -4,6 +4,7 @@
 //! consume it to build their offscreen render target; the capture backend
 //! gets queried for dmabuf modifier support through `dmabuf_modifier_query`
 
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow};
@@ -30,6 +31,63 @@ pub(crate) struct Prewarmed {
     /// the canonical surface format. lets create_picker_state skip the
     /// pipeline build on the dominant linux path
     pub(crate) picker_resources: PickerResources,
+    /// staging buffers (`MAP_READ | COPY_DST`) recycled across stitch
+    /// invocations. each one's backing mmap survives a request, so a
+    /// repeating-shape workload (e.g. the daemon serving the same full-
+    /// desktop screenshot over and over) skips ~96 MB of mmap+munmap
+    /// every time
+    pub(crate) staging_pool: Arc<StagingBufferPool>,
+}
+
+/// pool of `MAP_READ | COPY_DST` staging buffers indexed by exact byte
+/// size. acquire pulls a free buffer or allocates one; release puts the
+/// buffer back unless the pool is already at capacity. designed for the
+/// daemon's "same monitor layout request after request" pattern, where
+/// the bare full-desktop path wants a 96 MB buffer each time
+pub(crate) struct StagingBufferPool {
+    device: wgpu::Device,
+    free: Mutex<Vec<wgpu::Buffer>>,
+    /// keep at most this many free buffers. for our workload one or two
+    /// distinct sizes (full-desktop vs single-display) are typical, so
+    /// 8 is plenty of headroom without unbounded growth
+    capacity: usize,
+}
+
+impl StagingBufferPool {
+    pub(crate) fn new(device: wgpu::Device, capacity: usize) -> Self {
+        Self {
+            device,
+            free: Mutex::new(Vec::new()),
+            capacity,
+        }
+    }
+
+    /// pull a buffer of exactly `size` bytes, falling back to a fresh
+    /// allocation if no match is in the pool
+    pub(crate) fn acquire(&self, size: u64) -> wgpu::Buffer {
+        {
+            let mut free = self.free.lock().expect("staging pool mutex");
+            if let Some(idx) = free.iter().position(|b| b.size() == size) {
+                return free.swap_remove(idx);
+            }
+        }
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("stitch-staging-pooled"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// return a buffer to the pool. caller must have called `unmap()`
+    /// already so the next acquire gets a buffer in COPY_DST state
+    pub(crate) fn release(&self, buf: wgpu::Buffer) {
+        let mut free = self.free.lock().expect("staging pool mutex");
+        if free.len() < self.capacity {
+            free.push(buf);
+        }
+        // over capacity -> drop, releasing the backing mmap
+    }
 }
 
 pub(crate) fn prewarm() -> Result<Prewarmed> {
@@ -85,6 +143,7 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
         if let Some(cache) = pipeline_cache.as_ref() {
             save_pipeline_cache(cache, &adapter);
         }
+        let staging_pool = Arc::new(StagingBufferPool::new(device.clone(), 8));
         Ok(Prewarmed {
             instance,
             adapter,
@@ -93,6 +152,7 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
             pipeline_cache,
             stitch_resources,
             picker_resources,
+            staging_pool,
         })
     })
 }

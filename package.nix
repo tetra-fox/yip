@@ -32,7 +32,7 @@ rustPlatform.buildRustPackage {
   ];
 
   meta = {
-    description = "gpu-accelerated screen capture utility";
+    description = "fast gpu-accelerated screen capture utility";
     license = lib.licenses.gpl3Only;
     platforms = lib.platforms.linux;
     mainProgram = "awrf";
