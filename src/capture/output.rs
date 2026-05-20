@@ -128,13 +128,7 @@ impl OutputCapture {
     /// `picker::geom` tests that need an OutputCapture without spinning up a
     /// real backend
     #[cfg(test)]
-    pub(crate) fn for_test(
-        origin_x: i32,
-        origin_y: i32,
-        w: u32,
-        h: u32,
-        scale: f64,
-    ) -> Self {
+    pub(crate) fn for_test(origin_x: i32, origin_y: i32, w: u32, h: u32, scale: f64) -> Self {
         Self {
             physical_size: ((w as f64 * scale) as u32, (h as f64 * scale) as u32),
             logical_origin: (origin_x, origin_y),
