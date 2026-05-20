@@ -23,16 +23,16 @@ use crate::capture::dmabuf;
 use crate::capture::{OutputCapture, OutputSource};
 use crate::image::{Picture, write_png_streaming};
 
-use super::render::Prewarmed;
+use crate::gpu::Prewarmed;
 
 /// drags smaller than this in either axis are treated as a misclick - the
 /// picker keeps running rather than emitting a near-zero-pixel region
 const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
 
-/// `pub(super)` so [`super::render::pipeline_cache_path`] can hash this
+/// `pub(crate)` so [`crate::gpu::pipeline_cache_path`] can hash this
 /// alongside the picker shader - the on-disk pipeline cache must invalidate
 /// when either shader's source changes
-pub(super) const STITCH_SHADER: &str = include_str!("../shaders/stitch.wgsl");
+pub(crate) const STITCH_SHADER: &str = include_str!("../shaders/stitch.wgsl");
 
 /// borrowed view of just the fields [`gpu_stitch`] needs. [`Stitch`]
 /// produces one of these via `stitch_ctx()` so the actual stitch +
@@ -96,17 +96,17 @@ struct StitchUniforms {
 /// `Clone` is shallow -- every field is a wgpu handle that internally
 /// ref-counts its real resource, so cloning yields additional handles
 /// to the same underlying pipeline / layout / sampler. built once in
-/// [`super::render::prewarm`] and cloned per request from
-/// [`super::render::Prewarmed`]
+/// [`crate::gpu::prewarm`] and cloned per request from
+/// [`crate::gpu::Prewarmed`]
 #[derive(Clone)]
-pub(super) struct StitchResources {
-    pub(super) bind_group_layout: wgpu::BindGroupLayout,
-    pub(super) pipeline_layout: wgpu::PipelineLayout,
-    pub(super) stitch_pipeline: wgpu::RenderPipeline,
-    pub(super) stitch_sampler: wgpu::Sampler,
+pub(crate) struct StitchResources {
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) pipeline_layout: wgpu::PipelineLayout,
+    pub(crate) stitch_pipeline: wgpu::RenderPipeline,
+    pub(crate) stitch_sampler: wgpu::Sampler,
 }
 
-pub(super) fn build_stitch_resources(
+pub(crate) fn build_stitch_resources(
     device: &wgpu::Device,
     cache: Option<&wgpu::PipelineCache>,
 ) -> StitchResources {

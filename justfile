@@ -27,6 +27,10 @@ profile-build:
 check:
     cargo check
 
+# type-check against the musl target. catches musl-hostile deps before tag-push
+check-musl:
+    cargo check --target x86_64-unknown-linux-musl --all-targets
+
 clippy:
     cargo clippy --all-targets -- -D warnings
 
@@ -36,8 +40,8 @@ fmt:
 fmt-check:
     cargo fmt --check
 
-# pre-merge sanity sweep: check + fmt-check + clippy + tests
-ci: check fmt-check clippy test
+# pre-merge sanity sweep. mirrors .github/workflows/ci.yml's job set
+ci: check fmt-check clippy test check-musl
 
 test:
     cargo test

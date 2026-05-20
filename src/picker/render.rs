@@ -1,12 +1,13 @@
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
 
 use crate::capture::OutputCapture;
+use crate::gpu::{Prewarmed, save_pipeline_cache};
 
 use super::geom::{Modifiers, selection_corners};
-use super::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources, upload_screenshots};
+use super::stitch::{StitchResources, upload_screenshots};
 
 /// backend-supplied raw handles for one picker window. The backend MUST
 /// keep the native surface (wl_surface / HWND / etc.) alive for the
@@ -17,142 +18,6 @@ pub(crate) struct BackendSurface {
     pub(crate) initial_size: (u32, u32),
     /// index into `captures` that this surface should display
     pub(crate) placement_index: usize,
-}
-
-/// windowless wgpu state, built off-thread by [`crate::picker::start_prewarm`]
-pub(crate) struct Prewarmed {
-    pub(super) instance: wgpu::Instance,
-    pub(super) adapter: wgpu::Adapter,
-    // crate-visible so the dmabuf modifier query can clone the device
-    pub(crate) device: wgpu::Device,
-    pub(super) queue: wgpu::Queue,
-    /// persisted driver pipeline cache; `None` if unsupported or unwritable
-    pub(super) pipeline_cache: Option<wgpu::PipelineCache>,
-    /// shared stitch pipeline + BGL + sampler. built once here so the
-    /// per-request paths (create_stitch, create_picker_state) just clone
-    /// handles rather than re-running the pipeline build
-    pub(super) stitch_resources: StitchResources,
-}
-
-pub(crate) fn prewarm() -> Result<Prewarmed> {
-    pollster::block_on(async {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-            })
-            .await
-            .context("no compatible gpu adapter found")?;
-
-        // PIPELINE_CACHE: persist driver-compiled pipelines across runs
-        let mut required_features = wgpu::Features::empty();
-        if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
-            required_features |= wgpu::Features::PIPELINE_CACHE;
-        }
-        // full adapter limits -- need max_texture_dimension_2d > 8192 for
-        // big stitch outputs (wgpu's downlevel default is too low)
-        let device_desc = wgpu::DeviceDescriptor {
-            required_features,
-            required_limits: adapter.limits(),
-            ..Default::default()
-        };
-
-        // Linux: open via wgpu-hal so we can push VK_EXT_image_drm_format_modifier
-        // for tiled-dmabuf import. Windows (d3d12) and non-Linux skip this --
-        // NT shared handles import natively
-        #[cfg(target_os = "linux")]
-        let extended =
-            crate::capture::dmabuf::try_open_device_with_dmabuf_modifier(&adapter, &device_desc);
-        #[cfg(not(target_os = "linux"))]
-        let extended: Option<(wgpu::Device, wgpu::Queue)> = None;
-        let (device, queue) = match extended {
-            Some(pair) => pair,
-            None => adapter
-                .request_device(&device_desc)
-                .await
-                .map_err(|e| anyhow!("request_device: {e}"))?,
-        };
-        let pipeline_cache = load_pipeline_cache(&device, &adapter);
-        let stitch_resources = build_stitch_resources(&device, pipeline_cache.as_ref());
-        // persist the cache now so the stitch pipeline entries reach disk
-        // even on non-picker invocations (`-r X,Y,W,H`, full-desktop). the
-        // picker path saves again after building its own pipeline
-        if let Some(cache) = pipeline_cache.as_ref() {
-            save_pipeline_cache(cache, &adapter);
-        }
-        Ok(Prewarmed {
-            instance,
-            adapter,
-            device,
-            queue,
-            pipeline_cache,
-            stitch_resources,
-        })
-    })
-}
-
-/// stable per-(adapter, shader-set) cache file. `None` if no cache dir.
-/// Bump the `"v1"` schema tag below when pipeline create-info (formats,
-/// blend, topology) changes in a way that invalidates the on-disk cache
-fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
-    use std::hash::{Hash, Hasher};
-    let adapter_key = wgpu::util::pipeline_cache_key(&adapter.get_info())?;
-    let shader_hash = {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        PICKER_SHADER.hash(&mut h);
-        STITCH_SHADER.hash(&mut h);
-        // bump this string when pipeline create-info (formats, blend, topology)
-        // changes in a way that would invalidate compiled cache entries
-        "v1".hash(&mut h);
-        h.finish()
-    };
-    let cache_dir = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?
-        .join(crate::NAME);
-    let _ = std::fs::create_dir_all(&cache_dir);
-    Some(cache_dir.join(format!(
-        "pipeline-cache-{adapter_key}-{shader_hash:016x}.bin"
-    )))
-}
-
-/// try to build a `PipelineCache` from a previously-saved file. Returns
-/// `None` if the feature isn't enabled, the file doesn't exist or can't be
-/// read, or `create_pipeline_cache` rejects it
-fn load_pipeline_cache(
-    device: &wgpu::Device,
-    adapter: &wgpu::Adapter,
-) -> Option<wgpu::PipelineCache> {
-    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
-        return None;
-    }
-    let path = pipeline_cache_path(adapter)?;
-    let data = std::fs::read(&path).ok();
-    // SAFETY: `data` is either bytes we wrote ourselves via `get_data()` in
-    // a previous run on this machine, or `None`. wgpu/Vulkan validates the
-    // header internally and falls back to an empty cache on mismatch (we
-    // pass `fallback: true`); the worst case is a wasted load attempt
-    let cache = unsafe {
-        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("awrf-pipeline-cache"),
-            data: data.as_deref(),
-            fallback: true,
-        })
-    };
-    Some(cache)
-}
-
-/// best-effort save. if it fails the next cold start just rebuilds.
-/// call after pipelines build
-pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::Adapter) {
-    let Some(data) = cache.get_data() else { return };
-    let Some(path) = pipeline_cache_path(adapter) else {
-        return;
-    };
-    let _ = std::fs::write(&path, &data);
 }
 
 /// backend-injected hook for nudging the OS pointer with sub-pixel
@@ -361,7 +226,7 @@ impl Uniforms {
     }
 }
 
-const PICKER_SHADER: &str = include_str!("../shaders/picker.wgsl");
+pub(crate) const PICKER_SHADER: &str = include_str!("../shaders/picker.wgsl");
 
 pub(crate) fn create_picker_state(
     captures: Vec<OutputCapture>,

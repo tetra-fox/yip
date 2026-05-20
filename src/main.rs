@@ -4,8 +4,10 @@ use clap::Parser;
 mod capture;
 mod cli;
 mod daemon;
+mod gpu;
 mod image;
 mod picker;
+mod pipeline;
 
 /// program name. single source of truth: cargo's `[package].name`. used for
 /// the unix socket name, window title / app_id, memfd label, and the prefix
@@ -95,7 +97,7 @@ fn main() -> Result<()> {
 
     // kick wgpu prewarm in parallel with capture-backend setup. skipped
     // for `-d X`, which is the only no-wgpu path
-    let prewarm = cli.needs_wgpu().then(picker::start_prewarm);
+    let prewarm = cli.needs_wgpu().then(gpu::start_prewarm);
 
     let mut capturer = capture::new_for_platform()?;
     let outputs = capturer.ready_outputs();
@@ -122,7 +124,7 @@ fn main() -> Result<()> {
         && let Some(d) = dest.as_ref()
     {
         let writer = d.open()?;
-        let (w, h) = match picker::produce_streamed(
+        let (w, h) = match pipeline::produce_streamed(
             &cli,
             capturer.as_mut(),
             warmed.as_ref(),
@@ -140,7 +142,7 @@ fn main() -> Result<()> {
 
     // buffered path: clipboard needs raw rgba in memory
     let picture =
-        match picker::produce_picture(&cli, capturer.as_mut(), warmed.as_ref(), &outputs, None)? {
+        match pipeline::produce_picture(&cli, capturer.as_mut(), warmed.as_ref(), &outputs, None)? {
             Some(p) => p,
             None => std::process::exit(1),
         };

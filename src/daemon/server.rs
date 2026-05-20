@@ -5,10 +5,10 @@ use anyhow::Result;
 
 use crate::NAME;
 use crate::capture::{Capturer, OutputCapture, OutputInfo};
+use crate::gpu::{Prewarmed, dmabuf_modifier_query, prewarm};
 use crate::image::{
     Destination, Picture, copy_to_clipboard, output_summary, set_clipboard_image, write_outputs,
 };
-use crate::picker::{Prewarmed, dmabuf_modifier_query, prewarm};
 
 use super::transport;
 
@@ -103,7 +103,7 @@ impl DaemonApp {
             Some(c) => c.outputs.clone(),
             None => self.capturer.ready_outputs(),
         };
-        match crate::picker::produce_picture(
+        match crate::pipeline::produce_picture(
             &req.cli,
             self.capturer.as_mut(),
             Some(&self.warmed),

@@ -536,3 +536,237 @@ after = save what's been written.
 - Streaming output (network sinks); only file/stdout for v1.
 - Daemon integration — revisit only when a streaming or long-lived
   screencast-server use case comes up.
+
+---
+
+## Release workflow (tag push → draft release with archives + checksums)
+
+**Trigger:** any time before the first tagged release. Independent of
+the self-updater TODO below — the archives + checksums this produces are
+useful for manual installs regardless — but the updater consumes this
+exact contract, so they should ship together or this one first.
+
+**Why:** every release is a chance to fuck it up — wrong asset naming,
+forgotten platform, mismatched checksums, archive missing the binary.
+Automating it from `git tag vX.Y.Z && git push --tags` removes the
+manual surface area and makes the contract enforceable in CI.
+
+Design was walked end-to-end via /grill-me; the below is the resolved
+plan.
+
+### Lifecycle
+
+Push of a `v*` tag triggers the workflow. Matrix builds run in
+parallel, one per (os, arch) target. After all archives are produced
+and `checksums.txt` is generated, a **draft** release is created with
+auto-generated release notes (`generate_release_notes: true` via
+[`softprops/action-gh-release`](https://github.com/softprops/action-gh-release)).
+You review the draft on the GitHub UI, tweak notes if needed, click
+publish. The draft step is the safety belt against tagging the wrong
+commit.
+
+### Build matrix
+
+Native runner per target. No cross-compile from a single runner — each
+binary builds on its actual deploy OS so platform-specific linker /
+runtime issues surface in CI, not at user-install time.
+
+| runner | target | archive |
+| --- | --- | --- |
+| `ubuntu-latest` | `x86_64-unknown-linux-musl` | `awrf-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz` |
+| `ubuntu-24.04-arm` | `aarch64-unknown-linux-musl` | `awrf-vX.Y.Z-aarch64-unknown-linux-musl.tar.xz` |
+| `windows-latest` | `x86_64-pc-windows-msvc` | `awrf-vX.Y.Z-x86_64-pc-windows-msvc.zip` |
+| `windows-latest` | `aarch64-pc-windows-msvc` | `awrf-vX.Y.Z-aarch64-pc-windows-msvc.zip` |
+
+The `aarch64-pc-windows-msvc` target cross-compiles from the
+x86_64 Windows runner via `rustup target add` — Windows-on-ARM
+runners exist but are slower and the cross is well-supported by the
+MSVC linker.
+
+Linux targets use musl libc for self-contained binaries. Note that
+awrf still dynamically links libwayland-client, libgbm, libvulkan,
+and libxkbcommon at runtime — "static everything" was never on the
+table for a Wayland app — but musl libc means the binary doesn't
+depend on the user's glibc version, runs on Alpine, and survives
+ABI shifts in the libc itself.
+
+No macOS targets in v1 — the capture and picker backends don't
+exist on macOS yet; building a binary that can't capture anything is
+pure churn.
+
+### Asset contract
+
+- Archive: `awrf-v<VERSION>-<TARGET_TRIPLE>.tar.xz` (Linux) /
+  `.zip` (Windows). Target triple is the rustc target verbatim
+  (the self-updater's default matcher relies on this).
+- Archive contents: just the `awrf` binary. LICENSE and README
+  live in the repo; no need to duplicate them per-archive.
+- `checksums.txt`: one line per archive, format `<sha256>  <filename>`
+  (two-space separator, matches `sha256sum` output). Uploaded as a
+  release asset alongside the archives.
+
+The updater fetches `checksums.txt` first, parses out the line
+matching its target triple, then downloads + verifies that archive.
+
+### Workflow shape
+
+User has a starting workflow from a prior project that handles most
+of the structure (tag trigger, matrix build with musl-tools install,
+native runners, `Swatinem/rust-cache`, `softprops/action-gh-release`
+for the draft release with auto-generated notes). Adaptations needed:
+
+1. **Drop the macOS matrix entries + the universal-binary job.**
+   No macOS backend yet.
+2. **Switch `artifact:` naming from friendly names** (`nowplaying-linux-amd64`)
+   **to target-triple format** (`awrf-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`)
+   per the updater contract above.
+3. **Add archive step per OS** between build and upload:
+   `tar -cJf <archive>.tar.xz <binary>` on Linux,
+   `Compress-Archive -Path <binary> -DestinationPath <archive>.zip`
+   on Windows (or `7z a` if PowerShell is awkward).
+4. **Add checksums job** that runs after `build`: downloads all
+   archive artifacts via `actions/download-artifact`, runs
+   `sha256sum *.tar.xz *.zip > checksums.txt`, uploads
+   `checksums.txt` alongside the archives in the release job's
+   `files:` list.
+
+The reference workflow already installs `musl-tools` conditionally
+on Linux runners — that step carries over unchanged.
+
+### Workflow non-goals
+
+- macOS targets (no backend exists yet; re-add when it does).
+- Cross-compile via `cross` or `cargo-zigbuild` from one runner.
+  Native runners cost more CI minutes but produce binaries built on
+  their actual deploy environment.
+- Detached signature (GPG / minisign / sigstore). The agreed
+  verification path is sha256-only — see the self-updater TODO's
+  "Verification" section.
+- Auto-publish. The draft + manual-click is the explicit safety belt.
+- Source tarball / `cargo publish` step. Separate concern.
+
+---
+
+## Self-updater (`awrf update` subcommand)
+
+**Trigger:** Windows backend lands, AND the release-workflow TODO above
+has shipped. A self-updater on a Linux-only tool is half-useful —
+distros, cargo, and the user's package manager already cover most
+install paths. On Windows the same users have no equivalent, so the
+cross-platform port is when this starts paying back.
+
+**Why:** Cross-platform CLI tools that ship through GitHub Releases
+need a way to update themselves. Linux users typically lean on cargo
+install or distro packages; Windows users do not. Without a built-in
+updater, the Windows install story is "download the .zip, extract it,
+add it to PATH, do that again every release."
+
+Design was walked end-to-end via /grill-me; the below is the resolved
+plan.
+
+### Subcommand surface
+
+```shell
+awrf update                        # check + install latest stable
+awrf update --pre                  # include pre-releases
+awrf update --version vX.Y.Z       # pin / downgrade
+awrf update --check                # exit 0 if already latest, 1 if newer exists; no install
+```
+
+Mirrors the existing flag style in [src/cli.rs](src/cli.rs). The
+subcommand is dispatched pre-clap in [src/main.rs](src/main.rs) the
+same way `awrf daemon` already is, so the existing `-r` / `-d` / `-o`
+grammar stays untouched.
+
+### Source + asset convention
+
+GitHub Releases on the awrf repo. Each release ships the four archives
+the release-workflow TODO above defines:
+
+- `awrf-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`
+- `awrf-vX.Y.Z-aarch64-unknown-linux-musl.tar.xz`
+- `awrf-vX.Y.Z-x86_64-pc-windows-msvc.zip`
+- `awrf-vX.Y.Z-aarch64-pc-windows-msvc.zip`
+
+Plus a `checksums.txt` listing sha256 + filename for every asset.
+
+Asset naming uses the rustc target triple verbatim so the
+`self_update` crate's default matcher finds the right one without
+custom regex. Archives because (a) self_update expects them by default
+and (b) ~halves download size on a binary that's already lto+strip'd
+to a few MB.
+
+### Verification
+
+sha256 from the release's `checksums.txt`. Updater downloads
+checksums.txt over HTTPS, finds the line matching the asset, verifies
+the downloaded archive matches before extracting and swapping.
+
+This catches in-flight corruption and tampered mirrors. It does not
+defend against a compromised GitHub account — defending against that
+needs detached signatures, deferred until/unless we have actual reason
+to worry about it (i.e. real users + non-toy threat model).
+
+### Channel
+
+Stable only by default. Pre-releases (anything GitHub marks
+`prerelease: true`) are skipped unless `--pre` is passed. Same mental
+model as `cargo install` without an explicit `--version` opting into
+pre-releases.
+
+### Refusal policy
+
+Pre-flight check: is the path returned by `std::env::current_exe()`
+writable by the current user? If not, bail before downloading with a
+hint naming the likely cause:
+
+- root-owned in `/usr/bin` or `/usr/local/bin` → "installed via your
+  package manager; update through it"
+- under `~/.cargo/bin` → "installed via cargo; `cargo install --force
+  awrf` to update"
+- otherwise → "the awrf binary at $PATH is not writable; chmod or move
+  it before updating"
+
+No path heuristic deny-list. Writability is the actual constraint;
+hinting based on the path is just to give the right next-step advice.
+
+### Post-update behavior
+
+After a successful swap: print `awrf: updated to vX.Y.Z` on stderr and
+exit 0. Do **not** auto-restart the daemon. If a daemon is running, it
+keeps using the in-memory image of the old binary until the user
+restarts it; print a second stderr line noting this (`awrf-daemon is
+running at PID N; restart it for the update to take effect`) when the
+socket at [src/daemon/transport/](src/daemon/transport/) responds.
+
+Rationale: the daemon is a long-lived process the user explicitly
+launched. Killing it from `awrf update` would surprise users who had
+unsaved hint-cached captures (`DaemonApp::cached`) or active picker
+sessions. Telling them to restart is honest.
+
+### Implementation
+
+[`self_update`](https://docs.rs/self_update) crate, configured for
+GitHub Releases + tar.xz/zip extraction + sha256 verify. Pulls in
+reqwest + native-tls (or rustls) + zip + tempfile; meaningful binary
+growth (~1MB+), but the alternative is reimplementing what self_update
+already does correctly across both OSes (the `self_replace` rename-
+then-write dance on Windows is fiddly enough to be worth offloading).
+
+Wire the subcommand dispatch in [src/main.rs](src/main.rs), put the
+implementation under `src/update.rs` (new top-level module — neutral
+across platforms, like [src/gpu.rs](src/gpu.rs) and
+[src/pipeline.rs](src/pipeline.rs)). No platform-specific code at the
+boundary: `self_update` handles the per-OS replacement internally.
+
+### Out of scope
+
+- Background / on-launch update checks. Subcommand only; no network
+  traffic on screenshot invocations.
+- Auto-restart of a running daemon. Print, don't act.
+- Detached signature verification. Sha256 is sufficient until the
+  threat model says otherwise.
+- Cross-version migration (config files, cache invalidation). Not a
+  concern at 0.x; revisit if/when on-disk state grows.
+- Distro / cargo / package-manager-installed binaries. Refused
+  pre-flight; updates through their respective channels.

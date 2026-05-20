@@ -64,12 +64,13 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 };
 
 use crate::capture::OutputCapture;
+use crate::gpu::Prewarmed;
 
 use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
 use super::geom::Modifiers;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-    BackendSurface, OsCursorWarp, PickerState, Prewarmed, create_picker_state, reconfigure_surface,
+    BackendSurface, OsCursorWarp, PickerState, create_picker_state, reconfigure_surface,
     render_window,
 };
 use super::stitch::Stitch;

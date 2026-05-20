@@ -64,3 +64,11 @@ pub trait Capturer {
 pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
     Ok(Box::new(wayland::WaylandCapturer::new()?))
 }
+
+// stub so non-linux builds reach a clean runtime bail instead of an
+// unresolved-symbol compile error. when a windows / mac backend lands it
+// replaces this stub
+#[cfg(not(target_os = "linux"))]
+pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
+    anyhow::bail!("no capture backend implemented for this platform yet")
+}

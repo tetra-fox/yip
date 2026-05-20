@@ -21,6 +21,33 @@ monkey patches, special cases for one input, "temporary" hacks, and "just to mak
 
 if you find yourself thinking "this is weird but if i just...", stop and tell me what's weird. the weirdness is the signal.
 
+## audit the nix dev shell when you change the build surface
+
+when you add a cargo dep, change what links or dlopens system libs, restructure modules in a way that pulls in new transitive deps, or remove the last user of a tool / library, audit the nix dev shell before reporting done.
+
+specifically:
+
+- new -sys crate (or any crate pulling one in) -> add the system lib to both `package.nix` buildInputs AND `flake.nix` LD_LIBRARY_PATH
+- new crate that dlopens a system lib at runtime -> add to `flake.nix` LD_LIBRARY_PATH
+- removed the last consumer of a system lib -> drop it from buildInputs and LD_LIBRARY_PATH
+- new justfile recipe that calls a tool -> add the tool to devShell packages
+- removed the last recipe that uses a tool -> drop it from devShell packages
+
+why both buildInputs AND LD_LIBRARY_PATH for linked libs: `cargo build` in a nix shell produces a binary whose RUNPATH points at the would-be `nix build` install prefix (which only exists for `nix build`, not for in-shell `cargo build`), so the dynamic loader falls back to LD_LIBRARY_PATH for every NEEDED .so, linked or dlopened. buildInputs alone is not enough.
+
+the empirical test: `nix develop --command bash -c 'cargo build --release && ldd target/release/awrf | grep "not found"'` returns nothing.
+
+## prefer a single source of truth
+
+when writing anything -- code, configs, CI, docs -- pick one place for each fact and reference it from elsewhere. if you find yourself typing the same thing twice, stop. fix the duplication before continuing.
+
+- if a command appears in CI and in a justfile / makefile / package.json scripts, CI should call the just/make/npm target, not restate the command
+- if a constant appears in two source files, put it in one and import it
+- if a value appears in two configs, factor it into a shared variable / env / config
+- if a piece of prose appears twice across docs, link to one canonical instance from the other
+
+notice duplication as you work, don't defer it. "i'll clean it up later" produces drift between the two copies, and the second one inevitably gets out of date. fix it in the moment you see it, even if it pulls you slightly off the current task.
+
 ## voice when writing code comments
 
 - lowercase, plain prose, no clever phrasing
