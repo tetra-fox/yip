@@ -110,9 +110,11 @@ impl DaemonApp {
             &outputs,
             cache.map(|c| c.captures),
         ) {
-            Ok(Some(pic)) => {
-                self.write_picture(&pic, Destination::from_cli(&req.cli).as_ref(), req.cli.clipboard)
-            }
+            Ok(Some(pic)) => self.write_picture(
+                &pic,
+                Destination::from_cli(&req.cli).as_ref(),
+                req.cli.clipboard,
+            ),
             // picker cancellation -- exit code 1, matching the one-shot path
             Ok(None) => Response {
                 exit_code: 1,
@@ -142,7 +144,10 @@ impl DaemonApp {
         Response {
             exit_code: 0,
             stdout: stdout_bytes,
-            stderr: format!("{}\n", output_summary(picture.width, picture.height, dest, clipboard)),
+            stderr: format!(
+                "{}\n",
+                output_summary(picture.width, picture.height, dest, clipboard)
+            ),
         }
     }
 

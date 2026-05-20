@@ -82,7 +82,8 @@ impl std::fmt::Debug for DmabufHandle {
     }
 }
 
-type AllocAttempt<'a> = Box<dyn Fn(&GbmDevice<std::fs::File>) -> std::io::Result<BufferObject<()>> + 'a>;
+type AllocAttempt<'a> =
+    Box<dyn Fn(&GbmDevice<std::fs::File>) -> std::io::Result<BufferObject<()>> + 'a>;
 
 /// gbm allocator pinned to a specific DRM render node. built once per
 /// capturer. cheap to keep around across captures

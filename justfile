@@ -27,9 +27,12 @@ profile-build:
 check:
     cargo check
 
-# type-check against the musl target. catches musl-hostile deps before tag-push
+# type-check against the musl target. catches musl-hostile deps before tag-push.
+# PKG_CONFIG_ALLOW_CROSS lets sctk/etc find host-installed libxkbcommon headers
+# during cross-target build script runs (only a cargo check, no actual link).
+# the env var is a no-op when host triple == target triple
 check-musl:
-    cargo check --target x86_64-unknown-linux-musl --all-targets
+    PKG_CONFIG_ALLOW_CROSS=1 cargo check --target x86_64-unknown-linux-musl --all-targets
 
 clippy:
     cargo clippy --all-targets -- -D warnings
@@ -40,8 +43,8 @@ fmt:
 fmt-check:
     cargo fmt --check
 
-# pre-merge sanity sweep. mirrors .github/workflows/ci.yml's job set
-ci: check fmt-check clippy test check-musl
+# pre-merge sanity sweep. mirrors .github/workflows/ci.yml's job set. ordered cheapest-fail-first
+ci: fmt-check check clippy check-musl test
 
 test:
     cargo test
@@ -74,6 +77,11 @@ daemon-kill:
 
 # restart the daemon (use after rebuilding - stale daemons serve old code)
 daemon-restart: daemon-kill daemon
+
+# check whether a daemon is running and where its socket lives
+daemon-status:
+    @pgrep -af "[a]wrf daemon" || echo "no daemon process"
+    @ls -la "${XDG_RUNTIME_DIR:-/tmp}/awrf.sock" 2>/dev/null || echo "no daemon socket at ${XDG_RUNTIME_DIR:-/tmp}/awrf.sock"
 
 
 # ---- profiling ----

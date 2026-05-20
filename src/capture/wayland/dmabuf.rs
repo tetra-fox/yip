@@ -82,9 +82,7 @@ impl Bindings {
             let id = info.global_name;
             state.sessions.insert(id, SessionState::default());
             let source = self.source_mgr.create_source(&info.output, &self.qh, ());
-            let session = self
-                .capture_mgr
-                .create_session(&source, opts, &self.qh, id);
+            let session = self.capture_mgr.create_session(&source, opts, &self.qh, id);
             sessions.push((id, source, session));
         }
         while sessions.iter().any(|(id, _, _)| {

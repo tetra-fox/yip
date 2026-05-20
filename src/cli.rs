@@ -139,3 +139,48 @@ impl FromStr for Region {
         Ok(Region { x, y, w, h })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_accepts_negative_origin() {
+        // pins field order (x,y,w,h not x,y,x2,y2) and i32 sign acceptance
+        let r: Region = "-500,-200,1000,800".parse().unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h), (-500, -200, 1000, 800));
+    }
+
+    #[test]
+    fn region_trims_whitespace_around_parts() {
+        let r: Region = " 0 , 0 , 100 , 100 ".parse().unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h), (0, 0, 100, 100));
+    }
+
+    #[test]
+    fn region_rejects_wrong_part_count() {
+        assert!("0,0,100".parse::<Region>().is_err());
+        assert!("0,0,100,100,100".parse::<Region>().is_err());
+    }
+
+    #[test]
+    fn region_rejects_zero_dimensions() {
+        // both sides of the `w == 0 || h == 0` guard
+        assert!("0,0,0,100".parse::<Region>().is_err());
+        assert!("0,0,100,0".parse::<Region>().is_err());
+    }
+
+    #[test]
+    fn regionarg_empty_is_pick() {
+        // empty string -> Pick is the contract clap uses via default_missing_value=""
+        assert!(matches!("".parse::<RegionArg>(), Ok(RegionArg::Pick)));
+    }
+
+    #[test]
+    fn regionarg_with_value_is_explicit() {
+        match "0,0,100,100".parse::<RegionArg>().unwrap() {
+            RegionArg::Explicit(r) => assert_eq!((r.x, r.y, r.w, r.h), (0, 0, 100, 100)),
+            RegionArg::Pick => panic!("expected Explicit"),
+        }
+    }
+}

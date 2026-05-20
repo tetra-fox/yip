@@ -69,3 +69,67 @@ pub(crate) fn read_msg<R: Read, T: for<'de> Deserialize<'de>>(stream: &mut R) ->
     stream.read_exact(&mut buf)?;
     postcard::from_bytes(&buf).map_err(|e| anyhow!("decode: {e}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Cli;
+    use std::io::Cursor;
+
+    fn sample_cli() -> Cli {
+        Cli {
+            region: None,
+            display: None,
+            output: Some(std::path::PathBuf::from("/tmp/snap.png")),
+            clipboard: false,
+            include_cursor: false,
+        }
+    }
+
+    #[test]
+    fn write_then_read_request_roundtrip() {
+        let req = Request {
+            cli: sample_cli(),
+            debug: true,
+        };
+        let mut buf = Vec::new();
+        write_msg(&mut buf, &req).unwrap();
+        let mut cursor = Cursor::new(buf);
+        let decoded: Request = read_msg(&mut cursor).unwrap();
+        // Request doesn't derive PartialEq; re-encode both sides and compare
+        // bytes. postcard is deterministic so equal values produce equal bytes
+        let orig_bytes = postcard::to_allocvec(&req).unwrap();
+        let decoded_bytes = postcard::to_allocvec(&decoded).unwrap();
+        assert_eq!(orig_bytes, decoded_bytes);
+    }
+
+    #[test]
+    fn write_then_read_response_with_binary_stdout() {
+        // the daemon ships raw PNG bytes through `stdout`; verify the IPC
+        // preserves arbitrary binary content end-to-end
+        let png_bytes: Vec<u8> = (0..1024).map(|i| (i % 256) as u8).collect();
+        let resp = Response {
+            exit_code: 0,
+            stdout: png_bytes.clone(),
+            stderr: String::from("wrote /tmp/snap.png (1920x1080)\n"),
+        };
+        let mut buf = Vec::new();
+        write_msg(&mut buf, &resp).unwrap();
+        let mut cursor = Cursor::new(buf);
+        let decoded: Response = read_msg(&mut cursor).unwrap();
+        assert_eq!(decoded.exit_code, 0);
+        assert_eq!(decoded.stdout, png_bytes);
+        assert_eq!(decoded.stderr, "wrote /tmp/snap.png (1920x1080)\n");
+    }
+
+    #[test]
+    fn read_msg_rejects_oversized_length_prefix() {
+        // 300MB length prefix exceeds the 256MB cap; should bail before
+        // trying to allocate
+        let bad_len: u32 = 300 * 1024 * 1024;
+        let buf = bad_len.to_le_bytes().to_vec();
+        let mut cursor = Cursor::new(buf);
+        let err = read_msg::<_, Request>(&mut cursor).unwrap_err();
+        assert!(err.to_string().contains("oversized"), "got: {err}");
+    }
+}

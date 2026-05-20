@@ -5,27 +5,16 @@ on:
   push:
     branches: [main]
 
-# cancel in-flight runs on the same ref when a new push arrives. saves
-# minutes when force-pushing or amending during PR iteration
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# read-only by default. no job in this workflow writes to the repo
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
-# each job shells out to the corresponding justfile recipe -- the
-# justfile is the single source of truth for what each check does.
-# changing what `clippy` means? edit the justfile, CI follows.
-#
-# `just` is installed via `cargo install --locked` rather than apt so
-# the same install line works on Linux, macOS, and Windows runners.
-# Swatinem/rust-cache caches ~/.cargo/bin by default, so the install
-# only pays its cost on a cold cache
 jobs:
   fmt:
     runs-on: ubuntu-latest
@@ -41,7 +30,7 @@ jobs:
           cache-on-failure: true
 
       - name: Install just
-        run: cargo install just --locked
+        run: sudo apt-get update && sudo apt-get install -y just
 
       - run: just fmt-check
 
@@ -58,22 +47,16 @@ jobs:
             libwayland-dev \
             libxkbcommon-dev \
             libgbm-dev \
-            libdrm-dev
+            libdrm-dev \
+            just
 
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
-          # only main pushes save the cache; PRs read it but don't pollute
-          # cache storage with per-branch entries that expire on merge
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          # keep partial progress when a step fails so the next run isn't
-          # forced cold
           cache-on-failure: true
-
-      - name: Install just
-        run: cargo install just --locked
 
       - run: just clippy
 
@@ -90,7 +73,8 @@ jobs:
             libwayland-dev \
             libxkbcommon-dev \
             libgbm-dev \
-            libdrm-dev
+            libdrm-dev \
+            just
 
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
@@ -100,16 +84,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
-      - name: Install just
-        run: cargo install just --locked
-
       - run: just test
 
-  # musl-target check. lives separately from the glibc check so a glibc-only
-  # breakage doesn't mask a musl-only one (or vice versa). cargo check (not
-  # build) is enough -- linking against musl-built system libs is the
-  # release workflow's problem, not CI's. this just catches musl-hostile
-  # deps at PR time instead of at tag-push time
   check-musl:
     runs-on: ubuntu-latest
     steps:
@@ -124,7 +100,8 @@ jobs:
             libxkbcommon-dev \
             libgbm-dev \
             libdrm-dev \
-            musl-tools
+            musl-tools \
+            just
 
       - name: Set up Rust
         run: |
@@ -133,13 +110,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          # separate cache key from the glibc jobs -- different target dir,
-          # different artifacts, no sense sharing
           key: musl
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-
-      - name: Install just
-        run: cargo install just --locked
 
       - run: just check-musl

@@ -52,8 +52,8 @@ impl Destination {
     pub fn open(&self) -> Result<Box<dyn Write>> {
         match self {
             Destination::File(path) => {
-                let file = File::create(path)
-                    .map_err(|e| anyhow!("creating {}: {e}", path.display()))?;
+                let file =
+                    File::create(path).map_err(|e| anyhow!("creating {}: {e}", path.display()))?;
                 Ok(Box::new(BufWriter::new(file)))
             }
             Destination::Stdout => Ok(Box::new(BufWriter::new(std::io::stdout().lock()))),

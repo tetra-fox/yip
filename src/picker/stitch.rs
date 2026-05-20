@@ -206,10 +206,7 @@ pub(crate) fn build_stitch_resources(
 /// to the shared stitch pipeline / sampler / BGL from `warmed`. used by
 /// the full-desktop and explicit-region paths; the picker invokes
 /// `create_picker_state` instead, which adds its own pipeline + windows
-pub(crate) fn create_stitch(
-    captures: Vec<OutputCapture>,
-    warmed: &Prewarmed,
-) -> Result<Stitch> {
+pub(crate) fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Stitch> {
     let device = warmed.device.clone();
     let queue = warmed.queue.clone();
     let StitchResources {

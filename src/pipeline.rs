@@ -130,9 +130,7 @@ where
     };
     match &cli.region {
         Some(RegionArg::Pick) => crate::picker::pick(captures, warmed, on_stitch),
-        Some(RegionArg::Explicit(r)) => {
-            capture_region(captures, warmed, r, on_stitch).map(Some)
-        }
+        Some(RegionArg::Explicit(r)) => capture_region(captures, warmed, r, on_stitch).map(Some),
         None => capture_full(captures, warmed, on_stitch).map(Some),
     }
 }
@@ -159,8 +157,7 @@ pub fn produce_picture(
     }
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
     with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
-        gpu_stitch(&stitch.stitch_ctx(), a, b)?
-            .ok_or_else(|| anyhow!("stitch returned no pixels"))
+        gpu_stitch(&stitch.stitch_ctx(), a, b)?.ok_or_else(|| anyhow!("stitch returned no pixels"))
     })
 }
 

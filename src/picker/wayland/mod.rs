@@ -705,37 +705,35 @@ impl PointerHandler for AppState {
                     }
                     send_pointer_moved(self, idx, ev.position.0, ev.position.1);
                 }
-                PointerEventKind::Leave { .. } => {
-                    if self.pointer_focus == win_idx {
-                        self.pointer_focus = None;
-                    }
+                PointerEventKind::Leave { .. } if self.pointer_focus == win_idx => {
+                    self.pointer_focus = None;
                 }
                 PointerEventKind::Motion { .. } => {
                     if let Some(idx) = self.pointer_focus {
                         send_pointer_moved(self, idx, ev.position.0, ev.position.1);
                     }
                 }
-                PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
-                    if self.pointer_focus.is_some() {
-                        route_input(
-                            self,
-                            PickerInput::PointerButton {
-                                button: PickerButton::Left,
-                                pressed: true,
-                            },
-                        );
-                    }
+                PointerEventKind::Press { button, .. }
+                    if button == BTN_LEFT && self.pointer_focus.is_some() =>
+                {
+                    route_input(
+                        self,
+                        PickerInput::PointerButton {
+                            button: PickerButton::Left,
+                            pressed: true,
+                        },
+                    );
                 }
-                PointerEventKind::Release { button, .. } if button == BTN_LEFT => {
-                    if self.pointer_focus.is_some() {
-                        route_input(
-                            self,
-                            PickerInput::PointerButton {
-                                button: PickerButton::Left,
-                                pressed: false,
-                            },
-                        );
-                    }
+                PointerEventKind::Release { button, .. }
+                    if button == BTN_LEFT && self.pointer_focus.is_some() =>
+                {
+                    route_input(
+                        self,
+                        PickerInput::PointerButton {
+                            button: PickerButton::Left,
+                            pressed: false,
+                        },
+                    );
                 }
                 PointerEventKind::Axis { vertical, .. } => {
                     if self.pointer_focus.is_none() {

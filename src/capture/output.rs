@@ -2,9 +2,9 @@
 //! lives here (not in picker) so the `Capturer` trait can name its own
 //! return type without crossing back up into the frontend
 
+use super::OutputInfo;
 #[cfg(target_os = "linux")]
 use super::dmabuf::DmabufHandle;
-use super::OutputInfo;
 use crate::image::Picture;
 
 /// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared
@@ -92,13 +92,7 @@ impl OutputCapture {
         )
     }
 
-    pub fn logical_intersects(
-        &self,
-        min_x: f64,
-        min_y: f64,
-        max_x: f64,
-        max_y: f64,
-    ) -> bool {
+    pub fn logical_intersects(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> bool {
         let (cx, cy, cw, ch) = self.logical_rect();
         cx < max_x && cx + cw > min_x && cy < max_y && cy + ch > min_y
     }
@@ -128,5 +122,103 @@ impl OutputCapture {
             max_y = max_y.max(y + h);
         }
         Some((min_x, min_y, max_x, max_y))
+    }
+
+    /// shared test placement constructor. used by tests in this module and by
+    /// `picker::geom` tests that need an OutputCapture without spinning up a
+    /// real backend
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        origin_x: i32,
+        origin_y: i32,
+        w: u32,
+        h: u32,
+        scale: f64,
+    ) -> Self {
+        Self {
+            physical_size: ((w as f64 * scale) as u32, (h as f64 * scale) as u32),
+            logical_origin: (origin_x, origin_y),
+            logical_size: (w, h),
+            name: None,
+            source: OutputSource::Shm(Vec::new()),
+            y_invert: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounding_rect_empty_is_none() {
+        let placements: Vec<OutputCapture> = vec![];
+        assert_eq!(OutputCapture::bounding_rect(&placements), None);
+    }
+
+    #[test]
+    fn bounding_rect_single_returns_that_rect() {
+        let p = vec![OutputCapture::for_test(100, 200, 1920, 1080, 1.0)];
+        assert_eq!(
+            OutputCapture::bounding_rect(&p),
+            Some((100.0, 200.0, 2020.0, 1280.0)),
+        );
+    }
+
+    #[test]
+    fn bounding_rect_side_by_side_monitors() {
+        let p = vec![
+            OutputCapture::for_test(0, 0, 1920, 1080, 1.0),
+            OutputCapture::for_test(1920, 0, 1920, 1080, 1.0),
+        ];
+        assert_eq!(
+            OutputCapture::bounding_rect(&p),
+            Some((0.0, 0.0, 3840.0, 1080.0)),
+        );
+    }
+
+    #[test]
+    fn bounding_rect_overlapping_returns_union() {
+        let p = vec![
+            OutputCapture::for_test(0, 0, 1000, 1000, 1.0),
+            OutputCapture::for_test(500, 500, 1000, 1000, 1.0),
+        ];
+        assert_eq!(
+            OutputCapture::bounding_rect(&p),
+            Some((0.0, 0.0, 1500.0, 1500.0)),
+        );
+    }
+
+    #[test]
+    fn global_scale_empty_is_one() {
+        assert_eq!(OutputCapture::global_scale(&[]), 1.0);
+    }
+
+    #[test]
+    fn global_scale_returns_max_x_axis_ratio() {
+        let p = vec![
+            OutputCapture::for_test(0, 0, 1920, 1080, 1.0),
+            OutputCapture::for_test(1920, 0, 1920, 1080, 2.0),
+        ];
+        assert_eq!(OutputCapture::global_scale(&p), 2.0);
+    }
+
+    #[test]
+    fn logical_intersects_overlap_true() {
+        let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
+        assert!(p.logical_intersects(500.0, 500.0, 1500.0, 1500.0));
+    }
+
+    #[test]
+    fn logical_intersects_disjoint_false() {
+        let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
+        assert!(!p.logical_intersects(2000.0, 2000.0, 3000.0, 3000.0));
+    }
+
+    #[test]
+    fn logical_intersects_touching_edge_false() {
+        // share a single edge at x=1000; zero-area intersection -> false
+        let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
+        assert!(!p.logical_intersects(1000.0, 0.0, 2000.0, 1000.0));
     }
 }

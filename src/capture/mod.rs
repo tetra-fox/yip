@@ -42,11 +42,8 @@ pub trait Capturer {
     /// SHM-only capture path. slower than dmabuf but always available.
     /// used by `-d X` (no GPU readback needed -- already CPU-side bytes).
     /// `include_cursor` -> protocol's `paint_cursors` option
-    fn capture_shm(
-        &mut self,
-        outputs: &[OutputInfo],
-        include_cursor: bool,
-    ) -> Result<Vec<Picture>>;
+    fn capture_shm(&mut self, outputs: &[OutputInfo], include_cursor: bool)
+    -> Result<Vec<Picture>>;
 
     /// dmabuf-preferred with shm fallback. `modifier_query` returns the
     /// driver's supported dmabuf modifiers for a given fourcc; the caller

@@ -37,6 +37,21 @@ why both buildInputs AND LD_LIBRARY_PATH for linked libs: `cargo build` in a nix
 
 the empirical test: `nix develop --command bash -c 'cargo build --release && ldd target/release/awrf | grep "not found"'` returns nothing.
 
+## tests live with the code, move with it, stay honest
+
+write a test only when the thing it covers is genuinely fragile -- geometry math, parsing edge cases, IPC encoding, a clap workaround, an off-by-one-prone loop, anything where the failure mode would land on a user before CI. don't write tests for trivial getters, format strings, struct constructors, or single-branch matches. those look like coverage but aren't.
+
+unit tests co-locate with the code they test: `#[cfg(test)] mod tests { use super::*; ... }` at the bottom of the file. integration tests that subprocess-invoke the binary or hit a real socket live in `tests/` per cargo convention.
+
+when refactoring:
+
+- move tests with the code they test. if `foo()` migrates from `picker.rs` to `pipeline.rs`, its tests follow. orphan tests are either compile errors (annoying) or silently-passing dead weight (worse, they look like coverage)
+- update tests in the same diff that changes behavior. a test that codifies the old behavior is a lie about what the code does now
+- if you reshape something so a test can no longer reach what it tested, surface it -- either rewrite the test against the new shape or say so explicitly. don't just delete it
+- never `#[ignore]` or comment out a failing test without a one-line reason and a TODO. ignored-and-forgotten tests are worse than absent ones
+
+the bar: would i be sad if this silently regressed and we found out from a user instead of CI? if yes, test it.
+
 ## prefer a single source of truth
 
 when writing anything -- code, configs, CI, docs -- pick one place for each fact and reference it from elsewhere. if you find yourself typing the same thing twice, stop. fix the duplication before continuing.

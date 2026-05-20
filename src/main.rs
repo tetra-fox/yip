@@ -141,16 +141,67 @@ fn main() -> Result<()> {
     }
 
     // buffered path: clipboard needs raw rgba in memory
-    let picture =
-        match pipeline::produce_picture(&cli, capturer.as_mut(), warmed.as_ref(), &outputs, None)? {
-            Some(p) => p,
-            None => std::process::exit(1),
-        };
+    let picture = match pipeline::produce_picture(
+        &cli,
+        capturer.as_mut(),
+        warmed.as_ref(),
+        &outputs,
+        None,
+    )? {
+        Some(p) => p,
+        None => std::process::exit(1),
+    };
     let stdout = std::io::stdout();
-    write_outputs(&picture, dest.as_ref(), std::io::BufWriter::new(stdout.lock()))?;
+    write_outputs(
+        &picture,
+        dest.as_ref(),
+        std::io::BufWriter::new(stdout.lock()),
+    )?;
     if cli.clipboard {
         copy_to_clipboard(&picture)?;
     }
-    eprintln!("{}", output_summary(picture.width, picture.height, dest.as_ref(), cli.clipboard));
+    eprintln!(
+        "{}",
+        output_summary(picture.width, picture.height, dest.as_ref(), cli.clipboard)
+    );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn injects_empty_before_short_flag() {
+        // `-r -c` (Pick mode + clipboard) needs an explicit empty value
+        // so clap doesn't consume `-c` as `-r`'s value
+        let out = bare_region_before_flag(argv(&["awrf", "-r", "-c"]));
+        assert_eq!(out, argv(&["awrf", "-r", "", "-c"]));
+    }
+
+    #[test]
+    fn leaves_negative_coords_alone() {
+        // -r followed by -500,0,1000,1000 is a real region (contains commas);
+        // the comma is the discriminator that says "this is a value, not a flag"
+        let out = bare_region_before_flag(argv(&["awrf", "-r", "-500,0,1000,1000"]));
+        assert_eq!(out, argv(&["awrf", "-r", "-500,0,1000,1000"]));
+    }
+
+    #[test]
+    fn handles_long_form_region_flag() {
+        let out = bare_region_before_flag(argv(&["awrf", "--region", "-c"]));
+        assert_eq!(out, argv(&["awrf", "--region", "", "-c"]));
+    }
+
+    #[test]
+    fn handles_r_at_end_of_argv() {
+        // -r as the last arg has no follower; peek() returns None.
+        // without this case a refactor to .next() would panic on real argvs
+        let out = bare_region_before_flag(argv(&["awrf", "-r"]));
+        assert_eq!(out, argv(&["awrf", "-r"]));
+    }
 }
