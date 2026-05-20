@@ -5,7 +5,7 @@
 //! Used in three places:
 //! - The picker (drag-release -> final selection).
 //! - The no-flag full-desktop capture (bounding box across all displays).
-//! - Explicit `-r x,y,w,h` region capture (may span monitors).
+//! - Explicit region capture via `-r` / `-R` (may span monitors).
 //!
 //! Picker-only state (windows, surfaces, render pipeline) lives in
 //! [`super::render`]; this file is the stitch logic + the shared resources
@@ -560,21 +560,28 @@ pub(crate) fn gpu_stitch_to_png<W: Write>(
     // here doesn't shorten total wall time -- but adding the repack would.
     // the buffered single-output path (write_png) still goes RGB because
     // there's no parallel encode to mask the repack against
-    write_png_streaming(out_w, out_h, compression, crate::image::PngColor::Rgba, writer, |encoder| {
-        for ty in 0..tiles_tall {
-            let tile_y0 = ty * tile_size;
-            let tile_h = (out_h - tile_y0).min(tile_size);
-            let strip_bytes = row_stride_bytes * tile_h as usize;
-            if !no_gaps {
-                strip[..strip_bytes].fill(0);
+    write_png_streaming(
+        out_w,
+        out_h,
+        compression,
+        crate::image::PngColor::Rgba,
+        writer,
+        |encoder| {
+            for ty in 0..tiles_tall {
+                let tile_y0 = ty * tile_size;
+                let tile_h = (out_h - tile_y0).min(tile_size);
+                let strip_bytes = row_stride_bytes * tile_h as usize;
+                if !no_gaps {
+                    strip[..strip_bytes].fill(0);
+                }
+                stitch_tile_row(ctx, &plan, ty, tile_size, &mut strip[..strip_bytes], 0)?;
+                encoder
+                    .write_image_rows(&strip[..strip_bytes])
+                    .map_err(|e| anyhow!("mtpng write_image_rows: {e}"))?;
             }
-            stitch_tile_row(ctx, &plan, ty, tile_size, &mut strip[..strip_bytes], 0)?;
-            encoder
-                .write_image_rows(&strip[..strip_bytes])
-                .map_err(|e| anyhow!("mtpng write_image_rows: {e}"))?;
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     Ok(Some((out_w, out_h)))
 }
 

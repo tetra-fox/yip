@@ -108,7 +108,6 @@ fn png_header(width: u32, height: u32, color: PngColor) -> Result<Header> {
     Ok(header)
 }
 
-
 /// project the cli's Compression onto mtpng's enum. one-line, but isolated
 /// here so the cli module doesn't import mtpng
 fn map_compression(c: Compression) -> mtpng::CompressionLevel {

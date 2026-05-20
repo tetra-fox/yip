@@ -21,23 +21,40 @@ pub const STDOUT_SENTINEL: &str = "-";
     ),
 )]
 pub struct Cli {
-    /// region to capture. pass `x,y,width,height` for an explicit rect in
-    /// **physical pixels** (origin at the primary display's top-left,
-    /// negative x/y reach into displays to the left/above, the rect may
-    /// span multiple displays). same units the picker tooltip shows and
-    /// the same units as the saved PNG's dimensions -- so
-    /// `-r 0,0,3840,2160` on a 3840×2160 panel captures the whole panel.
-    /// pass with no value to pick interactively. incompatible with -d
+    /// region to capture in the **logical coordinate space** (compositor
+    /// units, same numbers slurp / grim / wayshot use). format is slurp's:
+    /// `"x,y wxh"`. drop-in for `awrf -r "$(slurp)"`. origin (0,0) is the
+    /// primary display's top-left, negative x/y reach into displays
+    /// positioned left/above, the rect may span multiple displays. pass
+    /// with no value to pick interactively; the picker tooltip then
+    /// reports logical coords too. incompatible with -d and -R
     #[arg(
-        short, long,
-        value_name = "X,Y,W,H",
+        short = 'r', long = "region",
+        value_name = "X,Y WxH",
         num_args = 0..=1,
         default_missing_value = "",
-        // allow negative coords (-r -500,0,1000,1000) without clap mistaking
-        // them for short flags
+        // allow negative coords (`-r "-500,0 1000x1000"`) without clap
+        // mistaking them for short flags
         allow_hyphen_values = true,
     )]
     pub region: Option<RegionArg>,
+
+    /// region to capture in the **physical coordinate space**, max-scale
+    /// (each captured pixel is one pixel of the saved PNG). same `"x,y
+    /// wxh"` syntax as -r. use when you need exact pixel control - e.g.
+    /// `-R "0,0 3840x2160"` on a 4k panel captures the whole panel at
+    /// native resolution regardless of the compositor's scale factor.
+    /// pass with no value to pick interactively; the picker tooltip then
+    /// reports physical coords. incompatible with -d and -r
+    #[arg(
+        short = 'R', long = "region-physical",
+        value_name = "X,Y WxH",
+        num_args = 0..=1,
+        default_missing_value = "",
+        allow_hyphen_values = true,
+        conflicts_with = "region",
+    )]
+    pub region_physical: Option<RegionArg>,
 
     /// display index, 0-based. omit to capture every display stitched into
     /// one image (the picker already spans all displays so this flag is
@@ -77,6 +94,16 @@ pub struct Cli {
     /// screenshots aren't archival, encode latency matters more
     #[arg(short = 'l', long = "compression", default_value_t = Compression::Fast, value_enum)]
     pub compression: Compression,
+
+    /// coordinate space the user asked for on the region flag. derived
+    /// state populated by `pipeline::normalize_region` after outputs are
+    /// known; only meaningful when `region == Some(Pick)` so the picker
+    /// tooltip can report numbers in the user's chosen space. not a
+    /// clap arg; `#[serde(default)]` so the daemon's deserialization
+    /// is tolerant of older clients
+    #[arg(skip)]
+    #[serde(default)]
+    pub picker_space: CoordinateSpace,
 }
 
 /// PNG compression level, exposing exactly the three buckets mtpng can
@@ -136,13 +163,12 @@ impl FromStr for RegionArg {
     }
 }
 
-/// explicit region in physical pixels (matches the picker tooltip and the
-/// captured PNG's dimensions). origin (0,0) is wherever xdg-output places
-/// the primary display's top-left, then scaled up by the display's
-/// physical/logical ratio. negative coordinates reach into displays
-/// positioned to the left of / above it. width and height are unsigned
-/// because a zero-or-negative-extent rect doesn't make sense as a capture
-/// target
+/// explicit region. coordinate space depends on which flag produced it:
+/// `-r` is logical (compositor units), `-R` is physical at max-scale.
+/// pipeline code always works in physical-max-scale; `normalize_region`
+/// in `pipeline.rs` converts the logical case after outputs are known.
+/// width and height are unsigned because a zero-or-negative-extent rect
+/// doesn't make sense as a capture target
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Region {
     pub x: i32,
@@ -151,17 +177,50 @@ pub struct Region {
     pub h: u32,
 }
 
+/// the two coordinate spaces awrf accepts on its region flags. tracked
+/// past parse so the picker tooltip can report numbers in whichever
+/// space the user asked for
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoordinateSpace {
+    /// compositor's logical units. slurp / grim / wayshot speak this
+    #[default]
+    Logical,
+    /// physical pixels in the max-scale projection. one unit = one PNG
+    /// pixel in the saved file
+    Physical,
+}
+
 impl FromStr for Region {
     type Err = String;
+    /// parses slurp / grim's region syntax: `"X,Y WxH"`. tolerant of
+    /// extra whitespace around any of the separators
     fn from_str(s: &str) -> std::result::Result<Self, String> {
-        let parts: Vec<&str> = s.split(',').map(str::trim).collect();
-        if parts.len() != 4 {
-            return Err(format!("region must be x,y,width,height (got {s:?})"));
+        let s = s.trim();
+        let mut halves = s.split_whitespace();
+        let (Some(origin), Some(size)) = (halves.next(), halves.next()) else {
+            return Err(format!("region must be \"x,y wxh\" (got {s:?})"));
+        };
+        if halves.next().is_some() {
+            return Err(format!("region must be \"x,y wxh\" (got {s:?})"));
         }
-        let x = parts[0].parse::<i32>().map_err(|e| format!("x: {e}"))?;
-        let y = parts[1].parse::<i32>().map_err(|e| format!("y: {e}"))?;
-        let w = parts[2].parse::<u32>().map_err(|e| format!("width: {e}"))?;
-        let h = parts[3]
+        let origin_parts: Vec<&str> = origin.split(',').map(str::trim).collect();
+        if origin_parts.len() != 2 {
+            return Err(format!("region origin must be \"x,y\" (got {origin:?})"));
+        }
+        let size_parts: Vec<&str> = size.split('x').map(str::trim).collect();
+        if size_parts.len() != 2 {
+            return Err(format!("region size must be \"wxh\" (got {size:?})"));
+        }
+        let x = origin_parts[0]
+            .parse::<i32>()
+            .map_err(|e| format!("x: {e}"))?;
+        let y = origin_parts[1]
+            .parse::<i32>()
+            .map_err(|e| format!("y: {e}"))?;
+        let w = size_parts[0]
+            .parse::<u32>()
+            .map_err(|e| format!("width: {e}"))?;
+        let h = size_parts[1]
             .parse::<u32>()
             .map_err(|e| format!("height: {e}"))?;
         if w == 0 || h == 0 {
@@ -178,27 +237,49 @@ mod tests {
     #[test]
     fn region_accepts_negative_origin() {
         // pins field order (x,y,w,h not x,y,x2,y2) and i32 sign acceptance
-        let r: Region = "-500,-200,1000,800".parse().unwrap();
+        let r: Region = "-500,-200 1000x800".parse().unwrap();
         assert_eq!((r.x, r.y, r.w, r.h), (-500, -200, 1000, 800));
     }
 
     #[test]
-    fn region_trims_whitespace_around_parts() {
-        let r: Region = " 0 , 0 , 100 , 100 ".parse().unwrap();
+    fn region_trims_outer_whitespace() {
+        // slurp emits strict "X,Y WxH" with no padding; we accept leading
+        // / trailing whitespace so e.g. `"$(slurp)"` with a trailing
+        // newline still parses cleanly
+        let r: Region = "  0,0 100x100\n".parse().unwrap();
         assert_eq!((r.x, r.y, r.w, r.h), (0, 0, 100, 100));
     }
 
     #[test]
-    fn region_rejects_wrong_part_count() {
-        assert!("0,0,100".parse::<Region>().is_err());
-        assert!("0,0,100,100,100".parse::<Region>().is_err());
+    fn region_matches_slurp_output_exactly() {
+        // slurp emits "X,Y WxH" with a single space and no padding -- make
+        // sure that exact string parses (drop-in for `-r "$(slurp)"`)
+        let r: Region = "783,746 177x251".parse().unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h), (783, 746, 177, 251));
+    }
+
+    #[test]
+    fn region_rejects_old_comma_only_syntax() {
+        // the previous "X,Y,W,H" format is no longer accepted; users
+        // upgrading should see a clear error
+        assert!("0,0,100,100".parse::<Region>().is_err());
+    }
+
+    #[test]
+    fn region_rejects_malformed_origin_or_size() {
+        // origin needs exactly two comma-separated parts; size needs
+        // exactly one 'x'
+        assert!("0 100x100".parse::<Region>().is_err());
+        assert!("0,0 100".parse::<Region>().is_err());
+        assert!("0,0,0 100x100".parse::<Region>().is_err());
+        assert!("0,0 100x100x100".parse::<Region>().is_err());
     }
 
     #[test]
     fn region_rejects_zero_dimensions() {
         // both sides of the `w == 0 || h == 0` guard
-        assert!("0,0,0,100".parse::<Region>().is_err());
-        assert!("0,0,100,0".parse::<Region>().is_err());
+        assert!("0,0 0x100".parse::<Region>().is_err());
+        assert!("0,0 100x0".parse::<Region>().is_err());
     }
 
     #[test]
@@ -209,7 +290,7 @@ mod tests {
 
     #[test]
     fn regionarg_with_value_is_explicit() {
-        match "0,0,100,100".parse::<RegionArg>().unwrap() {
+        match "0,0 100x100".parse::<RegionArg>().unwrap() {
             RegionArg::Explicit(r) => assert_eq!((r.x, r.y, r.w, r.h), (0, 0, 100, 100)),
             RegionArg::Pick => panic!("expected Explicit"),
         }

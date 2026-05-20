@@ -6,10 +6,52 @@
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::capture::{Capturer, OutputCapture, OutputInfo};
-use crate::cli::{Cli, Region, RegionArg};
+use crate::cli::{Cli, CoordinateSpace, Region, RegionArg};
 use crate::gpu::{Prewarmed, dmabuf_modifier_query};
 use crate::image::Picture;
 use crate::picker::stitch::{Stitch, create_stitch, gpu_stitch, gpu_stitch_to_png};
+
+/// project a rect from the logical coordinate space (compositor units,
+/// what `-r` and slurp/grim/wayshot use) into the physical max-scale
+/// space (what the pipeline operates in). conversion is uniform: every
+/// component multiplied by `scale`. assumes the output set has a single
+/// global scale -- callers in heterogeneous-scale setups should reject
+/// `-r` and require `-R` instead
+fn logical_to_physical(r: &Region, scale: f64) -> Region {
+    Region {
+        x: (r.x as f64 * scale).round() as i32,
+        y: (r.y as f64 * scale).round() as i32,
+        w: ((r.w as f64 * scale).round() as u32).max(1),
+        h: ((r.h as f64 * scale).round() as u32).max(1),
+    }
+}
+
+/// fold whichever region flag the user passed into `cli.region` in the
+/// physical coordinate space, returning the original space so the
+/// picker (when active) can report its tooltip in the same units the
+/// user typed. pipeline code downstream only sees physical-space rects
+/// and doesn't need to branch on the source flag.
+///
+/// must be called once per request, after `Capturer::ready_outputs()`
+/// returns. consumes `cli.region_physical` so the daemon's per-request
+/// re-normalization is idempotent across follow-up calls
+pub fn normalize_region(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
+    if let Some(rp) = cli.region_physical.take() {
+        cli.region = Some(rp);
+        cli.picker_space = CoordinateSpace::Physical;
+        return Ok(());
+    }
+    cli.picker_space = CoordinateSpace::Logical;
+    if let Some(RegionArg::Explicit(logical)) = &cli.region {
+        let scale = OutputCapture::info_global_scale(outputs).context(
+            "-r needs a uniform display scale across all outputs; use -R \
+             (physical coords) on mixed-scale setups",
+        )?;
+        let physical = logical_to_physical(logical, scale);
+        cli.region = Some(RegionArg::Explicit(physical));
+    }
+    Ok(())
+}
 
 /// "screenshot of everything" (bare `awrf`, no flags): bounding box in
 /// logical coords across every display, scaled by the highest
@@ -265,9 +307,8 @@ where
     let (capture_set, region_scale): (Vec<OutputInfo>, Option<f64>) = match &cli.region {
         Some(RegionArg::Explicit(r)) => match intersecting_outputs(outputs, r) {
             Some(filtered) if filtered.is_empty() => bail!(
-                "region {},{}+{}x{} doesn't intersect any display \
-                 (coords are physical pixels at the display's max scale; \
-                 run `awrf` with no args to see what's captured)",
+                "region \"{},{} {}x{}\" doesn't intersect any display. \
+                 run `awrf` with no args to see what's captured",
                 r.x,
                 r.y,
                 r.w,
@@ -290,7 +331,7 @@ where
         }
     };
     match &cli.region {
-        Some(RegionArg::Pick) => crate::picker::pick(captures, warmed, on_stitch),
+        Some(RegionArg::Pick) => crate::picker::pick(captures, warmed, cli.picker_space, on_stitch),
         Some(RegionArg::Explicit(r)) => {
             // missing mode info -> fall back to the captures' own
             // global_scale (today's behavior)
@@ -303,7 +344,7 @@ where
 
 /// produce a Picture for the cli. `Ok(None)` = picker cancelled. picks
 /// the single-output fast path when `single_output_path` resolves a
-/// candidate (`-d X`, or `-r X,Y,W,H` covering or contained within one
+/// candidate (`-d X`, or a region covering or contained within one
 /// output), otherwise goes through the gpu_stitch pipeline.
 ///
 /// `cached` = daemon hint-cached captures (`None` for one-shot). `warmed`
@@ -463,11 +504,13 @@ mod tests {
     fn cli_with(region: Option<RegionArg>, display: Option<usize>) -> Cli {
         Cli {
             region,
+            region_physical: None,
             display,
             output: None,
             clipboard: false,
             include_cursor: false,
             compression: crate::cli::Compression::Fast,
+            picker_space: Default::default(),
         }
     }
 

@@ -40,6 +40,10 @@ pub(crate) struct PickerState {
     pub(crate) windows: Vec<WindowState>,
     /// coords throughout are compositor logical (VD) pixels from xdg-output
     pub(crate) placements: Vec<OutputCapture>,
+    /// which coordinate space the tooltip's cursor/size readout reports in.
+    /// derived from the user's region flag at request start: `-r` -> logical,
+    /// `-R` -> physical (max-scale)
+    pub(super) tooltip_space: crate::cli::CoordinateSpace,
     /// one view per placement (parallel indexing). Cached to avoid
     /// recreating views per tile per monitor in the stitch loop
     screenshot_views: Vec<wgpu::TextureView>,
@@ -314,6 +318,7 @@ pub(crate) fn create_picker_state(
     warmed: &Prewarmed,
     surfaces: Vec<BackendSurface>,
     toplevels: Vec<crate::picker::toplevels::WindowRect>,
+    tooltip_space: crate::cli::CoordinateSpace,
 ) -> Result<PickerState> {
     // wgpu handles are Arc-wrapped under the hood; cloning here yields
     // additional handles to the same instance/adapter/device/queue, letting
@@ -495,6 +500,7 @@ pub(crate) fn create_picker_state(
         pipeline,
         windows,
         placements,
+        tooltip_space,
         screenshot_views,
         stitch_pipeline,
         stitch_sampler,

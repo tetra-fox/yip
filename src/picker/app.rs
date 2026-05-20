@@ -174,6 +174,7 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
                 placement,
                 pixel_size,
                 &state.placements,
+                state.tooltip_space,
             );
             fill_magnifier(&mut uniforms, cv, placement, pixel_size, magnifier_viewport);
         }
@@ -200,6 +201,7 @@ fn fill_tooltip(
     placement: &OutputCapture,
     pixel_size: [f32; 2],
     all_placements: &[OutputCapture],
+    tooltip_space: crate::cli::CoordinateSpace,
 ) {
     let (lo_x, lo_y, lw, lh) = placement.logical_rect();
     let rel_x = cursor_vd.0 - lo_x;
@@ -208,32 +210,41 @@ fn fill_tooltip(
         return;
     }
 
-    // both lines are in *physical* pixels (the user-facing coord system -
-    // same units `-r x,y,w,h` accepts and what the saved PNG's dimensions
-    // are). Internal picker math stays in logical pixels; we just multiply
-    // by the global scale here for display.
+    // tooltip text reports the cursor + selection in the coordinate
+    // space the user typed on the region flag: `-r` -> logical (slurp
+    // units), `-R` -> physical (max-scale pixels, what the PNG will
+    // contain). internal picker math stays in logical pixels; we
+    // multiply by scale for the physical case, leave bare for logical.
     //
     // Line 1: cursor position.
-    // Line 2 (drag only): selection size - uses the actual intersection
-    // scale so the number matches what gpu_stitch will write to the PNG
-    let scale = OutputCapture::global_scale(all_placements);
+    // Line 2 (drag only): selection size. for physical mode we use the
+    // actual intersection scale so the number matches what gpu_stitch
+    // will write to the PNG; logical mode reports the raw logical extent
+    let global_scale = OutputCapture::global_scale(all_placements);
+    let coord_scale = match tooltip_space {
+        crate::cli::CoordinateSpace::Logical => 1.0,
+        crate::cli::CoordinateSpace::Physical => global_scale,
+    };
     let line1 = format!(
         "{}, {}",
-        (cursor_vd.0 * scale).round() as i64,
-        (cursor_vd.1 * scale).round() as i64,
+        (cursor_vd.0 * coord_scale).round() as i64,
+        (cursor_vd.1 * coord_scale).round() as i64,
     );
     let line2 = corners.map(|(a, b)| {
         let min_x = a.0.min(b.0);
         let min_y = a.1.min(b.1);
         let max_x = a.0.max(b.0);
         let max_y = a.1.max(b.1);
-        let max_scale = all_placements
-            .iter()
-            .filter(|p| p.logical_intersects(min_x, min_y, max_x, max_y))
-            .map(|p| p.physical_per_logical().0)
-            .fold(1.0_f64, f64::max);
-        let w = ((max_x - min_x) * max_scale).round() as i64;
-        let h = ((max_y - min_y) * max_scale).round() as i64;
+        let size_scale = match tooltip_space {
+            crate::cli::CoordinateSpace::Logical => 1.0,
+            crate::cli::CoordinateSpace::Physical => all_placements
+                .iter()
+                .filter(|p| p.logical_intersects(min_x, min_y, max_x, max_y))
+                .map(|p| p.physical_per_logical().0)
+                .fold(1.0_f64, f64::max),
+        };
+        let w = ((max_x - min_x) * size_scale).round() as i64;
+        let h = ((max_y - min_y) * size_scale).round() as i64;
         format!("{w} x {h}")
     });
     let (glyphs, count) = encode_text(&line1);

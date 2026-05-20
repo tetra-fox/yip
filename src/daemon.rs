@@ -144,11 +144,13 @@ mod tests {
     fn sample_cli() -> Cli {
         Cli {
             region: None,
+            region_physical: None,
             display: None,
             output: Some(std::path::PathBuf::from("/tmp/snap.png")),
             clipboard: false,
             include_cursor: false,
             compression: crate::cli::Compression::Fast,
+            picker_space: Default::default(),
         }
     }
 

@@ -8,6 +8,7 @@ mod gpu;
 mod image;
 mod picker;
 mod pipeline;
+mod prof;
 
 /// program name. single source of truth: cargo's `[package].name`. used for
 /// the unix socket name, window title / app_id, memfd label, and the prefix
@@ -17,24 +18,24 @@ pub const NAME: &str = env!("CARGO_PKG_NAME");
 use cli::{Cli, RegionArg};
 use image::{Destination, copy_to_clipboard, output_summary, write_outputs};
 
-/// `-r` has `allow_hyphen_values = true` so `-r -500,0,1000,1000` (negative
-/// coords) reaches `FromStr`. The downside: clap also greedily consumes the
-/// next token as `-r`'s value when it's `-c`, `-d 0`, etc. A real region
-/// value always contains commas (`x,y,w,h`), so if `-r` is followed by a
-/// hyphen-prefixed token with no comma, it's another flag - inject an empty
-/// value to keep `-r` bare (Pick mode) and leave the following flag intact.
+/// `-r` / `-R` have `allow_hyphen_values = true` so quoted negative-origin
+/// values like `-r "-500,0 1000x1000"` reach `FromStr`. the downside: clap
+/// also greedily consumes the next token as the flag's value when it's
+/// `-c`, `-d 0`, etc. a real region value always contains a comma (`x,y
+/// wxh`), so if `-r` / `-R` is followed by a hyphen-prefixed token with
+/// no comma, it's another flag - inject an empty value to keep the
+/// region flag bare (Pick mode) and leave the following flag intact.
 fn bare_region_before_flag(argv: Vec<String>) -> Vec<String> {
-    // common case: no -r/--region in argv. return untouched instead of
-    // re-walking + re-allocating the whole arg vec
-    if !argv.iter().any(|a| a == "-r" || a == "--region") {
+    let is_region_flag = |a: &str| matches!(a, "-r" | "--region" | "-R" | "--region-physical");
+    if !argv.iter().any(|a| is_region_flag(a)) {
         return argv;
     }
     let mut out = Vec::with_capacity(argv.len() + 1);
     let mut iter = argv.into_iter().peekable();
     while let Some(a) = iter.next() {
-        let is_region_flag = a == "-r" || a == "--region";
+        let needs_inject = is_region_flag(&a);
         out.push(a);
-        if is_region_flag
+        if needs_inject
             && let Some(next) = iter.peek()
             && next.starts_with('-')
             && !next.contains(',')
@@ -55,14 +56,18 @@ fn main() -> Result<()> {
 
     let argv = bare_region_before_flag(argv);
     let mut cli = Cli::parse_from(argv);
-    // -d X and explicit -r are mutually exclusive. -d picks one display
-    // outright. explicit -r picks an arbitrary rect in VD coords (already
-    // says where to capture from). combining them is ambiguous, so reject
-    if cli.display.is_some() && matches!(cli.region, Some(RegionArg::Explicit(_))) {
+    // -d X and an explicit region (-r or -R) are mutually exclusive. -d
+    // picks one display outright; an explicit region already specifies
+    // where to capture (it can span any displays the rect intersects).
+    // combining them is ambiguous, so reject. picker mode (-r / -R bare)
+    // is still allowed alongside -d -- it's the same "interactive" intent
+    let has_explicit_region = matches!(cli.region, Some(RegionArg::Explicit(_)))
+        || matches!(cli.region_physical, Some(RegionArg::Explicit(_)));
+    if cli.display.is_some() && has_explicit_region {
         bail!(
-            "-d and explicit -r can't be combined - the region already \
-             specifies what to capture (it can span any displays the rect \
-             intersects). drop -d, or use -r without a value to pick interactively."
+            "-d and an explicit region (-r / -R) can't be combined - the \
+             region already specifies what to capture. drop -d, or use \
+             -r without a value to pick interactively."
         );
     }
     // require an explicit destination. a pipe/redirect on stdout counts (it
@@ -101,8 +106,19 @@ fn main() -> Result<()> {
         std::process::exit(code);
     }
 
+    #[cfg(awrf_prof)]
+    let t_start = std::time::Instant::now();
     let mut capturer = capture::new_for_platform()?;
+    #[cfg(awrf_prof)]
+    let t_connect = std::time::Instant::now();
     let outputs = capturer.ready_outputs();
+    #[cfg(awrf_prof)]
+    let t_outputs = std::time::Instant::now();
+
+    // resolve -r (logical) / -R (physical) into a single physical-space
+    // region on `cli.region`. `cli.picker_space` also gets set so the
+    // picker tooltip reports numbers in whichever space the user typed
+    pipeline::normalize_region(&mut cli, &outputs)?;
 
     let debug = std::env::var_os("AWRF_DEBUG").is_some();
     if debug {
@@ -132,6 +148,8 @@ fn main() -> Result<()> {
         Some(p) => Some(p.wait()?),
         None => None,
     };
+    #[cfg(awrf_prof)]
+    let t_prewarm = std::time::Instant::now();
     let dest = Destination::from_cli(&cli);
 
     // streaming path: file or stdout, no clipboard. encodes one tile-row
@@ -151,6 +169,18 @@ fn main() -> Result<()> {
             Some(dims) => dims,
             None => std::process::exit(1),
         };
+        #[cfg(awrf_prof)]
+        {
+            let t_end = std::time::Instant::now();
+            eprintln!(
+                "[prof] path=oneshot/stream connect={:.2} outputs={:.2} prewarm={:.2} work={:.2} total={:.2}",
+                prof::ms(t_start, t_connect),
+                prof::ms(t_connect, t_outputs),
+                prof::ms(t_outputs, t_prewarm),
+                prof::ms(t_prewarm, t_end),
+                prof::ms(t_start, t_end),
+            );
+        }
         // summary always goes to stderr -- keeps stdout clean for piping
         eprintln!("{}", output_summary(w, h, Some(d), false));
         return Ok(());
@@ -167,6 +197,8 @@ fn main() -> Result<()> {
         Some(p) => p,
         None => std::process::exit(1),
     };
+    #[cfg(awrf_prof)]
+    let t_capture = std::time::Instant::now();
     let stdout = std::io::stdout();
     // 256 KiB matches Destination::open / save_png. mtpng's strip writes
     // are larger than the std 8 KiB default
@@ -176,8 +208,24 @@ fn main() -> Result<()> {
         cli.compression,
         std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
     )?;
+    #[cfg(awrf_prof)]
+    let t_encode = std::time::Instant::now();
     if cli.clipboard {
         copy_to_clipboard(&picture)?;
+    }
+    #[cfg(awrf_prof)]
+    {
+        let t_end = std::time::Instant::now();
+        eprintln!(
+            "[prof] path=oneshot/buf connect={:.2} outputs={:.2} prewarm={:.2} capture={:.2} encode={:.2} clipboard={:.2} total={:.2}",
+            prof::ms(t_start, t_connect),
+            prof::ms(t_connect, t_outputs),
+            prof::ms(t_outputs, t_prewarm),
+            prof::ms(t_prewarm, t_capture),
+            prof::ms(t_capture, t_encode),
+            prof::ms(t_encode, t_end),
+            prof::ms(t_start, t_end),
+        );
     }
     eprintln!(
         "{}",
@@ -203,17 +251,27 @@ mod tests {
     }
 
     #[test]
+    fn injects_empty_before_short_flag_for_physical() {
+        // same contract for `-R`
+        let out = bare_region_before_flag(argv(&["awrf", "-R", "-c"]));
+        assert_eq!(out, argv(&["awrf", "-R", "", "-c"]));
+    }
+
+    #[test]
     fn leaves_negative_coords_alone() {
-        // -r followed by -500,0,1000,1000 is a real region (contains commas);
-        // the comma is the discriminator that says "this is a value, not a flag"
-        let out = bare_region_before_flag(argv(&["awrf", "-r", "-500,0,1000,1000"]));
-        assert_eq!(out, argv(&["awrf", "-r", "-500,0,1000,1000"]));
+        // a real region value contains a comma; that's the discriminator
+        // that says "this is a value, not a flag". slurp-format negative
+        // origins still satisfy the predicate
+        let out = bare_region_before_flag(argv(&["awrf", "-r", "-500,0 1000x1000"]));
+        assert_eq!(out, argv(&["awrf", "-r", "-500,0 1000x1000"]));
     }
 
     #[test]
     fn handles_long_form_region_flag() {
         let out = bare_region_before_flag(argv(&["awrf", "--region", "-c"]));
         assert_eq!(out, argv(&["awrf", "--region", "", "-c"]));
+        let out = bare_region_before_flag(argv(&["awrf", "--region-physical", "-c"]));
+        assert_eq!(out, argv(&["awrf", "--region-physical", "", "-c"]));
     }
 
     #[test]
@@ -222,5 +280,7 @@ mod tests {
         // without this case a refactor to .next() would panic on real argvs
         let out = bare_region_before_flag(argv(&["awrf", "-r"]));
         assert_eq!(out, argv(&["awrf", "-r"]));
+        let out = bare_region_before_flag(argv(&["awrf", "-R"]));
+        assert_eq!(out, argv(&["awrf", "-R"]));
     }
 }

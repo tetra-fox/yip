@@ -98,8 +98,9 @@ impl OutputCapture {
     }
 
     /// max physical/logical scale across placements -- the conversion
-    /// factor between user-facing physical pixels (`-r x,y,w,h`, tooltip)
-    /// and internal logical pixels. 1.0 for an empty slice
+    /// factor between the physical max-scale space (what `-R` accepts,
+    /// the saved PNG's units) and the compositor's logical space (what
+    /// `-r` accepts, slurp's units). 1.0 for an empty slice
     pub fn global_scale(placements: &[Self]) -> f64 {
         placements
             .iter()

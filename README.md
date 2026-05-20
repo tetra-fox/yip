@@ -36,7 +36,8 @@ awrf -r -c                                # picker -> clipboard
 awrf -r -o snap.png                       # picker -> file
 awrf -r -o 'snap-%Y%m%d-%H%M%S.png' -c    # interactive picker -> file + clipboard, timestamped
 awrf -d 1 -c                              # display index 1 -> clipboard
-awrf -r 0,0,1920,1080 -o out.png          # explicit region in physical pixels
+awrf -r "$(slurp)" -o out.png             # slurp-compatible region (logical coords)
+awrf -R "0,0 1920x1080" -o out.png        # explicit region in physical pixels at max-scale
 awrf --include-cursor -c                  # all displays, OS cursor included
 awrf daemon                               # start the daemon for warm cold-start
 ```

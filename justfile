@@ -98,9 +98,9 @@ profile-pick: profile-build
 profile-shoot: profile-build
     samply record ./target/release-debug/awrf -o /tmp/snap-profile.png
 
-# samply on an explicit-region capture. e.g. `just profile-region 0,0,1920,1080`
+# samply on an explicit-region capture. e.g. `just profile-region "0,0 1920x1080"`
 profile-region RECT: profile-build
-    samply record ./target/release-debug/awrf -r {{RECT}} -o /tmp/snap-profile.png
+    samply record ./target/release-debug/awrf -r "{{RECT}}" -o /tmp/snap-profile.png
 
 # cold-start end-to-end latency (no daemon - full process spin-up each run)
 bench-cold: release
@@ -116,6 +116,11 @@ bench-daemon: release
     trap "kill $daemon_pid 2>/dev/null || true" EXIT
     sleep 0.3
     hyperfine --warmup 2 --runs 10 './target/release/awrf -o /tmp/snap-bench.png'
+
+# full benchmark sweep (one-shot + daemon, 5 capture shapes each). uses
+# release-debug so the `[prof] ...` per-request breakdown lines show up
+bench-table: profile-build
+    ./bench.sh
 
 
 # ---- misc ----

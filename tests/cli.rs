@@ -13,16 +13,39 @@ fn awrf() -> Command {
 
 #[test]
 fn rejects_d_combined_with_explicit_r() {
-    // -d picks one display; explicit -r picks an arbitrary rect that
-    // already says which displays it spans. combining them is ambiguous
-    // and main.rs bails before any capture work
+    // -d picks one display; an explicit region (-r logical or -R
+    // physical) already says which displays it spans. combining either
+    // with -d is ambiguous and main.rs bails before any capture work
     let out = awrf()
-        .args(["-d", "0", "-r", "0,0,100,100"])
+        .args(["-d", "0", "-r", "0,0 100x100"])
         .output()
         .expect("spawn awrf");
     assert!(!out.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("can't be combined"), "stderr: {stderr}");
+}
+
+#[test]
+fn rejects_d_combined_with_explicit_R() {
+    // same contract for -R (physical-coord variant)
+    let out = awrf()
+        .args(["-d", "0", "-R", "0,0 100x100"])
+        .output()
+        .expect("spawn awrf");
+    assert!(!out.status.success(), "expected non-zero exit");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("can't be combined"), "stderr: {stderr}");
+}
+
+#[test]
+fn rejects_r_and_R_combined() {
+    // clap-level conflict: -r and -R describe the same rect in
+    // different coordinate spaces, so picking both is meaningless
+    let out = awrf()
+        .args(["-r", "0,0 100x100", "-R", "0,0 100x100"])
+        .output()
+        .expect("spawn awrf");
+    assert!(!out.status.success(), "expected non-zero exit");
 }
 
 #[test]
@@ -38,7 +61,7 @@ fn rejects_malformed_region_value() {
 fn rejects_zero_dimension_region() {
     // Region::from_str rejects w=0 or h=0 -- clap surfaces the error
     let out = awrf()
-        .args(["-r", "0,0,0,100"])
+        .args(["-r", "0,0 0x100"])
         .output()
         .expect("spawn awrf");
     assert!(!out.status.success(), "expected non-zero exit");

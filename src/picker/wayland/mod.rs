@@ -167,6 +167,7 @@ struct AppState {
 pub(crate) fn run<F, T>(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
+    tooltip_space: crate::cli::CoordinateSpace,
     on_stitch: F,
 ) -> Result<Option<T>>
 where
@@ -346,8 +347,9 @@ where
     // falls back to per-monitor
     let toplevels = toplevels_handle.join().unwrap_or_default();
 
-    let mut picker = create_picker_state(captures, warmed, backend_surfaces, toplevels)
-        .context("create_picker_state")?;
+    let mut picker =
+        create_picker_state(captures, warmed, backend_surfaces, toplevels, tooltip_space)
+            .context("create_picker_state")?;
     if let Some(vp) = state.virtual_pointer.clone() {
         picker.cursor_warp = Some(Box::new(WaylandWarp { vp }));
     }

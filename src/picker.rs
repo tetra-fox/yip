@@ -7,6 +7,7 @@
 use anyhow::{Result, bail};
 
 use crate::capture::OutputCapture;
+use crate::cli::CoordinateSpace;
 use crate::gpu::Prewarmed;
 use crate::picker::stitch::Stitch;
 
@@ -26,10 +27,13 @@ pub(crate) mod wayland;
 /// interactive region picker. runs `on_stitch` against the assembled
 /// `Stitch` and selection corners once the user releases; the closure
 /// decides whether to build a Picture or stream directly to a writer.
-/// `Ok(None)` on user cancel
+/// `Ok(None)` on user cancel. `tooltip_space` controls which coordinate
+/// space the picker's cursor/size readout reports in -- logical
+/// (slurp-style) or physical (max-scale pixels)
 pub(crate) fn pick<F, T>(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
+    tooltip_space: CoordinateSpace,
     on_stitch: F,
 ) -> Result<Option<T>>
 where
@@ -40,11 +44,11 @@ where
     }
     #[cfg(target_os = "linux")]
     {
-        wayland::run(captures, warmed, on_stitch)
+        wayland::run(captures, warmed, tooltip_space, on_stitch)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (captures, warmed, on_stitch);
+        let _ = (captures, warmed, tooltip_space, on_stitch);
         bail!("picker not yet implemented on this platform");
     }
 }

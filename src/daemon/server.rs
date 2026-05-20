@@ -38,15 +38,27 @@ struct DaemonApp {
 }
 
 impl DaemonApp {
-    fn handle_request(&mut self, req: Request) -> Response {
+    fn handle_request(&mut self, mut req: Request) -> Response {
+        #[cfg(awrf_prof)]
+        let t0 = std::time::Instant::now();
         let outputs = self.capturer.ready_outputs();
-        match crate::pipeline::produce_picture(
+        #[cfg(awrf_prof)]
+        let t1 = std::time::Instant::now();
+        // fold -r (logical) / -R (physical) into a single physical-space
+        // region on req.cli.region. mirrors what main() does for one-shot
+        if let Err(e) = crate::pipeline::normalize_region(&mut req.cli, &outputs) {
+            return Response::err(e.to_string());
+        }
+        let cap = crate::pipeline::produce_picture(
             &req.cli,
             self.capturer.as_mut(),
             Some(&self.warmed),
             &outputs,
             None,
-        ) {
+        );
+        #[cfg(awrf_prof)]
+        let t2 = std::time::Instant::now();
+        let resp = match cap {
             Ok(Some(pic)) => self.write_picture(
                 &pic,
                 Destination::from_cli(&req.cli).as_ref(),
@@ -60,7 +72,20 @@ impl DaemonApp {
                 stderr: String::new(),
             },
             Err(e) => Response::err(e.to_string()),
+        };
+        #[cfg(awrf_prof)]
+        {
+            let t3 = std::time::Instant::now();
+            use crate::prof::ms;
+            eprintln!(
+                "[prof] path=daemon outputs={:.2} capture={:.2} encode={:.2} total={:.2}",
+                ms(t0, t1),
+                ms(t1, t2),
+                ms(t2, t3),
+                ms(t0, t3),
+            );
         }
+        resp
     }
 
     /// PNG write + optional clipboard set, building the IPC response. uses

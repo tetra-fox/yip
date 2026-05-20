@@ -200,12 +200,12 @@ wayland/wgpu code.
   the Space-to-snap path already in `picker/app.rs`)
 - exit 0 on selection, 1 on cancel — match slurp
 
-**Coord-space default — settle before anyone depends on it:** slurp
-emits **compositor logical coords**, not physical pixels. awrf's
-tooltip and `-r X,Y,W,H` currently speak physical. For drop-in
-compat with `awrf-pick | grim -g -` etc., `awrf-pick`'s default has
-to be logical. Add `--physical` to opt into physical for callers
-that want it (e.g. piping into `awrf` itself).
+**Coord-space default settled (2026-05-20):** awrf's `-r` is logical
+(slurp-compatible "X,Y WxH"); `-R` opts into physical pixels at
+max-scale for precision. picker tooltip follows whichever flag
+invoked it. `awrf-pick`'s default should therefore be logical too --
+mirroring `-r` so `awrf-pick | awrf -r -` is the natural pipeline --
+with `--physical` to mirror `-R`.
 
 **Out of scope:** capture, file/clipboard output, anything beyond
 coords. Those are `awrf`'s job. `awrf-pick` stays a selector.
@@ -286,7 +286,7 @@ flags.
 awrf rec -o PATH                   # picker mode (default)
 awrf rec -o PATH --fullscreen      # cursor's monitor, no picker
 awrf rec -o PATH -d N              # monitor N, no picker
-awrf rec -o PATH -r X,Y,W,H        # explicit region (must fit single monitor)
+awrf rec -o PATH -r "X,Y WxH"      # explicit region (must fit single monitor)
 awrf rec -o PATH -r                # explicit picker (= bare default)
 ```
 
