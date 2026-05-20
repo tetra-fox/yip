@@ -172,6 +172,22 @@ pub(crate) fn run<F, T>(
 where
     F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
 {
+    // kick off the toplevel enumeration on a worker thread so it runs
+    // in parallel with the picker's wayland connect / globals bind /
+    // layer-surface configure roundtrips. result joined right before
+    // create_picker_state which is what consumes it
+    let toplevels_handle = std::thread::spawn(|| {
+        crate::picker::toplevels::detect()
+            .and_then(|src| match src.list() {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    eprintln!("[{}] toplevel enumeration failed: {e}", NAME);
+                    None
+                }
+            })
+            .unwrap_or_default()
+    });
+
     let conn = Connection::connect_to_env().context("connecting to wayland for picker")?;
     let display_ptr = conn.backend().display_ptr() as *mut c_void;
 
@@ -324,17 +340,11 @@ where
     }
 
     // snapshot toplevels once - the picker freezes the UI under a
-    // screenshot, so re-querying on each Space buys nothing. Missing
-    // backend -> empty list -> window-mode falls back to per-monitor
-    let toplevels = crate::picker::toplevels::detect()
-        .and_then(|src| match src.list() {
-            Ok(t) => Some(t),
-            Err(e) => {
-                eprintln!("[{}] toplevel enumeration failed: {e}", NAME);
-                None
-            }
-        })
-        .unwrap_or_default();
+    // screenshot, so re-querying on each Space buys nothing. backend
+    // started this query in parallel back at run() entry; here we just
+    // join the result. missing/failed -> empty list -> window-mode
+    // falls back to per-monitor
+    let toplevels = toplevels_handle.join().unwrap_or_default();
 
     let mut picker = create_picker_state(captures, warmed, backend_surfaces, toplevels)
         .context("create_picker_state")?;

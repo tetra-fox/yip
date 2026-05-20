@@ -81,6 +81,11 @@ pub(super) struct WaylandOutput {
     pub(super) logical_y: i32,
     pub(super) logical_width: i32,
     pub(super) logical_height: i32,
+    /// panel mode in physical pixels from wl_output.Mode (Current flag).
+    /// zero until the event arrives. compared with logical_size to derive
+    /// the output's scale pre-capture
+    pub(super) physical_width: i32,
+    pub(super) physical_height: i32,
     pub(super) output: wl_output::WlOutput,
     /// held to keep the xdg_output proxy alive; events flow into
     /// `logical_*` via Dispatch
@@ -98,6 +103,8 @@ impl WaylandOutput {
             logical_y: self.logical_y,
             logical_width: self.logical_width,
             logical_height: self.logical_height,
+            physical_width: self.physical_width.max(0) as u32,
+            physical_height: self.physical_height.max(0) as u32,
         }
     }
 }
@@ -114,6 +121,8 @@ impl WaylandOutput {
             logical_y: 0,
             logical_width: 0,
             logical_height: 0,
+            physical_width: 0,
+            physical_height: 0,
         }
     }
 }
@@ -403,6 +412,23 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
         match event {
             wl_output::Event::Name { name } => info.name = Some(name),
             wl_output::Event::Done => info.done = true,
+            wl_output::Event::Mode {
+                flags,
+                width,
+                height,
+                refresh: _,
+            } => {
+                // wl_output fires Mode once per supported mode; only the
+                // Current one matters for figuring out the panel's
+                // pixel dimensions. wayland v4 still emits these even
+                // though logical layout has moved to xdg-output
+                if let WEnum::Value(f) = flags
+                    && f.contains(wl_output::Mode::Current)
+                {
+                    info.physical_width = width;
+                    info.physical_height = height;
+                }
+            }
             _ => {}
         }
     }

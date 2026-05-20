@@ -4,7 +4,7 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
 
 use crate::capture::OutputCapture;
-use crate::gpu::{Prewarmed, save_pipeline_cache};
+use crate::gpu::Prewarmed;
 
 use super::geom::{Modifiers, selection_corners};
 use super::stitch::{StitchResources, upload_screenshots};
@@ -228,6 +228,82 @@ impl Uniforms {
 
 pub(crate) const PICKER_SHADER: &str = include_str!("../shaders/picker.wgsl");
 
+/// the surface format we pre-build the picker pipeline against. picked
+/// because every wlroots/Hyprland/Sway/KWin compositor on Linux advertises
+/// it, and it's almost always what the existing "first sRGB format"
+/// heuristic lands on. surfaces that don't offer it fall back to a
+/// per-session pipeline rebuild
+pub(super) const CANONICAL_SURFACE_FORMAT: wgpu::TextureFormat =
+    wgpu::TextureFormat::Bgra8UnormSrgb;
+
+/// Picker GPU resources built once in [`crate::gpu::prewarm`] and reused
+/// across picker invocations: shader + pre-built render pipeline against
+/// the canonical surface format. `Clone` is shallow (wgpu Arc handles)
+#[derive(Clone)]
+pub(crate) struct PickerResources {
+    pub(crate) shader: wgpu::ShaderModule,
+    /// pipeline pre-built for `CANONICAL_SURFACE_FORMAT`. exotic surface
+    /// formats fall back to building a fresh pipeline against the actual
+    /// format using `shader`
+    pub(crate) pipeline: wgpu::RenderPipeline,
+}
+
+pub(crate) fn build_picker_resources(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    cache: Option<&wgpu::PipelineCache>,
+) -> PickerResources {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("picker"),
+        source: wgpu::ShaderSource::Wgsl(PICKER_SHADER.into()),
+    });
+    let pipeline = build_picker_pipeline(
+        device,
+        pipeline_layout,
+        &shader,
+        CANONICAL_SURFACE_FORMAT,
+        cache,
+    );
+    PickerResources { shader, pipeline }
+}
+
+fn build_picker_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    cache: Option<&wgpu::PipelineCache>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("picker"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache,
+    })
+}
+
 pub(crate) fn create_picker_state(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
@@ -253,10 +329,10 @@ pub(crate) fn create_picker_state(
         stitch_pipeline,
         stitch_sampler,
     } = warmed.stitch_resources.clone();
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("picker"),
-        source: wgpu::ShaderSource::Wgsl(PICKER_SHADER.into()),
-    });
+    let PickerResources {
+        shader: picker_shader,
+        pipeline: prewarmed_pipeline,
+    } = warmed.picker_resources.clone();
 
     let debug = std::env::var_os("AWRF_DEBUG").is_some();
     if debug {
@@ -308,12 +384,17 @@ pub(crate) fn create_picker_state(
             })?
         };
         let surface_caps = surface.get_capabilities(&adapter);
+        // prefer `CANONICAL_SURFACE_FORMAT` so we hit the pre-built picker
+        // pipeline. fall back through any sRGB format then the first
+        // offered format -- matches the prior heuristic for exotic
+        // compositors that don't advertise Bgra8UnormSrgb
         let format = *surface_format.get_or_insert_with(|| {
             surface_caps
                 .formats
                 .iter()
                 .copied()
-                .find(|f| f.is_srgb())
+                .find(|f| *f == CANONICAL_SURFACE_FORMAT)
+                .or_else(|| surface_caps.formats.iter().copied().find(|f| f.is_srgb()))
                 .unwrap_or(surface_caps.formats[0])
         });
 
@@ -374,36 +455,20 @@ pub(crate) fn create_picker_state(
         });
 
         if pipeline.is_none() {
-            pipeline = Some(
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: None,
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some("vs_main"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some("fs_main"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: Some(wgpu::BlendState::REPLACE),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleStrip,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: warmed.pipeline_cache.as_ref(),
-                }),
-            );
+            // canonical format -> reuse the pipeline prewarm already
+            // built. exotic format -> rebuild against this surface's
+            // format using the shared shader module
+            pipeline = Some(if format == CANONICAL_SURFACE_FORMAT {
+                prewarmed_pipeline.clone()
+            } else {
+                build_picker_pipeline(
+                    &device,
+                    &pipeline_layout,
+                    &picker_shader,
+                    format,
+                    warmed.pipeline_cache.as_ref(),
+                )
+            });
         }
 
         windows.push(WindowState {
@@ -417,12 +482,6 @@ pub(crate) fn create_picker_state(
     }
 
     let pipeline = pipeline.context("no windows were created")?;
-
-    // both pipelines built - persist the (possibly updated) cache so the
-    // next process can skip recompilation
-    if let Some(cache) = warmed.pipeline_cache.as_ref() {
-        save_pipeline_cache(cache, &warmed.adapter);
-    }
 
     Ok(PickerState {
         device,

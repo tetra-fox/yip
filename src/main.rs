@@ -24,6 +24,11 @@ use image::{Destination, copy_to_clipboard, output_summary, write_outputs};
 /// hyphen-prefixed token with no comma, it's another flag - inject an empty
 /// value to keep `-r` bare (Pick mode) and leave the following flag intact.
 fn bare_region_before_flag(argv: Vec<String>) -> Vec<String> {
+    // common case: no -r/--region in argv. return untouched instead of
+    // re-walking + re-allocating the whole arg vec
+    if !argv.iter().any(|a| a == "-r" || a == "--region") {
+        return argv;
+    }
     let mut out = Vec::with_capacity(argv.len() + 1);
     let mut iter = argv.into_iter().peekable();
     while let Some(a) = iter.next() {
@@ -78,14 +83,15 @@ fn main() -> Result<()> {
     // hotkey users can produce timestamped filenames without wrapping in a
     // shell. `%` not followed by a valid spec -> jiff returns Err, which we
     // surface so the user gets a clear message instead of a corrupted path
-    if let Some(p) = cli.output_file_path()
-        && p.to_string_lossy().contains('%')
-    {
-        let template = p.to_string_lossy().to_string();
-        let now = jiff::Zoned::now();
-        let formatted = jiff::fmt::strtime::format(&template, &now)
-            .with_context(|| format!("expanding strftime in output path {template:?}"))?;
-        cli.output = Some(std::path::PathBuf::from(formatted));
+    if let Some(p) = cli.output_file_path() {
+        let p_str = p.to_string_lossy();
+        if p_str.contains('%') {
+            let template = p_str.into_owned();
+            let now = jiff::Zoned::now();
+            let formatted = jiff::fmt::strtime::format(&template, &now)
+                .with_context(|| format!("expanding strftime in output path {template:?}"))?;
+            cli.output = Some(std::path::PathBuf::from(formatted));
+        }
     }
     // resolve to absolute so the daemon (different cwd) finds the file
     if let Some(p) = cli.output_file_path() {
@@ -94,10 +100,6 @@ fn main() -> Result<()> {
     if let Some(code) = daemon::client::try_dispatch(&cli)? {
         std::process::exit(code);
     }
-
-    // kick wgpu prewarm in parallel with capture-backend setup. skipped
-    // for `-d X`, which is the only no-wgpu path
-    let prewarm = cli.needs_wgpu().then(gpu::start_prewarm);
 
     let mut capturer = capture::new_for_platform()?;
     let outputs = capturer.ready_outputs();
@@ -111,6 +113,19 @@ fn main() -> Result<()> {
             );
         }
     }
+
+    // start wgpu prewarm only when `produce_*` won't route to the shm
+    // fast path. covers `-d N`, bare-on-single-monitor, and `-r`
+    // rectangles that exactly match one output.
+    //
+    // it's tempting to kick prewarm off earlier (parallel with the
+    // capture-backend connect, ~10-30ms win) and drop the handle on
+    // the fast path. don't: the prewarm thread initializes the gpu
+    // driver, and on NVIDIA the driver's process-exit cleanup blocks
+    // waiting for an in-flight init thread to finish, hanging the
+    // process indefinitely. observed empirically 2026-05-19
+    let prewarm = (cli.needs_wgpu() && pipeline::single_display_idx(&cli, &outputs).is_none())
+        .then(gpu::start_prewarm);
 
     let warmed = match prewarm {
         Some(p) => Some(p.wait()?),
@@ -152,10 +167,12 @@ fn main() -> Result<()> {
         None => std::process::exit(1),
     };
     let stdout = std::io::stdout();
+    // 256 KiB matches Destination::open / save_png. mtpng's strip writes
+    // are larger than the std 8 KiB default
     write_outputs(
         &picture,
         dest.as_ref(),
-        std::io::BufWriter::new(stdout.lock()),
+        std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
     )?;
     if cli.clipboard {
         copy_to_clipboard(&picture)?;

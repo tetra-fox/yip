@@ -48,15 +48,21 @@ impl Destination {
 
     /// open a buffered writer for this destination. caller writes PNG
     /// bytes; the BufWriter flushes on Drop. stdout takes the lock for the
-    /// writer's lifetime (StdoutLock<'static>) so writes don't contend
+    /// writer's lifetime (StdoutLock<'static>) so writes don't contend.
+    /// 256 KiB capacity (vs the std 8 KiB default) cuts the syscall count
+    /// on mtpng's strip-sized writes by ~32x
     pub fn open(&self) -> Result<Box<dyn Write>> {
+        let cap = 256 * 1024;
         match self {
             Destination::File(path) => {
                 let file =
                     File::create(path).map_err(|e| anyhow!("creating {}: {e}", path.display()))?;
-                Ok(Box::new(BufWriter::new(file)))
+                Ok(Box::new(BufWriter::with_capacity(cap, file)))
             }
-            Destination::Stdout => Ok(Box::new(BufWriter::new(std::io::stdout().lock()))),
+            Destination::Stdout => Ok(Box::new(BufWriter::with_capacity(
+                cap,
+                std::io::stdout().lock(),
+            ))),
         }
     }
 }
@@ -142,7 +148,9 @@ pub fn write_png<W: Write>(picture: &Picture, writer: W) -> Result<()> {
 
 pub fn save_png(picture: &Picture, path: &Path) -> Result<()> {
     let file = File::create(path)?;
-    write_png(picture, BufWriter::new(file))
+    // matches Destination::open's capacity; smaller would chunk mtpng's
+    // strip writes into multiple syscalls per strip
+    write_png(picture, BufWriter::with_capacity(256 * 1024, file))
 }
 
 /// hand `picture`'s raw RGBA bytes to the system clipboard via arboard.

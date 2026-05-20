@@ -1,36 +1,35 @@
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
 use std::thread;
 
 use anyhow::Result;
 
 use crate::NAME;
-use crate::capture::{Capturer, OutputCapture, OutputInfo};
-use crate::gpu::{Prewarmed, dmabuf_modifier_query, prewarm};
+use crate::capture::Capturer;
+use crate::gpu::{Prewarmed, start_prewarm};
 use crate::image::{
     Destination, Picture, copy_to_clipboard, output_summary, set_clipboard_image, write_outputs,
 };
 
 use super::transport;
 
-use super::{Request, Response, read_msg, write_msg};
+use super::{Request, Response, read_msg, write_response};
 
-/// cross-thread messages: socket worker -> daemon main loop
+/// cross-thread messages into the daemon main loop
 enum DaemonMsg {
-    /// sent on socket accept (before reading the request) so the daemon
-    /// can pre-capture in parallel with the worker's read+parse
-    Hint,
     Request {
         req: Request,
         respond: SyncSender<Response>,
     },
+    /// SIGINT / SIGTERM was caught by the signal-forwarder thread.
+    /// Tells the main loop to break so `DaemonApp` and its wgpu state
+    /// drop in declared order before the process exits
+    Shutdown,
 }
 
 struct DaemonApp {
     capturer: Box<dyn Capturer>,
     warmed: Prewarmed,
-    /// hint-driven pre-capture. invalidated if the output set changes
-    /// between Hint and Request (hot-plug)
-    cached: Option<CachedCapture>,
     /// warmed `arboard::Clipboard`. one-time wayland probe at daemon
     /// startup so per-request clipboard sets skip the ~10-50 ms cost of
     /// `Clipboard::new()`. `None` if startup probe failed; clipboard
@@ -38,77 +37,15 @@ struct DaemonApp {
     clipboard: Option<arboard::Clipboard>,
 }
 
-struct CachedCapture {
-    outputs: Vec<OutputInfo>,
-    /// mixed Shm + Dmabuf. the stitch path accepts both. the `-d X` path
-    /// only consumes Shm entries and falls back to a fresh capture otherwise
-    captures: Vec<OutputCapture>,
-    /// cursor mode the cache was captured with. mismatched requests
-    /// (`--include-cursor` after a cursor-less hint, or vice versa) drop
-    /// the cache and capture fresh
-    include_cursor: bool,
-}
-
 impl DaemonApp {
-    /// speculative pre-capture on socket accept. subsequent Request
-    /// consumes the cached frame instead of paying the compositor copy.
-    /// the hint path doesn't know yet whether the request will want
-    /// `--include-cursor`, so it speculates without; cursor-on requests
-    /// drop the cache and capture fresh
-    fn handle_hint(&mut self) {
-        if self.cached.is_some() {
-            return;
-        }
-        let outputs = self.capturer.ready_outputs();
-        if outputs.is_empty() {
-            return;
-        }
-        let modifier_query = dmabuf_modifier_query(&self.warmed);
-        match self.capturer.capture_all(&outputs, &modifier_query, false) {
-            Ok(captures) => {
-                self.cached = Some(CachedCapture {
-                    outputs,
-                    captures,
-                    include_cursor: false,
-                });
-            }
-            Err(_) => {
-                // silently drop; the actual Request will retry serially with
-                // a real error path
-            }
-        }
-    }
-
-    /// take cached frames if they were captured against the current output
-    /// set and match the request's cursor mode. a hot-plug between Hint
-    /// and Request, or a cursor-mode mismatch, invalidates the cache
-    fn take_consistent_cache(&mut self, want_cursor: bool) -> Option<CachedCapture> {
-        let current = self.capturer.ready_outputs();
-        let cached = self.cached.take()?;
-        if cached.include_cursor != want_cursor {
-            return None;
-        }
-        let same = cached.outputs.len() == current.len()
-            && cached
-                .outputs
-                .iter()
-                .zip(&current)
-                .all(|(a, b)| a.id == b.id);
-        if same { Some(cached) } else { None }
-    }
-
     fn handle_request(&mut self, req: Request) -> Response {
-        let cache = self.take_consistent_cache(req.cli.include_cursor);
-        let outputs = match &cache {
-            Some(c) => c.outputs.clone(),
-            None => self.capturer.ready_outputs(),
-        };
+        let outputs = self.capturer.ready_outputs();
         match crate::pipeline::produce_picture(
             &req.cli,
             self.capturer.as_mut(),
             Some(&self.warmed),
             &outputs,
-            cache.map(|c| c.captures),
+            None,
         ) {
             Ok(Some(pic)) => self.write_picture(
                 &pic,
@@ -159,32 +96,102 @@ impl DaemonApp {
     }
 }
 
-pub fn run() -> Result<()> {
-    // the capture backend re-reads its output list on every request, so
-    // hot-plug events just work here without any extra wiring
-    let capturer = crate::capture::new_for_platform()?;
-    let warmed = prewarm()?;
+/// write fd of the self-pipe used by the signal handler. installed
+/// once in [`install_shutdown_signals`] and read by the forwarder
+/// thread that converts a signal write into a `Shutdown` message
+static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
-    // warm arboard once so per-request `-c` paths skip the ~10-50 ms
-    // wayland-probe in `Clipboard::new()`. failure here is non-fatal: the
-    // daemon still serves non-clipboard requests, and clipboard requests
-    // re-try `Clipboard::new()` per call
-    let clipboard = match arboard::Clipboard::new() {
-        Ok(cb) => Some(cb),
-        Err(e) => {
-            eprintln!("{NAME}-daemon: clipboard prewarm failed: {e}; will retry per-request");
-            None
+/// async-signal-safe handler: writes one byte to the self-pipe. the
+/// forwarder thread reads it and posts `Shutdown` on the main loop's
+/// channel. doing the channel send here is *not* safe (mpsc takes
+/// locks); `write(2)` is async-signal-safe per POSIX
+#[cfg(unix)]
+extern "C" fn shutdown_signal_handler(_: libc::c_int) {
+    let fd = SIGNAL_WRITE_FD.load(Ordering::Acquire);
+    if fd >= 0 {
+        let byte: u8 = b's';
+        // SAFETY: write to a valid open fd; one-byte writes to a pipe
+        // are atomic; errors (EINTR, EPIPE) are ignored on purpose --
+        // the worst case is the daemon ignores the signal
+        unsafe {
+            libc::write(fd, &byte as *const u8 as *const libc::c_void, 1);
         }
-    };
+    }
+}
 
+/// install SIGINT/SIGTERM handlers that route through a self-pipe so the
+/// main loop's `rx.recv()` wakes via a normal `Shutdown` message and
+/// `DaemonApp` drops in declared order. without this, default `Term`
+/// disposition runs the gpu driver's atexit cleanup with rust drop
+/// chains skipped, which on NVIDIA deadlocks on the driver's worker
+/// pool
+#[cfg(unix)]
+fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
+    use anyhow::anyhow;
+    let mut fds = [0i32; 2];
+    // SAFETY: `pipe2` with a valid array pointer
+    let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    if r != 0 {
+        return Err(anyhow!(
+            "pipe2 for shutdown signal: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let [read_fd, write_fd] = fds;
+    SIGNAL_WRITE_FD.store(write_fd, Ordering::Release);
+
+    // SAFETY: `signal(2)` is safe to call; handler only does write+load.
+    // the `as *const ()` step satisfies the strict-provenance pointer
+    // cast lint (sighandler_t is `usize` on this glibc)
+    let handler_ptr = shutdown_signal_handler as *const () as libc::sighandler_t;
+    unsafe {
+        libc::signal(libc::SIGINT, handler_ptr);
+        libc::signal(libc::SIGTERM, handler_ptr);
+    }
+
+    // forwarder thread: blocks on the pipe, fans signals into Shutdown
+    thread::spawn(move || {
+        let mut buf = [0u8; 8];
+        loop {
+            // SAFETY: read from a valid open fd; buf is valid for writes
+            let n =
+                unsafe { libc::read(read_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            if n > 0 {
+                // one Shutdown is enough -- main loop breaks on first
+                let _ = tx.send(DaemonMsg::Shutdown);
+                return;
+            }
+            if n < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return;
+            }
+            // n == 0 -> writer end closed, daemon is going down anyway
+            return;
+        }
+    });
+    Ok(())
+}
+#[cfg(not(unix))]
+fn install_shutdown_signals(_tx: Sender<DaemonMsg>) -> Result<()> {
+    Ok(())
+}
+
+pub fn run() -> Result<()> {
+    // bind the listener and start accepting connections BEFORE doing the
+    // slow startup work. clients that fire a hotkey during the daemon's
+    // first ~50-100ms of warmup queue up via mpsc and get served as soon
+    // as the main loop kicks off, instead of seeing "no daemon" and
+    // falling back to the cold one-shot path
     let (tx, rx) = channel::<DaemonMsg>();
-
+    install_shutdown_signals(tx.clone())?;
     let listener = transport::listen()?;
     eprintln!(
         "{NAME}-daemon: listening on {}",
         transport::endpoint_display()
     );
-
     let accept_tx = tx.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -198,40 +205,65 @@ pub fn run() -> Result<()> {
         }
     });
 
+    // run the three slow startups in parallel: wgpu prewarm (~30-80 ms),
+    // wayland capture-backend connect (~10-30 ms), and arboard wayland
+    // probe (~10-50 ms). first request can be served as soon as the
+    // slowest finishes, not the sum
+    let prewarm_h = start_prewarm();
+    let clipboard_h = thread::spawn(arboard::Clipboard::new);
+
+    // the capture backend re-reads its output list on every request, so
+    // hot-plug events just work here without any extra wiring
+    let capturer = crate::capture::new_for_platform()?;
+    let warmed = prewarm_h.wait()?;
+
+    // warmed clipboard handle lets per-request `-c` paths skip the
+    // ~10-50 ms wayland-probe in `Clipboard::new()`. failure here is
+    // non-fatal: the daemon still serves non-clipboard requests, and
+    // clipboard requests re-try `Clipboard::new()` per call
+    let clipboard = match clipboard_h.join() {
+        Ok(Ok(cb)) => Some(cb),
+        Ok(Err(e)) => {
+            eprintln!("{NAME}-daemon: clipboard prewarm failed: {e}; will retry per-request");
+            None
+        }
+        Err(_) => {
+            eprintln!("{NAME}-daemon: clipboard prewarm thread panicked; will retry per-request");
+            None
+        }
+    };
+
     let mut app = DaemonApp {
         capturer,
         warmed,
-        cached: None,
         clipboard,
     };
 
     // main loop: serialize all capture/wgpu work on this thread. socket
     // workers send requests via mpsc. the picker (when invoked) runs to
-    // completion before we service the next request
+    // completion before we service the next request. Shutdown breaks
+    // out so `app` drops (and with it the wgpu device + instance) in
+    // declared order BEFORE process exit, which keeps the gpu driver's
+    // atexit cleanup from deadlocking
     while let Ok(msg) = rx.recv() {
         match msg {
-            DaemonMsg::Hint => app.handle_hint(),
             DaemonMsg::Request { req, respond } => {
                 let resp = app.handle_request(req);
                 let _ = respond.send(resp);
             }
+            DaemonMsg::Shutdown => break,
         }
     }
+    drop(app);
     transport::cleanup();
     Ok(())
 }
 
 fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) {
-    // tell the daemon to start capturing now, in parallel with our read+parse
-    // below. delivered FIFO before the Request below, so when the daemon's
-    // main loop sees the Request the cache should already be populated.
-    // errors here just degrade to the slow path (no cache)
-    let _ = tx.send(DaemonMsg::Hint);
-
     let req: Request = match read_msg(&mut stream) {
         Ok(r) => r,
         Err(e) => {
-            let _ = write_msg(&mut stream, &Response::err(format!("read request: {e}")));
+            let _ = write_response(&mut stream, &Response::err(format!("read request: {e}")));
             return;
         }
     };
@@ -243,11 +275,11 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) {
         })
         .is_err()
     {
-        let _ = write_msg(&mut stream, &Response::err("daemon shutting down"));
+        let _ = write_response(&mut stream, &Response::err("daemon shutting down"));
         return;
     }
     let resp = resp_rx
         .recv()
         .unwrap_or_else(|_| Response::err("daemon dropped response"));
-    let _ = write_msg(&mut stream, &resp);
+    let _ = write_response(&mut stream, &resp);
 }

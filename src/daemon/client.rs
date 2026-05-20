@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::cli::Cli;
 
 use super::transport;
-use super::{Request, Response, read_msg, write_msg};
+use super::{Request, read_response, write_msg};
 
 /// try to dispatch through a running daemon. returns `Ok(Some(exit_code))` if
 /// the daemon handled the request, `Ok(None)` if no daemon is reachable (caller
@@ -21,11 +21,13 @@ pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
         debug: std::env::var_os("AWRF_DEBUG").is_some(),
     };
     write_msg(&mut stream, &req)?;
-    let resp: Response = read_msg(&mut stream)?;
 
-    if !resp.stdout.is_empty() {
-        let _ = std::io::stdout().write_all(&resp.stdout);
-    }
+    // stream the response straight to stdout. for `-o -` the daemon's
+    // payload is a large PNG; piping it directly avoids materializing
+    // ~20+ MB in client memory
+    let stdout = std::io::stdout();
+    let mut stdout = stdout.lock();
+    let resp = read_response(&mut stream, &mut stdout)?;
     if !resp.stderr.is_empty() {
         let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
     }

@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::picker::render::PICKER_SHADER;
+use crate::picker::render::{PICKER_SHADER, PickerResources, build_picker_resources};
 use crate::picker::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
 
 /// windowless wgpu state. cheap to clone the inner handles (wgpu uses
@@ -26,6 +26,10 @@ pub(crate) struct Prewarmed {
     /// per-request paths (create_stitch, create_picker_state) just clone
     /// handles rather than re-running the pipeline build
     pub(crate) stitch_resources: StitchResources,
+    /// shared picker shader + pre-built picker render pipeline against
+    /// the canonical surface format. lets create_picker_state skip the
+    /// pipeline build on the dominant linux path
+    pub(crate) picker_resources: PickerResources,
 }
 
 pub(crate) fn prewarm() -> Result<Prewarmed> {
@@ -71,9 +75,13 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
         };
         let pipeline_cache = load_pipeline_cache(&device, &adapter);
         let stitch_resources = build_stitch_resources(&device, pipeline_cache.as_ref());
-        // persist the cache now so the stitch pipeline entries reach disk
-        // even on non-picker invocations (`-r X,Y,W,H`, full-desktop). the
-        // picker path saves again after building its own pipeline
+        let picker_resources = build_picker_resources(
+            &device,
+            &stitch_resources.pipeline_layout,
+            pipeline_cache.as_ref(),
+        );
+        // persist after both pipelines build so the next cold start picks
+        // up the cache entries instead of recompiling
         if let Some(cache) = pipeline_cache.as_ref() {
             save_pipeline_cache(cache, &adapter);
         }
@@ -84,6 +92,7 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
             queue,
             pipeline_cache,
             stitch_resources,
+            picker_resources,
         })
     })
 }
@@ -178,12 +187,19 @@ fn load_pipeline_cache(
     Some(cache)
 }
 
-/// best-effort save. if it fails the next cold start just rebuilds.
-/// call after pipelines build
+/// best-effort save. driver call (`get_data`) runs synchronously here on
+/// the caller's thread; the disk write detaches to a worker so we don't
+/// pay the I/O before prewarm returns. the worker does no driver work,
+/// only `fs::write`, so it's safe to outlive prewarm and die with the
+/// process (no NVIDIA cleanup race -- see [[nvidia-prewarm-hang]]).
+/// partial writes from a mid-flight process exit are recovered next
+/// start: wgpu's `create_pipeline_cache` falls back to empty on bad data
 pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::Adapter) {
     let Some(data) = cache.get_data() else { return };
     let Some(path) = pipeline_cache_path(adapter) else {
         return;
     };
-    let _ = std::fs::write(&path, &data);
+    std::thread::spawn(move || {
+        let _ = std::fs::write(&path, &data);
+    });
 }

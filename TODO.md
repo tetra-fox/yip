@@ -54,52 +54,6 @@ still report sub-10ms dmabuf capture on the 3× 4K Hyprland setup.
 
 ---
 
-## Hint capture blocks the daemon event loop
-
-**Trigger:** any time. Adds ~50-150ms of dead time per request on the
-worst-case path.
-
-**Why:** `DaemonApp::handle_hint` (`src/daemon/server.rs`) runs
-`capture_outputs` synchronously on the event-loop thread, blocking other
-messages (including the actual `Request` that arrives ~ms later). The
-intent was parallelism with the worker's read; the implementation
-serializes against everything else the event loop wants to do.
-
-**Fix:** spawn the capture on a worker thread; post the result back as a
-new `DaemonMsg::HintComplete(CachedCapture)` variant. The event loop keeps
-serving pickers + requests; the cache appears asynchronously.
-
----
-
-## Skip wgpu entirely on the single-monitor bare-capture path
-
-**Trigger:** any time. Saves ~30–80 ms cold-start on the most common
-hotkey workflow (`awrf -c` or `awrf > foo.png` on a single-monitor
-system).
-
-**Why:** Today `-d X` is the only no-wgpu path. Bare `awrf` (no-flag,
-full-desktop) routes through `produce_picture` -> `Capturer::capture_all`
--> `gpu_stitch` even when there's only one output - at which point there's
-nothing to stitch, and we've paid ~30–80 ms of Vulkan-loader + wgpu init
-just to render one quad of one texture into the same dimensions we
-already had on the CPU.
-
-**Fix:** after `capturer.ready_outputs()` returns, detect
-`outputs.len() == 1 && cli.region.is_none() && cli.display.is_none()` and
-route to the single-display shm fast path (same one `-d 0` uses today).
-The wrinkle: `prewarm` is already spawned by then based on
-`cli.needs_wgpu()`, so the thread is running. Either let it run and exit
-with the process (cheap; thread dies on exit), or refactor to pass the
-`Prewarm` handle (not the awaited `Prewarmed`) into `produce_picture` and
-drop it unread on the fast path.
-
-**Validation:** `just bench-cold` should drop noticeably on a
-single-monitor system. No change expected on multi-monitor (still needs
-the stitch). Don't break `-r 0,0,W,H` on single-monitor either - that
-*does* need stitch for cropping.
-
----
-
 ## Let the daemon own clipboard contents past `awrf -c`'s exit
 
 **Trigger:** when the wl-clip-persist dependency feels worth shedding,
@@ -208,7 +162,7 @@ current `run()`. Linux path stays unchanged (still a foreground process,
 optionally adopted by systemd-user units if the user wants it).
 
 The IPC transport is already abstracted ([src/daemon/transport/](src/daemon/transport/)),
-so the server's listener loop doesn't change - only the *lifecycle wrapper*
+so the server's listener loop doesn't change - only the _lifecycle wrapper_
 around it does.
 
 **Reference:** [windows-service crate](https://docs.rs/windows-service)
@@ -229,7 +183,7 @@ our crate" ask.
 there is no libslurp. Every downstream tool shells out and parses
 `X,Y WxH`. So the correct first unit of adoption is a drop-in binary,
 not a crate. The `libawrf-pick` library question waits until a
-downstream consumer wants the captured *texture*, not just coords.
+downstream consumer wants the captured _texture_, not just coords.
 
 **Shape:** second `[[bin]]` in this crate. Reuses the existing
 picker as-is; the tail that today stitches the selection into a
@@ -271,19 +225,20 @@ from the desktop capture is the wrong primitive; capturing the
 window's own buffer is the right one.
 
 **Protocol path:** `ext-foreign-toplevel-image-capture-source-manager-v1`
-+ existing `ext-image-copy-capture-manager-v1`. We already enumerate
-toplevels via `ext-foreign-toplevel-list-v1` in
-[src/picker/wayland/toplevels.rs](src/picker/wayland/toplevels.rs) —
-the handles needed to create a toplevel-sourced capture session are
-in hand. The new wiring is: in window mode, instead of (or in
-addition to) capturing outputs and cropping, create a capture source
-from the selected toplevel handle and copy from it. Same dmabuf
-import path, same wgpu side; only the *source* changes.
+
+- existing `ext-image-copy-capture-manager-v1`. We already enumerate
+  toplevels via `ext-foreign-toplevel-list-v1` in
+  [src/picker/wayland/toplevels.rs](src/picker/wayland/toplevels.rs) —
+  the handles needed to create a toplevel-sourced capture session are
+  in hand. The new wiring is: in window mode, instead of (or in
+  addition to) capturing outputs and cropping, create a capture source
+  from the selected toplevel handle and copy from it. Same dmabuf
+  import path, same wgpu side; only the _source_ changes.
 
 **Hyprland fallback:** `hyprland-toplevel-export-v1` for older
 Hyprland or compositors that ship the Hyprland-native path before
-the ext-* variant. Lower priority — implement the ext-* path first,
-add the hyprland-native path only if a user reports the ext-* path
+the ext-_variant. Lower priority — implement the ext-_ path first,
+add the hyprland-native path only if a user reports the ext-\* path
 missing on their version.
 
 **Compositor support:** Hyprland ✓. Sway ✓ (recent versions). KWin
@@ -411,7 +366,7 @@ Phases:
    16×16 to keep both the encoder block-size requirement and the "this
    is a click, not a drag" heuristic happy.
 2. **Region committed**: picker overlay tears down. Four thin
-   layer-shell border surfaces snap into place *just outside* the
+   layer-shell border surfaces snap into place _just outside_ the
    recording region (color: white). A floating UI surface anchors in
    whatever outside space is available, with Abort + Stop buttons and a
    countdown text. None of these surfaces overlap the captured region;
@@ -435,7 +390,7 @@ for the border surfaces or the floating UI. Behavior:
 
 - A transient countdown overlay shows "3… 2… 1…" centered with a small
   hint **"(Esc) to stop recording"**. This overlay is on the same output
-  but is torn down *before* the encoder ingests its first frame, so it
+  but is torn down _before_ the encoder ingests its first frame, so it
   never appears in encoded frames.
 - During recording: nothing visible on screen. Esc is the only stop
   affordance.
@@ -571,12 +526,12 @@ Native runner per target. No cross-compile from a single runner — each
 binary builds on its actual deploy OS so platform-specific linker /
 runtime issues surface in CI, not at user-install time.
 
-| runner | target | archive |
-| --- | --- | --- |
-| `ubuntu-latest` | `x86_64-unknown-linux-musl` | `awrf-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz` |
+| runner             | target                       | archive                                         |
+| ------------------ | ---------------------------- | ----------------------------------------------- |
+| `ubuntu-latest`    | `x86_64-unknown-linux-musl`  | `awrf-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`  |
 | `ubuntu-24.04-arm` | `aarch64-unknown-linux-musl` | `awrf-vX.Y.Z-aarch64-unknown-linux-musl.tar.xz` |
-| `windows-latest` | `x86_64-pc-windows-msvc` | `awrf-vX.Y.Z-x86_64-pc-windows-msvc.zip` |
-| `windows-latest` | `aarch64-pc-windows-msvc` | `awrf-vX.Y.Z-aarch64-pc-windows-msvc.zip` |
+| `windows-latest`   | `x86_64-pc-windows-msvc`     | `awrf-vX.Y.Z-x86_64-pc-windows-msvc.zip`        |
+| `windows-latest`   | `aarch64-pc-windows-msvc`    | `awrf-vX.Y.Z-aarch64-pc-windows-msvc.zip`       |
 
 The `aarch64-pc-windows-msvc` target cross-compiles from the
 x86_64 Windows runner via `rustup target add` — Windows-on-ARM
@@ -723,7 +678,7 @@ hint naming the likely cause:
 - root-owned in `/usr/bin` or `/usr/local/bin` → "installed via your
   package manager; update through it"
 - under `~/.cargo/bin` → "installed via cargo; `cargo install --force
-  awrf` to update"
+awrf` to update"
 - otherwise → "the awrf binary at $PATH is not writable; chmod or move
   it before updating"
 

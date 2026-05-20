@@ -26,6 +26,11 @@ pub struct OutputInfo {
     pub logical_y: i32,
     pub logical_width: i32,
     pub logical_height: i32,
+    /// panel mode dimensions in physical pixels. zero if the backend
+    /// didn't advertise a current mode for this output (rare; treat as
+    /// "scale unknown" and skip scale-dependent optimizations)
+    pub physical_width: u32,
+    pub physical_height: u32,
 }
 
 /// enumerate + capture outputs. `&mut self` so the impl can own its

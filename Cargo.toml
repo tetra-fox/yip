@@ -1,13 +1,16 @@
 [package]
 name = "awrf"
 version = "0.1.0"
-description = "lightweight gpu-accelerated screen capture"
+description = "gpu-accelerated screen capture utility"
 license = "GPL-3.0-only"
 edition = "2024"
 
 [dependencies]
 raw-window-handle = "0.6"
-mtpng = "0.4"
+mtpng = { version = "0.4", default-features = false, features = [
+    "zlib-rs",
+    "crc32fast",
+] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 wgpu = "29"
@@ -44,15 +47,16 @@ arboard = { version = "3", default-features = false, features = [
 [target.'cfg(windows)'.dependencies]
 winit = "0.30"
 
+[patch.crates-io]
+mtpng = { git = "https://github.com/tetra-fox/mtpng.git" }
+
 [profile.release]
 lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
 
-# release-grade codegen but with debug symbols preserved, for sampling profilers
-# (samply, cargo flamegraph). use: cargo build --profile release-debug
 [profile.release-debug]
 inherits = "release"
-debug = "line-tables-only"
+debug = true
 strip = false

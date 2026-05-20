@@ -107,6 +107,28 @@ impl OutputCapture {
             .fold(1.0_f64, f64::max)
     }
 
+    /// same shape as [`Self::global_scale`] but derived from `OutputInfo`
+    /// (wl_output.Mode dimensions) so callers can compute the right
+    /// scale *before* capture happens. returns `None` if any output is
+    /// missing mode info -- callers fall back to capture-first behavior
+    pub fn info_global_scale(infos: &[OutputInfo]) -> Option<f64> {
+        let mut max = 1.0_f64;
+        for i in infos {
+            if i.physical_width == 0
+                || i.physical_height == 0
+                || i.logical_width <= 0
+                || i.logical_height <= 0
+            {
+                return None;
+            }
+            let s = i.physical_width as f64 / i.logical_width as f64;
+            if s > max {
+                max = s;
+            }
+        }
+        Some(max)
+    }
+
     /// bounding box `(min_x, min_y, max_x, max_y)` over a slice of placements
     /// in compositor logical coords. `None` only if the slice is empty
     pub fn bounding_rect(placements: &[Self]) -> Option<(f64, f64, f64, f64)> {
@@ -195,6 +217,37 @@ mod tests {
             OutputCapture::for_test(1920, 0, 1920, 1080, 2.0),
         ];
         assert_eq!(OutputCapture::global_scale(&p), 2.0);
+    }
+
+    fn info_for_test(lx: i32, ly: i32, lw: i32, lh: i32, scale: f64) -> OutputInfo {
+        OutputInfo {
+            id: 0,
+            name: None,
+            logical_x: lx,
+            logical_y: ly,
+            logical_width: lw,
+            logical_height: lh,
+            physical_width: (lw as f64 * scale) as u32,
+            physical_height: (lh as f64 * scale) as u32,
+        }
+    }
+
+    #[test]
+    fn info_global_scale_returns_max_when_present() {
+        let infos = vec![
+            info_for_test(0, 0, 1920, 1080, 1.0),
+            info_for_test(1920, 0, 1920, 1080, 2.0),
+        ];
+        assert_eq!(OutputCapture::info_global_scale(&infos), Some(2.0));
+    }
+
+    #[test]
+    fn info_global_scale_is_none_when_mode_missing() {
+        // ensures the helper signals "fall back to capture-everything" when
+        // the compositor hasn't told us the panel mode yet
+        let mut infos = vec![info_for_test(0, 0, 1920, 1080, 1.0)];
+        infos[0].physical_width = 0;
+        assert_eq!(OutputCapture::info_global_scale(&infos), None);
     }
 
     #[test]
