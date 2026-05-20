@@ -1009,11 +1009,11 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
             hyprland_toplevel_export_frame_v1::Event::BufferDone => {
                 s.buffer_done = true;
             }
-            hyprland_toplevel_export_frame_v1::Event::Flags { flags } => {
+            hyprland_toplevel_export_frame_v1::Event::Flags {
+                flags: WEnum::Value(f),
+            } => {
                 // bitfield enum; bit 0 = y_invert per the protocol
-                if let WEnum::Value(f) = flags {
-                    s.y_invert = f.contains(hyprland_toplevel_export_frame_v1::Flags::YInvert);
-                }
+                s.y_invert = f.contains(hyprland_toplevel_export_frame_v1::Flags::YInvert);
             }
             hyprland_toplevel_export_frame_v1::Event::Ready { .. } => {
                 s.ready = true;
