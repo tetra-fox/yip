@@ -15,103 +15,61 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# all jobs build inside `nix develop` so system deps (libjxl, wayland, etc)
+# and the rust toolchain come from the same flake the dev shell uses.
+# avoids drift between dev and CI, and dodges the apt libjxl 0.7 vs
+# jpegxl-sys >= 0.11.1 version gap on ubuntu-latest.
+
 jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt
-
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-prefix: fmt
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-
-      - name: Install just
-        run: sudo apt-get update && sudo apt-get install -y just
-
-      - run: just fmt-check
+      - run: nix develop --command just fmt-check
 
   clippy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libgbm-dev \
-            libdrm-dev \
-            just
-
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component clippy
-
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-prefix: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-
-      - run: just clippy
+      - run: nix develop --command just clippy
 
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libgbm-dev \
-            libdrm-dev \
-            just
-
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal
-
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-prefix: test
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-
-      - run: just test
+      - run: nix develop --command just test
 
   check-musl:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
-      - name: Install system deps + musl-tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libgbm-dev \
-            libdrm-dev \
-            musl-tools \
-            just
-
-      - name: Set up Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add x86_64-unknown-linux-musl
-
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-prefix: musl
       - uses: Swatinem/rust-cache@v2
         with:
           key: musl
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-
-      - run: just check-musl
+      - run: nix develop --command just check-musl
