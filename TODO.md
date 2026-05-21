@@ -136,6 +136,259 @@ work above replaces that path, not extends it.
 
 ---
 
+## User config file (`yip.toml`)
+
+**Trigger:** any time. Foundation for the global-hotkey TODO below,
+which depends on a config file existing to read its `[hotkeys]` table
+from. The defaults half is independently useful.
+
+**Why:** today every yip invocation re-specifies its preferences via
+flags. A user who always wants `--include-cursor` and `-l default` and
+their captures landing in `~/Pictures/yip/%Y/%m%d-%H%M%S.png` has to
+either type those each time, alias the binary, or wrap it in a shell
+function. A config file is the conventional answer and Windows users
+will expect one (no `.zshrc` to stash aliases in).
+
+Design was walked end-to-end via /grill-me; the below is the resolved
+plan.
+
+### Location
+
+Single canonical path via the [`directories`](https://docs.rs/directories)
+crate's `ProjectDirs::config_dir()`. No search chain, no per-host
+fallback.
+
+- Linux: `$XDG_CONFIG_HOME/yip/yip.toml` (defaults to `~/.config/yip/yip.toml`)
+- Windows: `%APPDATA%\yip\yip.toml`
+- macOS: `~/Library/Application Support/yip/yip.toml` (if/when a
+  macOS backend exists)
+
+The `--config PATH` flag **replaces** the default lookup entirely;
+it does not layer on top of the default file. `--config /dev/null`
+(or any empty file) is the escape hatch for "I want to test with no
+config." Missing default path = silent, built-in defaults apply.
+Missing `--config PATH` target = hard error (user stated explicit
+intent).
+
+### Schema
+
+Two top-level sections, both optional.
+
+```toml
+[defaults]
+compression = "default"
+quality = 85
+include_cursor = true
+encoding = "png"
+output = ["~/Pictures/yip/%Y%m%d-%H%M%S.png", "@clipboard"]
+
+[hotkeys]
+"Ctrl+Shift+3" = "-D -c"
+"Ctrl+Shift+4" = "-I -c"
+"Ctrl+Shift+5" = "-r '0,0 1920x1080' -o ~/snap.png"
+```
+
+`[defaults]` is an **allowlist** of state-of-the-tool flags only:
+`compression`, `quality`, `encoding`, `include_cursor`, `clipboard`,
+`output` (the destination list, see below). Per-invocation intent
+flags (`-r`/`-R`/`-i`/`-I`/`-D`/`-d`, `--list-displays`, `--completions`,
+`--version`, `--verbose`) are **not** defaultable; putting them in
+`[defaults]` is a config error. Verbose may move into the allowlist
+later but punt for v1.
+
+Serde shape: `struct Config { defaults: Defaults, hotkeys: HashMap<String, String> }`
+with `#[serde(deny_unknown_fields)]` on `Defaults` so typos like
+`quailty = 85` surface as errors instead of silently doing nothing.
+
+### Layered defaults (single source of truth)
+
+The built-in defaults live in the `Defaults` struct itself via
+`#[serde(default = "...")]` on every field (or a `Default` impl
+matching the schema). When the user file is missing a field, serde
+fills it from those defaults automatically. Missing the whole user
+file = same as an empty user file, every field falls through.
+
+One source of truth: the `default_*()` functions on `Defaults`. No
+separate `default_config.toml` shipped in `src/`, no in-binary const
+string, no two-pass merge logic. The "user writes three lines and
+gets the rest" UX comes for free from serde's deserialization rules.
+
+No autowrite on first run. If we ever stamp a config file with the
+v0.5 defaults the moment a user first runs yip, then bump the
+default `compression` value in v0.7, that user is frozen at v0.5
+defaults without realizing - they're not actively choosing the old
+value, their file just snapshotted it. The empty-file state is
+the right "no config" state; the user adds fields when they want to
+override.
+
+The discoverability gap (user can't see the defaults without reading
+source) is closed by the `yip config defaults` subcommand below,
+which serializes the current `Defaults` to TOML on stdout. To seed
+a config file from defaults: `yip config defaults > "$(yip config path)"`.
+Explicit user action, no surprise, version-stamps the file at the
+moment the user chose to do so.
+
+### Destination list (`output`)
+
+`output` is a list of destinations applied when no destination flag
+appears on the CLI. Each entry is either a file path (strftime and
+tilde expansion both apply) or a sigil:
+
+- `"~/Pictures/yip/%Y%m%d-%H%M%S.png"` - file, expanded
+- `"-"` - stdout (same sentinel `-o -` uses today)
+- `"@clipboard"` - clipboard (sigil prefix so a file named "clipboard"
+  is still reachable as `./clipboard`)
+
+The CLI's `-o` flag becomes **repeatable**: `yip -o a.png -o b.png -o -`
+writes both files and pipes the PNG to stdout. `-c` stays as today and
+is a peer destination; it has no `@clipboard` form on the command line
+because `-c` is shorter and discoverable.
+
+Precedence: scalar `[defaults]` fields merge per-field with CLI
+overriding the configured value. `output` is the special case - it's
+a list, but it's _one logical field_, so any destination flag on the
+CLI (`-o`, `-c`, or piped/redirected stdout) replaces the entire
+config list rather than appending. Trying to append would produce the
+"I asked for one file but also got my four configured destinations"
+surprise. Bare `yip` with no destination flags + no config list + no
+pipe is still an error, same as today.
+
+### Hotkey values
+
+Each `[hotkeys]` entry maps an accelerator string to a yip-argv
+string. The accelerator is whatever
+[`global_hotkey::hotkey::HotKey::from_str`](https://docs.rs/global-hotkey)
+parses - the Electron / Tauri accelerator format:
+
+- `+`-separated, modifiers `Ctrl` / `Shift` / `Alt` / `Super` plus
+  the portable `CmdOrCtrl` alias
+- Key names from the W3C `UIEvents-Code` spec: `KeyA`, `Digit4`,
+  `F1`-`F24`, `Numpad0`-`Numpad9`, `Space`, `Tab`, `Backspace`,
+  `Equal`, `Comma`, etc.
+- No L/R modifier distinction. OS-level global-hotkey APIs don't
+  surface it (`RegisterHotKey` takes `MOD_CONTROL`, not
+  `MOD_LCONTROL`; X11 / Wayland portals deliver "Ctrl held," not
+  which side). The accelerator grammar reflects that.
+
+The value is a yip-argv string, whitespace-split, parsed through the
+same `Cli` struct the socket already speaks. **No shell.** Means no
+`$PATH` lookup, no shell-exec hole, no quoting/interpolation
+ambiguity. If you want a post-capture command to run, the right
+shape is a future `--post-hook` flag on yip, not a shell line in
+the hotkey value.
+
+V1 argv quoting story: whitespace-split only, no quote handling. A
+hotkey value of `-o ~/snap %Y.png` works (strftime sees the literal
+space and treats it as part of the format string, but the spaces
+between `-o`, `~/snap`, `%Y.png` get split into three argv entries).
+If users hit a real "I need a literal space in an argument" case,
+add `shell-words` parsing then.
+
+### CLI override semantics
+
+CLI flags override `[defaults]`. To turn _off_ a config-set boolean
+(e.g. config says `include_cursor = true` but this invocation
+shouldn't include it), add `--no-FLAG` siblings to clap for the
+defaultable booleans (`--no-include-cursor`, `--no-clipboard`).
+Two flags today, more if the allowlist grows.
+
+### `yip config` subcommand group
+
+Four subcommands. Three are daemon-less, one requires a daemon to be
+running. Grouping them under one verb namespace keeps the main `yip
+--help` clean and makes config operations discoverable together.
+
+```shell
+yip config print        # effective config as TOML (defaults + user overrides)
+yip config defaults     # built-in defaults as TOML; pipe to seed a config file
+yip config reload       # IPC: tell daemon to re-read yip.toml; errors with no daemon
+yip config path         # resolved config file path (the directories-crate lookup)
+```
+
+Naming choices:
+
+- `defaults` (plural). Singular `default` reads like "make this the
+  default" - ambiguous. Plural is what the output literally is.
+- `print` over `show`. More concrete about the side effect.
+- `yip config reload` over `yip daemon reload`. What's being reloaded
+  is the config, not the daemon's wgpu state or capture backend. The
+  daemon happens to be the actor; that's an implementation detail.
+
+What's deliberately not here:
+
+- `yip config init` / `--write-default-config`. Replaced by
+  `yip config defaults > "$(yip config path)"` - explicit user
+  action, no autowrite, see the "Layered defaults" section above for
+  the stale-file rationale.
+- `yip config edit`. `$EDITOR "$(yip config path)"` is one line.
+- `yip config check`. `yip config print` already errors on bad
+  config since it has to parse it.
+- `yip config print` IPC-asking the running daemon for its
+  in-memory config. v1 always reads disk; the discrepancy only
+  matters in the window between edit and reload, and the obvious
+  next step there is `yip config reload`. Revisit if it becomes a
+  footgun.
+
+Reload semantics: new `DaemonMsg::Reload` variant, re-reads
+`yip.toml`, swaps the daemon's cached `Config`, unregisters the old
+`GlobalHotKey` set, registers the new one. Reload that fails parsing
+keeps the previous config in memory and surfaces the parse error in
+the IPC reply (so `yip config reload` exits non-zero with the error).
+Half-applied config is worse than no reload.
+
+No file-watch in v1. `notify` crate + debounce + editor-rename-event
+handling is real cost for a UX win that just saves typing
+`yip config reload` on the rare edit. Re-evaluate if config editing
+becomes high-frequency.
+
+### Partial-failure policy
+
+Three places this matters at daemon start (and on `yip config reload`):
+
+| failure mode                                     | policy                   |
+| ------------------------------------------------ | ------------------------ |
+| unknown TOML key (`quailty = 85`)                | hard error               |
+| malformed accelerator (`HotKey::from_str` fails) | hard error               |
+| OS-level `register` fails (already bound)        | warn to stderr, continue |
+
+Rationale: (i) and (ii) are user config errors that need to be
+visible. (iii) is environmental - another app is holding the
+accelerator - and refusing to start because Discord has
+`Ctrl+Shift+Numpad4` would be a frustrating failure mode. Warning
+names each rejected accelerator so the user can decide.
+
+### Which process reads it
+
+Both. The daemon parses `yip.toml` at startup (for `[defaults]` and
+`[hotkeys]`) and on `yip config reload`. The one-shot path parses it
+when the daemon isn't running, so `[defaults]` applies whether yip
+is daemonized or not. New module `src/config.rs` owns the load +
+parse + tilde-expand path; both [src/main.rs](src/main.rs) and
+[src/daemon/server.rs](src/daemon/server.rs) call into it.
+
+### Open questions
+
+- Wayland portal permission UX (some compositors prompt the user the
+  first time a global-hotkey registers via the portal). Punt to
+  implementation - we'll know how disruptive it is in practice.
+- Whether tilde / `$VAR` expansion in `output` entries handles the
+  full sh-style syntax or just `~` and `$HOME`. Lean minimal: just
+  `~` and `$HOME`. Add more if users ask.
+
+### Non-goals
+
+- Per-monitor / per-app defaults (e.g. different compression on
+  battery). Premature.
+- Conditional hotkeys (only-when-fullscreen-app-is-foreground).
+  Wayland actively prevents the kind of compositor-state querying
+  that needs.
+- Profiles / multiple `[defaults]` blocks selected by env var or
+  CLI flag. Add when a real use case appears.
+- A `yip config init` / `yip config edit` helper. Manually-edited
+  TOML works; helpers can come later.
+
+---
+
 ## Cross-platform global hotkey registration
 
 **Trigger:** when the configurable-hotkey UX becomes important - roughly,
@@ -152,17 +405,16 @@ equivalent - the daemon owning a global hotkey is the only path to
 
 **Fix:** add the [`global-hotkey`](https://docs.rs/global-hotkey) crate
 (cross-platform: `RegisterHotKey` on Win32, X11 + Wayland portal on
-Linux, Cocoa on macOS). On daemon startup, read a small config (e.g.
-`$XDG_CONFIG_HOME/yip/hotkeys.toml`) mapping hotkey -> serialized
-`Cli` args; register each with `GlobalHotKeyManager`. New `DaemonMsg`
-variant `Hotkey(Cli)` routes through the same `handle_request` as a
-socket-borne `Request`. On Linux, opt-in - the compositor-exec path
-keeps working. On Windows, mandatory.
+Linux, Cocoa on macOS). On daemon startup, read the `[hotkeys]`
+section of `yip.toml` (see the user config file TODO above) mapping
+accelerator -> yip-argv string; register each with
+`GlobalHotKeyManager`. New `DaemonMsg` variant `Hotkey(Cli)` routes
+through the same `handle_request` as a socket-borne `Request`. On
+Linux, opt-in - the compositor-exec path keeps working. On Windows,
+mandatory.
 
 **Open questions to settle before implementing:**
 
-- Config format and reload story (write `yip daemon reload` to
-  re-read on demand? or watch-the-file? or restart the daemon?).
 - Wayland portal permission UX (some compositors prompt the user the
   first time a global-hotkey registers).
 - Whether the binary supports both modes simultaneously (compositor

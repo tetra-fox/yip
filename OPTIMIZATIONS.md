@@ -53,12 +53,12 @@ hardware: ryzen 9 5950x, rtx 3090 (nvidia proprietary), 3×3840×2160, hyprland 
 ## vs other linux screenshot tools
 
 | operation                                    | wayshot      | grim default | grim `-l 1` | yip one-shot | **yip daemon** |
-| -------------------------------------------- | ------------ | ------------ | ----------- | ------------- | --------------- |
-| full-desktop (3×4k stitch)                   | 2523 ± 12 ms | 2383 ± 13 ms | 886 ± 10 ms | 441 ± 9 ms    | **78 ± 9 ms**   |
-| single 4k display (`-o` / `-d`)              | 254 ± 12 ms  | 267 ± 2 ms   | 161 ± 2 ms  | 64 ± 2 ms     | **54 ± 5 ms**   |
-| region: tiny (300×200, one monitor)          | 98 ± 6 ms    | 28 ± 4 ms    | 25 ± 0 ms   | 49 ± 1 ms     | **15 ± 1 ms**   |
-| region: medium (1920×1080, one monitor)      | 127 ± 7 ms   | 76 ± 5 ms    | 59 ± 1 ms   | 59 ± 1 ms     | **15 ± 1 ms**   |
-| region: cross-seam (1600×1080, two monitors) | 407 ± 15 ms  | 301 ± 4 ms   | 118 ± 2 ms  | 308 ± 9 ms    | **15 ± 2 ms**   |
+| -------------------------------------------- | ------------ | ------------ | ----------- | ------------ | -------------- |
+| full-desktop (3×4k stitch)                   | 2523 ± 12 ms | 2383 ± 13 ms | 886 ± 10 ms | 441 ± 9 ms   | **78 ± 9 ms**  |
+| single 4k display (`-o` / `-d`)              | 254 ± 12 ms  | 267 ± 2 ms   | 161 ± 2 ms  | 64 ± 2 ms    | **54 ± 5 ms**  |
+| region: tiny (300×200, one monitor)          | 98 ± 6 ms    | 28 ± 4 ms    | 25 ± 0 ms   | 49 ± 1 ms    | **15 ± 1 ms**  |
+| region: medium (1920×1080, one monitor)      | 127 ± 7 ms   | 76 ± 5 ms    | 59 ± 1 ms   | 59 ± 1 ms    | **15 ± 1 ms**  |
+| region: cross-seam (1600×1080, two monitors) | 407 ± 15 ms  | 301 ± 4 ms   | 118 ± 2 ms  | 308 ± 9 ms   | **15 ± 2 ms**  |
 
 - **daemon stays flat at ~15 ms on all three region rows**: the region-aware output filter cuts capture to one monitor; capture and encode trade off inside. **grim and wayshot scale with pixel area and pay ~100-200 ms extra on cross-seam** (CPU crop) -- yip doesn't.
 - **yip one-shot loses to grim on small single-monitor rects** (less per-process startup) but daemon beats every tool by 5-32× on full-desktop -- the meaningful comparison for hotkey workflows.
