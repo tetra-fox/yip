@@ -14,10 +14,14 @@ pub const STDOUT_SENTINEL: &str = "-";
 /// figlet rendered on the tty `--version` path. no trailing newline so
 /// the version number can be appended to the last line at print time
 const FIGLET: &str = concat!(
-    r"   __  __(_)___",  "\n",
-    r"  / / / / / __ \", "\n",
-    r" / /_/ / / /_/ /", "\n",
-    r" \__, /_/ .___/",  "\n",
+    r"   __  __(_)___",
+    "\n",
+    r"  / / / / / __ \",
+    "\n",
+    r" / /_/ / / /_/ /",
+    "\n",
+    r" \__, /_/ .___/",
+    "\n",
     r"/____/ /_/",
 );
 
