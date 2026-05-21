@@ -726,7 +726,8 @@ mod tests {
         // path. at scale=1 the region is its own crop
         let outs = vec![info(0, 0, 1920, 1080, 1.0)];
         let cli = cli_with(Some(region(100, 100, 800, 600)), None);
-        let got = cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
+        let got =
+            cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
         assert_eq!(got.0, 0);
         assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (100, 100, 800, 600));
     }
@@ -738,7 +739,8 @@ mod tests {
         // crop is the same coordinates (this output IS the max-scale one)
         let outs = vec![info(0, 0, 1920, 1080, 2.0)];
         let cli = cli_with(Some(region(200, 200, 400, 300)), None);
-        let got = cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
+        let got =
+            cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
         assert_eq!(got.0, 0);
         assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (200, 200, 400, 300));
     }
@@ -752,7 +754,8 @@ mod tests {
         // coords
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 2.0)];
         let cli = cli_with(Some(region(500, 400, 200, 100)), None);
-        let got = cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
+        let got =
+            cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
         assert_eq!(got.0, 0);
         assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (250, 200, 100, 50));
     }

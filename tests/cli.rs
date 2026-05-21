@@ -146,9 +146,6 @@ fn rejects_malformed_region_value() {
 #[test]
 fn rejects_zero_dimension_region() {
     // Region::from_str rejects w=0 or h=0 -- clap surfaces the error
-    let out = yip()
-        .args(["-r", "0,0 0x100"])
-        .output()
-        .expect("spawn yip");
+    let out = yip().args(["-r", "0,0 0x100"]).output().expect("spawn yip");
     assert!(!out.status.success(), "expected non-zero exit");
 }
