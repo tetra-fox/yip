@@ -65,7 +65,8 @@ fn main() -> Result<()> {
         let mut capturer = capture::new_for_platform()?;
         let outputs = capturer.ready_outputs();
         let stdout = std::io::stdout();
-        capture::write_display_list(&mut stdout.lock(), &outputs)?;
+        let aligned = std::io::IsTerminal::is_terminal(&stdout);
+        capture::write_display_list(&mut stdout.lock(), &outputs, aligned)?;
         return Ok(());
     }
     // require an explicit destination. a pipe/redirect on stdout counts (it

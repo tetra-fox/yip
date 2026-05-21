@@ -33,36 +33,120 @@ pub struct OutputInfo {
     pub physical_height: u32,
 }
 
-/// render `outputs` as a tab-separated table to `writer`. backend-
-/// agnostic: takes the cross-platform [`OutputInfo`] struct, so the
-/// future Windows backend's enumeration flows through unchanged. used
-/// by `yip --list-displays`. columns: index, name, logical position,
-/// logical size, scale factor (physical/logical)
+/// render `outputs` as a table to `writer`. backend-agnostic: takes
+/// the cross-platform [`OutputInfo`] struct, so the future Windows
+/// backend's enumeration flows through unchanged. used by
+/// `yip --list-displays`. columns: index, name, logical position,
+/// logical size, scale factor (physical/logical).
+///
+/// when `aligned` is false, columns are tab-separated (cut/awk-
+/// friendly for pipes). when true, columns are space-padded to the
+/// widest cell per column (readable on a tty). the caller decides
+/// based on whether stdout is a terminal
 pub fn write_display_list<W: std::io::Write>(
     writer: &mut W,
     outputs: &[OutputInfo],
+    aligned: bool,
 ) -> std::io::Result<()> {
-    writeln!(writer, "index\tname\tposition\tlogical\tscale")?;
-    for (i, o) in outputs.iter().enumerate() {
-        let name = o.name.as_deref().unwrap_or("?");
-        let scale = if o.logical_width > 0 {
-            (o.physical_width as f64) / (o.logical_width as f64)
-        } else {
-            1.0
-        };
-        writeln!(
-            writer,
-            "{i}\t{name}\t{lx},{ly}\t{lw}x{lh}\t{scale:.3}",
-            i = i,
-            name = name,
-            lx = o.logical_x,
-            ly = o.logical_y,
-            lw = o.logical_width,
-            lh = o.logical_height,
-            scale = scale,
-        )?;
+    let headers = ["index", "name", "position", "logical", "scale"];
+    let rows: Vec<[String; 5]> = outputs
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let scale = if o.logical_width > 0 {
+                (o.physical_width as f64) / (o.logical_width as f64)
+            } else {
+                1.0
+            };
+            [
+                i.to_string(),
+                o.name.as_deref().unwrap_or("?").to_string(),
+                format!("{},{}", o.logical_x, o.logical_y),
+                format!("{}x{}", o.logical_width, o.logical_height),
+                format!("{scale:.3}"),
+            ]
+        })
+        .collect();
+    if aligned {
+        let mut widths = headers.map(str::len);
+        for row in &rows {
+            for (w, cell) in widths.iter_mut().zip(row) {
+                *w = (*w).max(cell.len());
+            }
+        }
+        // trailing column unpadded so there's no rightward whitespace
+        write_row(writer, &headers, &widths)?;
+        for row in &rows {
+            let cells: [&str; 5] = std::array::from_fn(|i| row[i].as_str());
+            write_row(writer, &cells, &widths)?;
+        }
+    } else {
+        writeln!(writer, "{}", headers.join("\t"))?;
+        for row in &rows {
+            writeln!(writer, "{}", row.join("\t"))?;
+        }
     }
     Ok(())
+}
+
+fn write_row<W: std::io::Write>(
+    writer: &mut W,
+    cells: &[&str; 5],
+    widths: &[usize; 5],
+) -> std::io::Result<()> {
+    for i in 0..4 {
+        write!(writer, "{:<w$}  ", cells[i], w = widths[i])?;
+    }
+    writeln!(writer, "{}", cells[4])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn out(name: &str, lx: i32, ly: i32, lw: i32, lh: i32, pw: u32, ph: u32) -> OutputInfo {
+        OutputInfo {
+            id: 0,
+            name: Some(name.into()),
+            logical_x: lx,
+            logical_y: ly,
+            logical_width: lw,
+            logical_height: lh,
+            physical_width: pw,
+            physical_height: ph,
+        }
+    }
+
+    #[test]
+    fn aligned_pads_to_widest_cell_per_column() {
+        let outputs = vec![
+            out("DP-1", 0, 0, 2304, 1296, 3840, 2160),
+            out("HDMI-A-3", 2304, 0, 2304, 1296, 3840, 2160),
+        ];
+        let mut buf = Vec::new();
+        write_display_list(&mut buf, &outputs, true).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        // name column widens to "HDMI-A-3" (8 chars); position to "2304,0" (6)
+        assert_eq!(
+            s,
+            "index  name      position  logical    scale\n\
+             0      DP-1      0,0       2304x1296  1.667\n\
+             1      HDMI-A-3  2304,0    2304x1296  1.667\n"
+        );
+    }
+
+    #[test]
+    fn unaligned_emits_tabs_for_pipes() {
+        let outputs = vec![out("DP-1", 0, 0, 2304, 1296, 3840, 2160)];
+        let mut buf = Vec::new();
+        write_display_list(&mut buf, &outputs, false).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        assert_eq!(
+            s,
+            "index\tname\tposition\tlogical\tscale\n\
+             0\tDP-1\t0,0\t2304x1296\t1.667\n"
+        );
+    }
 }
 
 /// backend-neutral toplevel metadata. populated only when the platform
