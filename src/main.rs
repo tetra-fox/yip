@@ -52,6 +52,10 @@ fn main() -> Result<()> {
     }
 
     let mut cli = Cli::parse_from(argv);
+    if cli.version {
+        cli::print_version();
+        return Ok(());
+    }
     if let Some(shell) = cli.completions {
         emit_completions(shell);
         return Ok(());

@@ -1,16 +1,6 @@
-<div align="right"><sub><i>yea, its prettyfast</i></sub></div>
-
 # yip
 
 a screen capture utility that uses your graphics processor for graphics work. selection stays smooth on multi-4k, the picker respects fractional scale, and capture across displays works correctly under mixed dpi.
-
-**Y**o, **I**mage **P**icture
-
-**Y**our **I**mages **P**romptly
-
-**Y**eah, **I**nstant **P**ictures
-
-**Y**ip **I**sn't **P**rintscreen
 
 ## features
 

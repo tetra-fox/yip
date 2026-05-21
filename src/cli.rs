@@ -11,11 +11,57 @@ use crate::capture::OutputInfo;
 /// because clap's `-o <PATH>` arg is the natural place to express it
 pub const STDOUT_SENTINEL: &str = "-";
 
+/// figlet rendered on the tty `--version` path. no trailing newline so
+/// the version number can be appended to the last line at print time
+const FIGLET: &str = concat!(
+    r"   __  __(_)___",  "\n",
+    r"  / / / / / __ \", "\n",
+    r" / /_/ / / /_/ /", "\n",
+    r" \__, /_/ .___/",  "\n",
+    r"/____/ /_/",
+);
+
+/// silly backronym taglines, one picked per --version invocation
+const TAGLINES: &[&str] = &[
+    "yo, image picture",
+    "your images promptly",
+    "yeah, instant pictures",
+    "yip isn't printscreen",
+    "yea, its prettyfast",
+];
+
+/// custom `--version` handler. tty: figlet with the version number on
+/// the last line and an italic random tagline below. non-tty: the
+/// standard `<name> <version>` so piped/scripted callers get something
+/// parseable. clap's built-in `--version` doesn't give us this much
+/// layout control, so it's disabled and we route through here instead
+pub fn print_version() {
+    let stdout = std::io::stdout();
+    if !std::io::IsTerminal::is_terminal(&stdout) {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    // wall-clock nanos as the entropy source; five buckets and human-paced
+    // --version calls give plenty of variety without dragging in rand
+    let idx = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as usize)
+        .unwrap_or(0)
+        % TAGLINES.len();
+    let tagline = TAGLINES[idx];
+    println!(
+        "{FIGLET}       {}\n\n\x1b[3m{tagline}\x1b[0m",
+        env!("CARGO_PKG_VERSION"),
+    );
+}
+
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
 #[command(
-    // `version` and `about` default to CARGO_PKG_VERSION /
-    // CARGO_PKG_DESCRIPTION -- see Cargo.toml's `[package]` block
-    version,
+    // `about` defaults to CARGO_PKG_DESCRIPTION -- see Cargo.toml's
+    // `[package]` block. clap's auto `--version` is disabled in favor
+    // of a custom flag (see `version` field) routed through
+    // [`print_version`] so we can lay the figlet out the way we want
+    disable_version_flag = true,
     about,
     after_help = concat!(
         "Run `", env!("CARGO_PKG_NAME"),
@@ -187,6 +233,16 @@ pub struct Cli {
     #[arg(long, exclusive = true)]
     #[serde(skip)]
     pub list_displays: bool,
+
+    /// print version info and exit
+    ///
+    /// tty path renders a figlet banner with the version inline and a
+    /// random italic tagline; piped/redirected stdout prints the bare
+    /// `yip <version>` instead. clap's built-in version flag is
+    /// disabled in favor of this so we can control the layout
+    #[arg(short = 'V', long = "version", exclusive = true)]
+    #[serde(skip)]
+    pub version: bool,
 
     /// coordinate space the user asked for on the picker flag. derived
     /// state populated by `pipeline::normalize_region` after outputs are

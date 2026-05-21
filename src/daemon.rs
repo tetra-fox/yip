@@ -154,6 +154,7 @@ mod tests {
             verbose: 0,
             completions: None,
             list_displays: false,
+            version: false,
             picker_space: Default::default(),
         }
     }
