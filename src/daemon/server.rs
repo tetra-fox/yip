@@ -7,7 +7,8 @@ use anyhow::Result;
 use crate::capture::Capturer;
 use crate::gpu::{Prewarmed, start_prewarm};
 use crate::image::{
-    Destination, Picture, copy_to_clipboard, output_summary, set_clipboard_image, write_outputs,
+    Destination, EncodeSettings, Picture, copy_to_clipboard, output_summary, set_clipboard_image,
+    write_outputs,
 };
 
 use super::transport;
@@ -38,10 +39,10 @@ struct DaemonApp {
 
 impl DaemonApp {
     fn handle_request(&mut self, mut req: Request) -> Response {
-        #[cfg(awrf_prof)]
+        #[cfg(yip_prof)]
         let t0 = std::time::Instant::now();
         let outputs = self.capturer.ready_outputs();
-        #[cfg(awrf_prof)]
+        #[cfg(yip_prof)]
         let t1 = std::time::Instant::now();
         // fold -r (logical) / -R (physical) into a single physical-space
         // region on req.cli.region. mirrors what main() does for one-shot
@@ -55,13 +56,13 @@ impl DaemonApp {
             &outputs,
             None,
         );
-        #[cfg(awrf_prof)]
+        #[cfg(yip_prof)]
         let t2 = std::time::Instant::now();
         let resp = match cap {
             Ok(Some(pic)) => self.write_picture(
                 &pic,
                 Destination::from_cli(&req.cli).as_ref(),
-                req.cli.compression,
+                EncodeSettings::from_cli(&req.cli),
                 req.cli.clipboard,
             ),
             // picker cancellation -- exit code 1, matching the one-shot path
@@ -72,7 +73,7 @@ impl DaemonApp {
             },
             Err(e) => Response::err(e.to_string()),
         };
-        #[cfg(awrf_prof)]
+        #[cfg(yip_prof)]
         {
             let t3 = std::time::Instant::now();
             use crate::prof::ms;
@@ -87,18 +88,18 @@ impl DaemonApp {
         resp
     }
 
-    /// PNG write + optional clipboard set, building the IPC response. uses
-    /// the warmed `arboard::Clipboard` when available so per-request
+    /// encode write + optional clipboard set, building the IPC response.
+    /// uses the warmed `arboard::Clipboard` when available so per-request
     /// clipboard sets skip the wayland-probe cost of `Clipboard::new()`
     fn write_picture(
         &mut self,
         picture: &Picture,
         dest: Option<&Destination>,
-        compression: crate::cli::Compression,
+        settings: EncodeSettings,
         clipboard: bool,
     ) -> Response {
         let mut stdout_bytes: Vec<u8> = Vec::new();
-        if let Err(e) = write_outputs(picture, dest, compression, &mut stdout_bytes) {
+        if let Err(e) = write_outputs(picture, dest, settings, &mut stdout_bytes) {
             return Response::err(e.to_string());
         }
         if clipboard && let Err(e) = self.set_clipboard(picture) {
@@ -240,7 +241,7 @@ fn install_shutdown_signals(_tx: Sender<DaemonMsg>) -> Result<()> {
 pub fn run() -> Result<()> {
     // daemon has no -v on its own argv (clients pass -v on the request
     // side and read their own client-local tracing). 0 keeps the daemon
-    // quiet by default; `RUST_LOG=awrf=debug awrf daemon` overrides for
+    // quiet by default; `RUST_LOG=yip=debug yip daemon` overrides for
     // operators tailing the daemon's terminal
     crate::log::init(0);
 

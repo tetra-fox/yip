@@ -1,4 +1,4 @@
-# awrf follow-ups
+# yip follow-ups
 
 Deferred work with concrete trigger conditions. Not a wishlist.
 
@@ -80,12 +80,12 @@ one call. fd lifetime / cleanup-on-error is handled by wgpu-hal.
 bumps, raw-window-handle, surface API tweaks). Budget time for those, not
 just the dmabuf swap.
 
-**Validation:** `AWRF_DEBUG=1 ./target/release/awrf -r` should
+**Validation:** `YIP_DEBUG=1 ./target/release/yip -r` should
 still report sub-10ms dmabuf capture on the 3× 4K Hyprland setup.
 
 ---
 
-## Let the daemon own clipboard contents past `awrf -c`'s exit
+## Let the daemon own clipboard contents past `yip -c`'s exit
 
 **Trigger:** when the wl-clip-persist dependency feels worth shedding,
 or when a user reports clipboard data dying despite `wl-clip-persist`
@@ -101,7 +101,7 @@ either (a) the process exits, (b) the data source receives
 
 For long-lived processes with **text** data, the thread persists fine
 for the process's lifetime, confirmed via a 30-second standalone test.
-For **image** data inside the awrf daemon, persistence is fragile:
+For **image** data inside the yip daemon, persistence is fragile:
 common `wl-paste --type image/png --watch` consumers (clipse,
 similar history managers) read the 5.4 MB PNG, close the pipe early,
 and `io::copy` errors out. arboard's thread then destroys its data
@@ -115,8 +115,8 @@ doesn't actually persist images on a typical user setup.
 uses: fork+exec a separate child process per clipboard set that
 blocks in `Clipboard::new()?.set().wait().image(...)` until another app
 overwrites. Each set spawns a fresh child; the child outlives both the
-daemon request and the dispatching `awrf` client. The child probably
-wants to be a hidden `awrf clipboard-serve` subcommand the daemon
+daemon request and the dispatching `yip` client. The child probably
+wants to be a hidden `yip clipboard-serve` subcommand the daemon
 execs, so the binary set stays one file.
 
 **Open: fork+exec semantics under the multi-threaded daemon.** Plain
@@ -139,21 +139,21 @@ work above replaces that path, not extends it.
 ## Cross-platform global hotkey registration
 
 **Trigger:** when the configurable-hotkey UX becomes important - roughly,
-when there's more than a handful of users wanting "set up awrf once,
+when there's more than a handful of users wanting "set up yip once,
 hotkey works everywhere," OR when the Windows port lands (Win32 has no
 "WM-exec-on-keypress" model; hotkey delivery there requires a long-lived
 process with a message loop, which is exactly what the daemon is).
 
 **Why:** Linux users today bind hotkeys via their compositor's exec
-config (Hyprland: `bind = ..., exec, awrf -r -c`). Workable, but
+config (Hyprland: `bind = ..., exec, yip -r -c`). Workable, but
 per-compositor, per-user, and easy to forget. Windows users have nothing
 equivalent - the daemon owning a global hotkey is the only path to
-"install awrf -> hotkey works."
+"install yip -> hotkey works."
 
 **Fix:** add the [`global-hotkey`](https://docs.rs/global-hotkey) crate
 (cross-platform: `RegisterHotKey` on Win32, X11 + Wayland portal on
 Linux, Cocoa on macOS). On daemon startup, read a small config (e.g.
-`$XDG_CONFIG_HOME/awrf/hotkeys.toml`) mapping hotkey -> serialized
+`$XDG_CONFIG_HOME/yip/hotkeys.toml`) mapping hotkey -> serialized
 `Cli` args; register each with `GlobalHotKeyManager`. New `DaemonMsg`
 variant `Hotkey(Cli)` routes through the same `handle_request` as a
 socket-borne `Request`. On Linux, opt-in - the compositor-exec path
@@ -161,7 +161,7 @@ keeps working. On Windows, mandatory.
 
 **Open questions to settle before implementing:**
 
-- Config format and reload story (write `awrf daemon reload` to
+- Config format and reload story (write `yip daemon reload` to
   re-read on demand? or watch-the-file? or restart the daemon?).
 - Wayland portal permission UX (some compositors prompt the user the
   first time a global-hotkey registers).
@@ -173,7 +173,7 @@ keeps working. On Windows, mandatory.
 
 ## Install the daemon as a Windows service
 
-**Trigger:** Windows port lands. Not blocking - the current `awrf
+**Trigger:** Windows port lands. Not blocking - the current `yip
 daemon` foreground-process model works on Windows too - but it's not what
 Windows users expect.
 
@@ -186,7 +186,7 @@ call broken.
 
 **Fix:** add a `[target.'cfg(windows)'.dependencies]` entry for the
 [`windows-service`](https://docs.rs/windows-service) crate. Expose
-`awrf daemon install` / `daemon uninstall` / `daemon start` /
+`yip daemon install` / `daemon uninstall` / `daemon start` /
 `daemon stop` subcommands on Windows that wrap the SCM APIs; the daemon
 itself dispatches through `service_dispatcher::start` instead of the
 current `run()`. Linux path stays unchanged (still a foreground process,
@@ -202,9 +202,9 @@ cleanly onto our existing `run()` + main-loop shape.
 
 ---
 
-## Ship `awrf-pick` as a slurp-compatible binary
+## Ship `yip-pick` as a slurp-compatible binary
 
-**Trigger:** any time after `awrf` 0.1 ships. Probably the
+**Trigger:** any time after `yip` 0.1 ships. Probably the
 highest-leverage adoption move available — turns every existing
 `slurp | grim`, `slurp | wf-recorder`, `slurp | satty`, OCR-tool
 pipeline into a one-binary-name swap instead of a "rewrite against
@@ -213,7 +213,7 @@ our crate" ask.
 **Why:** the slurp ecosystem doesn't consume slurp as a library —
 there is no libslurp. Every downstream tool shells out and parses
 `X,Y WxH`. So the correct first unit of adoption is a drop-in binary,
-not a crate. The `libawrf-pick` library question waits until a
+not a crate. The `libyip-pick` library question waits until a
 downstream consumer wants the captured _texture_, not just coords.
 
 **Shape:** second `[[bin]]` in this crate. Reuses the existing
@@ -223,7 +223,7 @@ wayland/wgpu code.
 
 **CLI surface (slurp-compatible where it matters):**
 
-- bare `awrf-pick` → prints `X,Y WxH` on stdout, slurp's default
+- bare `yip-pick` → prints `X,Y WxH` on stdout, slurp's default
   format
 - `-f FORMAT` → custom format string, slurp's `%x %y %w %h %o %l`
   syntax
@@ -231,15 +231,51 @@ wayland/wgpu code.
   the Space-to-snap path already in `picker/app.rs`)
 - exit 0 on selection, 1 on cancel — match slurp
 
-**Coord-space default settled (2026-05-20):** awrf's `-r` is logical
+**Coord-space default settled (2026-05-20):** yip's `-r` is logical
 (slurp-compatible "X,Y WxH"); `-R` opts into physical pixels at
 max-scale for precision. picker tooltip follows whichever flag
-invoked it. `awrf-pick`'s default should therefore be logical too --
-mirroring `-r` so `awrf-pick | awrf -r -` is the natural pipeline --
+invoked it. `yip-pick`'s default should therefore be logical too --
+mirroring `-r` so `yip-pick | yip -r -` is the natural pipeline --
 with `--physical` to mirror `-R`.
 
 **Out of scope:** capture, file/clipboard output, anything beyond
-coords. Those are `awrf`'s job. `awrf-pick` stays a selector.
+coords. Those are `yip`'s job. `yip-pick` stays a selector.
+
+---
+
+## Phase 2 image encoders — done (2026-05-20)
+
+Phase 1 (jpeg, pnm, qoi, lossless-webp) shipped first. Phase 2 landed
+as two passes:
+
+- **2a** added cargo features `mozjpeg` (~10-15% smaller JPEGs at the
+  same visual quality) and `libwebp` (unlocks lossy WebP). Both crates
+  vendor + statically link, no nix runtime libs added.
+- **2b** added cargo features `avif` (via `image`'s `avif` feature ->
+  `ravif`/`rav1e`, pure Rust, slow encode but no system dep) and `jxl`
+  (via `jpegxl-rs` -> `libjxl`, the only system-lib dep added in the
+  whole encoder set, wired into [package.nix](package.nix) buildInputs
+  and [flake.nix](flake.nix) LD_LIBRARY_PATH).
+
+All four features are in the **default** feature set, so `cargo
+install yip` and the nix package ship the same encoder matrix.
+`--no-default-features` is the slim build (png + image-crate JPEG +
+pnm + qoi + lossless-only webp; avif and jxl error at runtime). The
+default-on choice came after profiling a clean build: the encoder
+crates land off the critical path (wgpu-core blocks the yip link, not
+the encoder deps), so making them default cost ~0 wall-clock build
+time.
+
+**Per-encoder tuning is still single-knob.** The `-q / --quality` flag
+maps to whatever each encoder calls "quality": JPEG/WebP/AVIF
+straight-through 0-100, JXL via libjxl's own
+`JxlEncoderDistanceFromQuality` conversion. If users ask for finer
+control (`--avif-speed`, `--jxl-effort`, mozjpeg progressive vs
+baseline), add per-encoder flags then. Don't pre-design.
+
+**Out of scope:** GIF (animated is the only interesting case, covered
+under screen recording's animated-stills note). BMP, TIFF, TGA --
+real-world relevance for screenshots is essentially zero.
 
 ---
 
@@ -249,7 +285,7 @@ coords. Those are `awrf`'s job. `awrf-pick` stays a selector.
 videos instead of still screenshots.
 
 **Why:** The current capture path is one-shot only. Adding video lets the
-same `awrf`-from-hotkey flow produce a screencast when the user wants one,
+same `yip`-from-hotkey flow produce a screencast when the user wants one,
 without reaching for a second tool.
 
 Design was walked end-to-end via /grill-me; the below is the resolved
@@ -257,18 +293,18 @@ plan, not a sketch.
 
 ### CLI surface
 
-A new subcommand `awrf rec` parallel to `awrf daemon`. Recording has its
+A new subcommand `yip rec` parallel to `yip daemon`. Recording has its
 own flag namespace so the screenshot CLI's help text stays unpolluted and
 the (largely different) output semantics — video file, not PNG, no
 clipboard, longer-lived process — don't have to coexist with screenshot
 flags.
 
 ```shell
-awrf rec -o PATH                   # picker mode (default)
-awrf rec -o PATH --fullscreen      # cursor's monitor, no picker
-awrf rec -o PATH -d N              # monitor N, no picker
-awrf rec -o PATH -r "X,Y WxH"      # explicit region (must fit single monitor)
-awrf rec -o PATH -r                # explicit picker (= bare default)
+yip rec -o PATH                   # picker mode (default)
+yip rec -o PATH --fullscreen      # cursor's monitor, no picker
+yip rec -o PATH -d N              # monitor N, no picker
+yip rec -o PATH -r "X,Y WxH"      # explicit region (must fit single monitor)
+yip rec -o PATH -r                # explicit picker (= bare default)
 ```
 
 Modifiers: `--fps N` (default 60), `--encoder vaapi|nvenc|software|auto`
@@ -287,6 +323,12 @@ Modifiers: `--fps N` (default 60), `--encoder vaapi|nvenc|software|auto`
 
 - Default: H.265 in MP4. `--format` flag deferred; v1 ships MP4/H.265
   only.
+- Animated still-image formats (animated WebP, APNG) are an option for
+  short clips where MP4 is overkill. WebP-animated needs `libwebp`
+  (same dep as phase-2 lossy WebP for screenshots, so they pair).
+  APNG is just multi-IDAT PNG and could ride mtpng with frame chunks.
+  Out of scope for v1 but the recording pipeline should keep the
+  encoder layer pluggable so adding these is mechanical.
 - Encoder auto-probe order: **VA-API → NVENC → libx265**. VA-API is the
   cross-vendor Linux standard, NVENC is NVIDIA-only, libx265 is the
   always-available fallback. Quality difference between hardware
@@ -365,7 +407,7 @@ Phases:
 
 #### Single-monitor fullscreen special case
 
-`awrf rec --fullscreen` (or `-d N` on a single-monitor box, or any case
+`yip rec --fullscreen` (or `-d N` on a single-monitor box, or any case
 where the region covers the entire output) has no outside-region space
 for the border surfaces or the floating UI. Behavior:
 
@@ -396,7 +438,7 @@ after = save what's been written.
 
 ### Architecture
 
-- **Process model: standalone.** `awrf rec` runs in its own process; the
+- **Process model: standalone.** `yip rec` runs in its own process; the
   daemon stays screenshot-only. Recording's long-lived stateful loop
   doesn't fit the daemon's one-shot request/response IPC, and the
   ~30–80ms wgpu cold start is round-off error against a seconds-to-
@@ -456,7 +498,7 @@ after = save what's been written.
 - **Disk full**: same code path as any encoder error — finalize, exit.
   No upfront `statvfs` check; disk pressure is dynamic and the recovery
   path handles it correctly anyway.
-- **Crash during recording** (awrf segfault / SIGKILL): file is left
+- **Crash during recording** (yip segfault / SIGKILL): file is left
   without a trailer, most players won't open it. Punt to v1.1; possibly
   fragmented-MP4 mode or a sidecar index file.
 - **Capture monitor unplugged mid-recording**: same as encoder failure
@@ -507,12 +549,12 @@ Native runner per target. No cross-compile from a single runner — each
 binary builds on its actual deploy OS so platform-specific linker /
 runtime issues surface in CI, not at user-install time.
 
-| runner             | target                       | archive                                         |
-| ------------------ | ---------------------------- | ----------------------------------------------- |
-| `ubuntu-latest`    | `x86_64-unknown-linux-musl`  | `awrf-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`  |
-| `ubuntu-24.04-arm` | `aarch64-unknown-linux-musl` | `awrf-vX.Y.Z-aarch64-unknown-linux-musl.tar.xz` |
-| `windows-latest`   | `x86_64-pc-windows-msvc`     | `awrf-vX.Y.Z-x86_64-pc-windows-msvc.zip`        |
-| `windows-latest`   | `aarch64-pc-windows-msvc`    | `awrf-vX.Y.Z-aarch64-pc-windows-msvc.zip`       |
+| runner             | target                       | archive                                        |
+| ------------------ | ---------------------------- | ---------------------------------------------- |
+| `ubuntu-latest`    | `x86_64-unknown-linux-musl`  | `yip-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`  |
+| `ubuntu-24.04-arm` | `aarch64-unknown-linux-musl` | `yip-vX.Y.Z-aarch64-unknown-linux-musl.tar.xz` |
+| `windows-latest`   | `x86_64-pc-windows-msvc`     | `yip-vX.Y.Z-x86_64-pc-windows-msvc.zip`        |
+| `windows-latest`   | `aarch64-pc-windows-msvc`    | `yip-vX.Y.Z-aarch64-pc-windows-msvc.zip`       |
 
 The `aarch64-pc-windows-msvc` target cross-compiles from the
 x86_64 Windows runner via `rustup target add` — Windows-on-ARM
@@ -520,7 +562,7 @@ runners exist but are slower and the cross is well-supported by the
 MSVC linker.
 
 Linux targets use musl libc for self-contained binaries. Note that
-awrf still dynamically links libwayland-client, libgbm, libvulkan,
+yip still dynamically links libwayland-client, libgbm, libvulkan,
 and libxkbcommon at runtime — "static everything" was never on the
 table for a Wayland app — but musl libc means the binary doesn't
 depend on the user's glibc version, runs on Alpine, and survives
@@ -532,10 +574,10 @@ pure churn.
 
 ### Asset contract
 
-- Archive: `awrf-v<VERSION>-<TARGET_TRIPLE>.tar.xz` (Linux) /
+- Archive: `yip-v<VERSION>-<TARGET_TRIPLE>.tar.xz` (Linux) /
   `.zip` (Windows). Target triple is the rustc target verbatim
   (the self-updater's default matcher relies on this).
-- Archive contents: just the `awrf` binary. LICENSE and README
+- Archive contents: just the `yip` binary. LICENSE and README
   live in the repo; no need to duplicate them per-archive.
 - `checksums.txt`: one line per archive, format `<sha256>  <filename>`
   (two-space separator, matches `sha256sum` output). Uploaded as a
@@ -554,7 +596,7 @@ for the draft release with auto-generated notes). Adaptations needed:
 1. **Drop the macOS matrix entries + the universal-binary job.**
    No macOS backend yet.
 2. **Switch `artifact:` naming from friendly names** (`nowplaying-linux-amd64`)
-   **to target-triple format** (`awrf-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`)
+   **to target-triple format** (`yip-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`)
    per the updater contract above.
 3. **Add archive step per OS** between build and upload:
    `tar -cJf <archive>.tar.xz <binary>` on Linux,
@@ -583,7 +625,7 @@ on Linux runners — that step carries over unchanged.
 
 ---
 
-## Self-updater (`awrf update` subcommand)
+## Self-updater (`yip update` subcommand)
 
 **Trigger:** Windows backend lands, AND the release-workflow TODO above
 has shipped. A self-updater on a Linux-only tool is half-useful —
@@ -603,26 +645,26 @@ plan.
 ### Subcommand surface
 
 ```shell
-awrf update                        # check + install latest stable
-awrf update --pre                  # include pre-releases
-awrf update --version vX.Y.Z       # pin / downgrade
-awrf update --check                # exit 0 if already latest, 1 if newer exists; no install
+yip update                        # check + install latest stable
+yip update --pre                  # include pre-releases
+yip update --version vX.Y.Z       # pin / downgrade
+yip update --check                # exit 0 if already latest, 1 if newer exists; no install
 ```
 
 Mirrors the existing flag style in [src/cli.rs](src/cli.rs). The
 subcommand is dispatched pre-clap in [src/main.rs](src/main.rs) the
-same way `awrf daemon` already is, so the existing `-r` / `-d` / `-o`
+same way `yip daemon` already is, so the existing `-r` / `-d` / `-o`
 grammar stays untouched.
 
 ### Source + asset convention
 
-GitHub Releases on the awrf repo. Each release ships the four archives
+GitHub Releases on the yip repo. Each release ships the four archives
 the release-workflow TODO above defines:
 
-- `awrf-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`
-- `awrf-vX.Y.Z-aarch64-unknown-linux-musl.tar.xz`
-- `awrf-vX.Y.Z-x86_64-pc-windows-msvc.zip`
-- `awrf-vX.Y.Z-aarch64-pc-windows-msvc.zip`
+- `yip-vX.Y.Z-x86_64-unknown-linux-musl.tar.xz`
+- `yip-vX.Y.Z-aarch64-unknown-linux-musl.tar.xz`
+- `yip-vX.Y.Z-x86_64-pc-windows-msvc.zip`
+- `yip-vX.Y.Z-aarch64-pc-windows-msvc.zip`
 
 Plus a `checksums.txt` listing sha256 + filename for every asset.
 
@@ -659,8 +701,8 @@ hint naming the likely cause:
 - root-owned in `/usr/bin` or `/usr/local/bin` → "installed via your
   package manager; update through it"
 - under `~/.cargo/bin` → "installed via cargo; `cargo install --force
-awrf` to update"
-- otherwise → "the awrf binary at $PATH is not writable; chmod or move
+yip` to update"
+- otherwise → "the yip binary at $PATH is not writable; chmod or move
   it before updating"
 
 No path heuristic deny-list. Writability is the actual constraint;
@@ -668,15 +710,15 @@ hinting based on the path is just to give the right next-step advice.
 
 ### Post-update behavior
 
-After a successful swap: print `awrf: updated to vX.Y.Z` on stderr and
+After a successful swap: print `yip: updated to vX.Y.Z` on stderr and
 exit 0. Do **not** auto-restart the daemon. If a daemon is running, it
 keeps using the in-memory image of the old binary until the user
-restarts it; print a second stderr line noting this (`awrf-daemon is
+restarts it; print a second stderr line noting this (`yip-daemon is
 running at PID N; restart it for the update to take effect`) when the
 socket at [src/daemon/transport/](src/daemon/transport/) responds.
 
 Rationale: the daemon is a long-lived process the user explicitly
-launched. Killing it from `awrf update` would surprise users who had
+launched. Killing it from `yip update` would surprise users who had
 unsaved hint-cached captures (`DaemonApp::cached`) or active picker
 sessions. Telling them to restart is honest.
 

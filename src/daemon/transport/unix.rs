@@ -24,7 +24,7 @@ fn endpoint_path() -> PathBuf {
 }
 
 /// human-readable endpoint identifier, for log lines like
-/// `awrf-daemon: listening on /run/user/1000/awrf.sock`
+/// `yip-daemon: listening on /run/user/1000/yip.sock`
 pub(crate) fn endpoint_display() -> String {
     endpoint_path().display().to_string()
 }

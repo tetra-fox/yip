@@ -191,15 +191,15 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
 }
 
 /// project `state.current_corners()` through the rect-slide animator.
-/// in window mode this returns the eased-in-progress rect (and starts
-/// or rebases a tween as the target shifts); in drag mode it passes
-/// through unchanged and clears any leftover tween from a prior
-/// window-mode session
+/// in window / display mode this returns the eased-in-progress rect
+/// (and starts or rebases a tween as the target shifts); in drag mode
+/// it passes through unchanged and clears any leftover tween from a
+/// prior snap-mode session
 fn animated_corners(state: &mut PickerState) -> Option<Corners> {
     let target = state.current_corners();
-    if state.mode != PickerMode::Window {
+    if state.mode == PickerMode::Drag {
         // clear any in-flight tween; reset last-shown so re-entering
-        // window mode snaps to the first hovered window instead of
+        // a snap mode starts fresh on the first hovered rect instead of
         // animating from wherever the drag rect happened to be
         state.tween = None;
         state.last_window_corners = None;
@@ -519,6 +519,9 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
         PickerKey::Escape => {
             // esc backs out one level:
             //   Window mode      -> return to idle Drag mode.
+            //   Display mode     -> exit the picker. -D is its own entry
+            //                      point; there's no parent mode to back
+            //                      out to
             //   active drag      -> drop the in-progress selection (try again).
             //   idle Drag mode   -> exit the picker
             match state.mode {
@@ -528,6 +531,7 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
                     update_uniforms_and_redraw(state);
                     PickerOutcome::Continue
                 }
+                PickerMode::Display => PickerOutcome::Cancelled,
                 PickerMode::Drag if state.drag_start.is_some() => {
                     state.drag_start = None;
                     update_uniforms_and_redraw(state);
@@ -539,7 +543,9 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
         PickerKey::Space => {
             // toggle window-mode. First entry on a backend without a
             // toplevel source prints a one-line hint (silently degrades
-            // to per-monitor selection thereafter - still useful)
+            // to per-monitor selection thereafter - still useful).
+            // Display mode (entered via -D) is single-purpose; Space is
+            // a no-op there
             match state.mode {
                 PickerMode::Drag => {
                     if state.toplevels.is_empty() && !state.window_mode_hint_shown {
@@ -557,6 +563,7 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
                     state.mode = PickerMode::Drag;
                     state.drag_start = None;
                 }
+                PickerMode::Display => return PickerOutcome::Continue,
             }
             update_uniforms_and_redraw(state);
             PickerOutcome::Continue

@@ -1,5 +1,5 @@
 [package]
-name = "awrf"
+name = "yip"
 version = "0.1.0"
 description = "fast gpu-accelerated screen capture utility"
 license = "GPL-3.0-only"
@@ -13,6 +13,16 @@ mtpng = { version = "0.4", default-features = false, features = [
 ] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+clap_complete_nushell = "4"
+mozjpeg = { version = "0.10", optional = true }
+webp = { version = "0.3", optional = true }
+qoi = { version = "0.4", optional = true }
+ravif = { version = "0.13", default-features = false, features = [
+    "threading",
+], optional = true }
+rgb = { version = "0.8", optional = true, features = ["bytemuck"] }
+jpegxl-rs = { version = "0.11", optional = true }
 wgpu = "29"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
@@ -53,6 +63,15 @@ arboard = { version = "3", default-features = false, features = [
 # winit will host the future Windows picker backend (transparent topmost HWND).
 [target.'cfg(windows)'.dependencies]
 winit = "0.30"
+
+[features]
+default = ["jpeg", "pnm", "qoi", "webp", "avif", "jxl"]
+jpeg = ["dep:mozjpeg"]
+pnm = []
+qoi = ["dep:qoi"]
+webp = ["dep:webp"]
+avif = ["dep:ravif", "dep:rgb"]
+jxl = ["dep:jpegxl-rs"]
 
 [patch.crates-io]
 mtpng = { git = "https://github.com/tetra-fox/mtpng.git" }

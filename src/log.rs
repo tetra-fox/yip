@@ -7,7 +7,7 @@ use tracing_subscriber::EnvFilter;
 
 /// install the global tracing subscriber. precedence: if `RUST_LOG` is
 /// set the user wins (lets power users do per-module filtering like
-/// `RUST_LOG=awrf::capture=trace`); otherwise `verbosity` from the cli's
+/// `RUST_LOG=yip::capture=trace`); otherwise `verbosity` from the cli's
 /// `-v` counted flag picks the level:
 ///
 /// - 0 (default): warn  -- quiet, only warnings and errors

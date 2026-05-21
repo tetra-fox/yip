@@ -1,7 +1,7 @@
 //! ipc daemon. the server holds a long-lived capture backend and warmed
 //! wgpu state across invocations. the client forwards a parsed [`Cli`]
 //! over a [`transport`]-supplied stream and prints the daemon's
-//! stdout/stderr verbatim. manual lifecycle: start with `awrf daemon`,
+//! stdout/stderr verbatim. manual lifecycle: start with `yip daemon`,
 //! stop with SIGTERM. falls back to in-process when no daemon is
 //! reachable, so daemon-less use is unchanged
 
@@ -22,9 +22,8 @@ pub(crate) struct Request {
     pub cli: Cli,
 }
 
-/// `stdout` is `Vec<u8>` (not `String`) so the daemon can ship raw PNG bytes
-/// back when the user pipes (`awrf > foo.png` etc). summary text and
-/// errors stay in `stderr` as UTF-8
+/// `stdout` is `Vec<u8>` so the daemon can ship raw PNG bytes back when
+/// the user pipes. summary text and errors stay in `stderr` as UTF-8
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Response {
     pub exit_code: i32,
@@ -33,8 +32,6 @@ pub(crate) struct Response {
 }
 
 impl Response {
-    /// build a non-zero-exit response with the `<name>: ...` prefix and
-    /// trailing newline. callers pass the bare message body
     pub fn err(msg: impl AsRef<str>) -> Self {
         Self {
             exit_code: 1,
@@ -144,12 +141,19 @@ mod tests {
         Cli {
             region: None,
             region_physical: None,
+            interactive_logical: false,
+            interactive_physical: false,
+            interactive_display: false,
             display: None,
             output: Some(std::path::PathBuf::from("/tmp/snap.png")),
             clipboard: false,
             include_cursor: false,
             compression: crate::cli::Compression::Fast,
+            encoding: None,
+            quality: None,
             verbose: 0,
+            completions: None,
+            list_displays: false,
             picker_space: Default::default(),
         }
     }

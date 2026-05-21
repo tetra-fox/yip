@@ -35,7 +35,7 @@ specifically:
 
 why both buildInputs AND LD_LIBRARY_PATH for linked libs: `cargo build` in a nix shell produces a binary whose RUNPATH points at the would-be `nix build` install prefix (which only exists for `nix build`, not for in-shell `cargo build`), so the dynamic loader falls back to LD_LIBRARY_PATH for every NEEDED .so, linked or dlopened. buildInputs alone is not enough.
 
-the empirical test: `nix develop --command bash -c 'cargo build --release && ldd target/release/awrf | grep "not found"'` returns nothing.
+the empirical test: `nix develop --command bash -c 'cargo build --release && ldd target/release/yip | grep "not found"'` returns nothing.
 
 ## tests live with the code, move with it, stay honest
 

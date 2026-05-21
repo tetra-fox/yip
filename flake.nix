@@ -1,5 +1,5 @@
 {
-  description = "awrf - lightweight gpu-accelerated wayland screen capture";
+  description = "yip - lightweight gpu-accelerated wayland screen capture";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -32,8 +32,8 @@
         pkgs,
         system,
       }: {
-        default = self.packages.${system}.awrf;
-        awrf = pkgs.callPackage ./package.nix {};
+        default = self.packages.${system}.yip;
+        yip = pkgs.callPackage ./package.nix {};
       }
     );
 
@@ -48,7 +48,7 @@
         ];
       in {
         default = pkgs.mkShell {
-          inputsFrom = [self.packages.${system}.awrf];
+          inputsFrom = [self.packages.${system}.yip];
           packages = [
             rustToolchain
             pkgs.rust-analyzer
@@ -65,6 +65,7 @@
               zlib
               vulkan-loader
               libGL
+              libjxl
             ]
           );
         };
@@ -72,7 +73,7 @@
     );
 
     overlays.default = final: _prev: {
-      awrf = final.callPackage ./package.nix {};
+      yip = final.callPackage ./package.nix {};
     };
 
     formatter = forAllSystems ({pkgs, ...}: pkgs.nixfmt-rfc-style);

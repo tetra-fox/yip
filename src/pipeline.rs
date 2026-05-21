@@ -6,7 +6,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::capture::{Capturer, OutputCapture, OutputInfo};
-use crate::cli::{Cli, CoordinateSpace, Region, RegionArg};
+use crate::cli::{Cli, CoordinateSpace, Region};
 use crate::gpu::{Prewarmed, dmabuf_modifier_query};
 use crate::image::Picture;
 use crate::picker::stitch::{Stitch, create_stitch, gpu_stitch, gpu_stitch_to_png};
@@ -27,33 +27,34 @@ fn logical_to_physical(r: &Region, scale: f64) -> Region {
 }
 
 /// fold whichever region flag the user passed into `cli.region` in the
-/// physical coordinate space, returning the original space so the
-/// picker (when active) can report its tooltip in the same units the
-/// user typed. pipeline code downstream only sees physical-space rects
-/// and doesn't need to branch on the source flag.
+/// physical coordinate space, and set `picker_space` to whichever space
+/// the interactive flag asked for. pipeline code downstream only sees
+/// physical-space rects and doesn't need to branch on the source flag.
 ///
 /// must be called once per request, after `Capturer::ready_outputs()`
 /// returns. consumes `cli.region_physical` so the daemon's per-request
 /// re-normalization is idempotent across follow-up calls
 pub fn normalize_region(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
+    cli.picker_space = if cli.interactive_physical {
+        CoordinateSpace::Physical
+    } else {
+        CoordinateSpace::Logical
+    };
     if let Some(rp) = cli.region_physical.take() {
         cli.region = Some(rp);
-        cli.picker_space = CoordinateSpace::Physical;
         return Ok(());
     }
-    cli.picker_space = CoordinateSpace::Logical;
-    if let Some(RegionArg::Explicit(logical)) = &cli.region {
+    if let Some(logical) = &cli.region {
         let scale = OutputCapture::info_global_scale(outputs).context(
             "-r needs a uniform display scale across all outputs; use -R \
              (physical coords) on mixed-scale setups",
         )?;
-        let physical = logical_to_physical(logical, scale);
-        cli.region = Some(RegionArg::Explicit(physical));
+        cli.region = Some(logical_to_physical(logical, scale));
     }
     Ok(())
 }
 
-/// "screenshot of everything" (bare `awrf`, no flags): bounding box in
+/// "screenshot of everything" (bare `yip`, no flags): bounding box in
 /// logical coords across every display, scaled by the highest
 /// physical/logical ratio. gaps between monitors fill opaque black.
 /// `on_stitch` runs against the assembled `Stitch` and bounding corners
@@ -108,7 +109,7 @@ where
         bail!(
             "region {},{}+{}x{} doesn't intersect any display \
              (coords are physical pixels at the display's max scale; \
-             run `awrf` with no args to see what's captured)",
+             run `yip` with no args to see what's captured)",
             r.x,
             r.y,
             r.w,
@@ -225,21 +226,30 @@ pub enum SingleOutputPath {
 ///
 /// the partial-region case (`Cropped`) wins when the region doesn't cross
 /// a monitor seam: shm-capture one output then memcpy the sub-rect is
-/// cheaper than spinning up wgpu just to crop. picker mode (`-r` bare)
+/// cheaper than spinning up wgpu just to crop. picker mode (`-i` / `-I`)
 /// blocks the fast path because the picker UI itself needs wgpu
-pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Option<SingleOutputPath> {
-    // explicit -d N. picker mode (-r bare) overrides
-    if cli.display.is_some() && !matches!(cli.region, Some(RegionArg::Pick)) {
-        return cli.display.map(SingleOutputPath::Full);
+pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<SingleOutputPath>> {
+    // picker mode always goes through wgpu; cli-level conflicts prevent
+    // -i/-I from being combined with -d or an explicit region, so we just
+    // bail before considering any fast path
+    if cli.is_interactive() {
+        return Ok(None);
+    }
+    // -d carries either an index or a name; the resolver errors on an
+    // unknown name or out-of-range index, which we surface to the caller
+    if let Some(idx) = cli.display_index(outputs)? {
+        return Ok(Some(SingleOutputPath::Full(idx)));
     }
     // bare invocation, single monitor: nothing to stitch, no region to crop
-    if outputs.len() == 1 && cli.region.is_none() && cli.display.is_none() {
-        return Some(SingleOutputPath::Full(0));
+    if outputs.len() == 1 && cli.region.is_none() {
+        return Ok(Some(SingleOutputPath::Full(0)));
     }
-    let Some(RegionArg::Explicit(r)) = &cli.region else {
-        return None;
+    let Some(r) = &cli.region else {
+        return Ok(None);
     };
-    let global_scale = OutputCapture::info_global_scale(outputs)?;
+    let Some(global_scale) = OutputCapture::info_global_scale(outputs) else {
+        return Ok(None);
+    };
     // epsilon tolerates rounding from fractional scale (logical_width *
     // global_scale isn't always an exact integer)
     let approx_eq = |a: f64, b: f64| (a - b).abs() < 0.5;
@@ -253,7 +263,7 @@ pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Option<SingleOut
             && approx_eq(r.w as f64, pw)
             && approx_eq(r.h as f64, ph)
         {
-            return Some(SingleOutputPath::Full(i));
+            return Ok(Some(SingleOutputPath::Full(i)));
         }
         let inside = (r.x as f64) >= px - 0.5
             && (r.y as f64) >= py - 0.5
@@ -276,10 +286,10 @@ pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Option<SingleOut
                 w: local_w.round().max(0.0) as u32,
                 h: local_h.round().max(0.0) as u32,
             };
-            return Some(SingleOutputPath::Cropped { idx: i, crop });
+            return Ok(Some(SingleOutputPath::Cropped { idx: i, crop }));
         }
     }
-    None
+    Ok(None)
 }
 
 /// run `on_stitch` against whichever stitch the cli selected for
@@ -305,10 +315,10 @@ where
     // through to capture_region so the same value gates both the
     // pre-capture filter and the post-capture physical->logical conversion
     let (capture_set, region_scale): (Vec<OutputInfo>, Option<f64>) = match &cli.region {
-        Some(RegionArg::Explicit(r)) => match intersecting_outputs(outputs, r) {
+        Some(r) => match intersecting_outputs(outputs, r) {
             Some(filtered) if filtered.is_empty() => bail!(
                 "region \"{},{} {}x{}\" doesn't intersect any display. \
-                 run `awrf` with no args to see what's captured",
+                 run `yip` with no args to see what's captured",
                 r.x,
                 r.y,
                 r.w,
@@ -321,7 +331,7 @@ where
             }
             None => (outputs.to_vec(), None),
         },
-        _ => (outputs.to_vec(), None),
+        None => (outputs.to_vec(), None),
     };
     let captures = match cached {
         Some(c) => c,
@@ -331,8 +341,7 @@ where
         }
     };
     match &cli.region {
-        Some(RegionArg::Pick) => unreachable!("guarded above"),
-        Some(RegionArg::Explicit(r)) => {
+        Some(r) => {
             // missing mode info -> fall back to the captures' own
             // global_scale (today's behavior)
             let scale = region_scale.unwrap_or_else(|| OutputCapture::global_scale(&captures));
@@ -378,7 +387,14 @@ fn run_picker(
         }
     };
     let toplevels = capturer.enumerate_toplevels();
-    let Some(picked) = crate::picker::pick(captures, warmed, cli.picker_space, toplevels)? else {
+    let initial_mode = if cli.interactive_display {
+        crate::picker::InitialMode::Display
+    } else {
+        crate::picker::InitialMode::Region
+    };
+    let Some(picked) =
+        crate::picker::pick(captures, warmed, cli.picker_space, initial_mode, toplevels)?
+    else {
         return Ok(None);
     };
     tracing::debug!(
@@ -429,7 +445,7 @@ pub fn produce_picture(
     if outputs.is_empty() {
         bail!("no outputs available");
     }
-    match single_output_path(cli, outputs) {
+    match single_output_path(cli, outputs)? {
         Some(SingleOutputPath::Full(idx)) => {
             return produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)
                 .map(Some);
@@ -446,7 +462,7 @@ pub fn produce_picture(
         _ => {}
     }
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
-    if matches!(cli.region, Some(RegionArg::Pick)) {
+    if cli.is_interactive() {
         return match run_picker(cli, capturer, warmed, outputs, cached)? {
             None => Ok(None),
             Some(PickerCapture::Toplevel(pic)) => Ok(Some(pic)),
@@ -485,7 +501,7 @@ pub fn produce_streamed<W: std::io::Write>(
         bail!("no outputs available");
     }
     // Cropped only wins for one-shot; see produce_picture comment
-    let fast_path = match single_output_path(cli, outputs) {
+    let fast_path = match single_output_path(cli, outputs)? {
         Some(SingleOutputPath::Full(idx)) => Some((idx, None)),
         Some(SingleOutputPath::Cropped { idx, crop }) if warmed.is_none() => {
             Some((idx, Some(crop)))
@@ -503,7 +519,7 @@ pub fn produce_streamed<W: std::io::Write>(
     }
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
     let compression = cli.compression;
-    if matches!(cli.region, Some(RegionArg::Pick)) {
+    if cli.is_interactive() {
         return match run_picker(cli, capturer, warmed, outputs, cached)? {
             None => Ok(None),
             Some(PickerCapture::Toplevel(pic)) => {
@@ -612,18 +628,31 @@ mod tests {
         assert_eq!(ids(&got), vec![1920]);
     }
 
-    fn cli_with(region: Option<RegionArg>, display: Option<usize>) -> Cli {
+    fn cli_with(region: Option<Region>, display: Option<usize>) -> Cli {
         Cli {
             region,
             region_physical: None,
-            display,
+            interactive_logical: false,
+            interactive_physical: false,
+            interactive_display: false,
+            display: display.map(crate::cli::DisplaySelector::Index),
             output: None,
             clipboard: false,
             include_cursor: false,
             compression: crate::cli::Compression::Fast,
+            encoding: None,
+            quality: None,
             verbose: 0,
+            completions: None,
+            list_displays: false,
             picker_space: Default::default(),
         }
+    }
+
+    fn cli_picker(display: Option<usize>) -> Cli {
+        let mut c = cli_with(None, display);
+        c.interactive_logical = true;
+        c
     }
 
     fn full_idx(p: Option<SingleOutputPath>) -> Option<usize> {
@@ -644,41 +673,42 @@ mod tests {
     fn single_output_path_honors_d_flag() {
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
         let cli = cli_with(None, Some(1));
-        assert_eq!(full_idx(single_output_path(&cli, &outs)), Some(1));
+        assert_eq!(full_idx(single_output_path(&cli, &outs).unwrap()), Some(1));
     }
 
     #[test]
     fn single_output_path_bare_invocation_single_monitor() {
-        // bare `awrf` with one connected display should hit the shm path
+        // bare `yip` with one connected display should hit the shm path
         // (nothing to stitch). pins the prewarm-skip in main.rs against
         // a regression
         let outs = vec![info(0, 0, 1920, 1080, 1.0)];
         let cli = cli_with(None, None);
-        assert_eq!(full_idx(single_output_path(&cli, &outs)), Some(0));
+        assert_eq!(full_idx(single_output_path(&cli, &outs).unwrap()), Some(0));
     }
 
     #[test]
     fn single_output_path_bare_invocation_multi_monitor_falls_through() {
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
         let cli = cli_with(None, None);
-        assert!(single_output_path(&cli, &outs).is_none());
+        assert!(single_output_path(&cli, &outs).unwrap().is_none());
     }
 
     #[test]
-    fn single_output_path_picker_overrides_d_flag() {
-        // -d N + -r (bare/pick) means picker; the cli validation forbids
-        // -d + explicit -r but bare -r passes through, and picker mode must
-        // not short-circuit to a single output
+    fn single_output_path_picker_blocks_fast_path() {
+        // picker mode (-i / -I) always goes through wgpu, even on a
+        // single-monitor desktop where the bare-invocation fast path
+        // would otherwise fire. cli-level conflicts forbid -i with -d,
+        // so the picker-with-display case can't reach this function
         let outs = vec![info(0, 0, 1920, 1080, 1.0)];
-        let cli = cli_with(Some(RegionArg::Pick), Some(0));
-        assert!(single_output_path(&cli, &outs).is_none());
+        let cli = cli_picker(None);
+        assert!(single_output_path(&cli, &outs).unwrap().is_none());
     }
 
     #[test]
     fn single_output_path_region_equals_one_output_at_scale_1() {
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
-        let cli = cli_with(Some(RegionArg::Explicit(region(1920, 0, 1920, 1080))), None);
-        assert_eq!(full_idx(single_output_path(&cli, &outs)), Some(1));
+        let cli = cli_with(Some(region(1920, 0, 1920, 1080)), None);
+        assert_eq!(full_idx(single_output_path(&cli, &outs).unwrap()), Some(1));
     }
 
     #[test]
@@ -686,8 +716,8 @@ mod tests {
         // scale=2 4K logical 0,0,1920,1080 has max-scale physical 0,0,3840,2160.
         // user passing `-r 0,0,3840,2160` should hit the Full fast path
         let outs = vec![info(0, 0, 1920, 1080, 2.0)];
-        let cli = cli_with(Some(RegionArg::Explicit(region(0, 0, 3840, 2160))), None);
-        assert_eq!(full_idx(single_output_path(&cli, &outs)), Some(0));
+        let cli = cli_with(Some(region(0, 0, 3840, 2160)), None);
+        assert_eq!(full_idx(single_output_path(&cli, &outs).unwrap()), Some(0));
     }
 
     #[test]
@@ -695,8 +725,8 @@ mod tests {
         // partial region fully inside one output: should take the shm+crop
         // path. at scale=1 the region is its own crop
         let outs = vec![info(0, 0, 1920, 1080, 1.0)];
-        let cli = cli_with(Some(RegionArg::Explicit(region(100, 100, 800, 600))), None);
-        let got = cropped(single_output_path(&cli, &outs)).expect("partial inside one output");
+        let cli = cli_with(Some(region(100, 100, 800, 600)), None);
+        let got = cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
         assert_eq!(got.0, 0);
         assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (100, 100, 800, 600));
     }
@@ -707,8 +737,8 @@ mod tests {
         // the output. capture buffer is at physical 3840x2160 so the local
         // crop is the same coordinates (this output IS the max-scale one)
         let outs = vec![info(0, 0, 1920, 1080, 2.0)];
-        let cli = cli_with(Some(RegionArg::Explicit(region(200, 200, 400, 300))), None);
-        let got = cropped(single_output_path(&cli, &outs)).expect("partial inside one output");
+        let cli = cli_with(Some(region(200, 200, 400, 300)), None);
+        let got = cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
         assert_eq!(got.0, 0);
         assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (200, 200, 400, 300));
     }
@@ -721,8 +751,8 @@ mod tests {
         // on this output translates to 250,200,100x50 in capture buffer
         // coords
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 2.0)];
-        let cli = cli_with(Some(RegionArg::Explicit(region(500, 400, 200, 100))), None);
-        let got = cropped(single_output_path(&cli, &outs)).expect("partial inside one output");
+        let cli = cli_with(Some(region(500, 400, 200, 100)), None);
+        let got = cropped(single_output_path(&cli, &outs).unwrap()).expect("partial inside one output");
         assert_eq!(got.0, 0);
         assert_eq!((got.1.x, got.1.y, got.1.w, got.1.h), (250, 200, 100, 50));
     }
@@ -731,8 +761,8 @@ mod tests {
     fn single_output_path_cross_seam_region_falls_through() {
         // region spans two monitors -- shm+crop can't help, must stitch
         let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
-        let cli = cli_with(Some(RegionArg::Explicit(region(1800, 100, 400, 300))), None);
-        assert!(single_output_path(&cli, &outs).is_none());
+        let cli = cli_with(Some(region(1800, 100, 400, 300)), None);
+        assert!(single_output_path(&cli, &outs).unwrap().is_none());
     }
 
     #[test]

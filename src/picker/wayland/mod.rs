@@ -68,8 +68,8 @@ use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window
 use super::geom::Modifiers;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-    BackendSurface, OsCursorWarp, PickerState, create_picker_state, reconfigure_surface,
-    render_window,
+    BackendSurface, OsCursorWarp, PickerMode, PickerState, create_picker_state,
+    reconfigure_surface, render_window,
 };
 use crate::NAME;
 use crate::capture::ToplevelInfo;
@@ -170,6 +170,7 @@ pub(crate) fn run(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
     tooltip_space: crate::cli::CoordinateSpace,
+    initial_mode: PickerMode,
     capturer_toplevels: Vec<ToplevelInfo>,
 ) -> Result<Option<crate::picker::Picked>> {
     // kick off the toplevel enumeration on a worker thread so it runs
@@ -350,9 +351,15 @@ pub(crate) fn run(
     // falls back to per-monitor
     let toplevels = toplevels_handle.join().unwrap_or_default();
 
-    let mut picker =
-        create_picker_state(captures, warmed, backend_surfaces, toplevels, tooltip_space)
-            .context("create_picker_state")?;
+    let mut picker = create_picker_state(
+        captures,
+        warmed,
+        backend_surfaces,
+        toplevels,
+        tooltip_space,
+        initial_mode,
+    )
+    .context("create_picker_state")?;
     if let Some(vp) = state.virtual_pointer.clone() {
         picker.cursor_warp = Some(Box::new(WaylandWarp { vp }));
     }

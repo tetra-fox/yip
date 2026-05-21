@@ -1,4 +1,4 @@
-# awrf dev tasks. Run `just` (no args) to see all recipes.
+# yip dev tasks. Run `just` (no args) to see all recipes.
 # Assumes you're already in the nix dev shell (direnv auto-loads via .envrc)
 
 # show available recipes
@@ -8,7 +8,7 @@ default:
 
 # ---- build ----
 
-# dev build (target/debug/awrf)
+# dev build (target/debug/yip)
 build:
     cargo build
 
@@ -60,9 +60,9 @@ run *ARGS:
 pick:
     cargo run --quiet -- -r -c
 
-# same, with AWRF_DEBUG=1 stderr diagnostics
+# same, with YIP_DEBUG=1 stderr diagnostics
 pick-debug:
-    AWRF_DEBUG=1 cargo run --quiet -- -r -c
+    YIP_DEBUG=1 cargo run --quiet -- -r -c
 
 
 # ---- daemon ----
@@ -81,41 +81,41 @@ daemon-restart: daemon-kill daemon
 # check whether a daemon is running and where its socket lives
 daemon-status:
     @pgrep -af "[a]wrf daemon" || echo "no daemon process"
-    @ls -la "${XDG_RUNTIME_DIR:-/tmp}/awrf.sock" 2>/dev/null || echo "no daemon socket at ${XDG_RUNTIME_DIR:-/tmp}/awrf.sock"
+    @ls -la "${XDG_RUNTIME_DIR:-/tmp}/yip.sock" 2>/dev/null || echo "no daemon socket at ${XDG_RUNTIME_DIR:-/tmp}/yip.sock"
 
 
 # ---- profiling ----
 
 # sampling profiler (samply). Pass-through args, e.g. `just profile -r -c`
 profile *ARGS: profile-build
-    samply record ./target/release-debug/awrf {{ARGS}}
+    samply record ./target/release-debug/yip {{ARGS}}
 
 # samply on the common dev path (picker -> clipboard)
 profile-pick: profile-build
-    samply record ./target/release-debug/awrf -r -c
+    samply record ./target/release-debug/yip -r -c
 
 # samply on a no-flag full-desktop capture -> file
 profile-shoot: profile-build
-    samply record ./target/release-debug/awrf -o /tmp/snap-profile.png
+    samply record ./target/release-debug/yip -o /tmp/snap-profile.png
 
 # samply on an explicit-region capture. e.g. `just profile-region "0,0 1920x1080"`
 profile-region RECT: profile-build
-    samply record ./target/release-debug/awrf -r "{{RECT}}" -o /tmp/snap-profile.png
+    samply record ./target/release-debug/yip -r "{{RECT}}" -o /tmp/snap-profile.png
 
 # cold-start end-to-end latency (no daemon - full process spin-up each run)
 bench-cold: release
-    hyperfine --warmup 2 --runs 10 './target/release/awrf -o /tmp/snap-bench.png'
+    hyperfine --warmup 2 --runs 10 './target/release/yip -o /tmp/snap-bench.png'
 
 # daemon hot-path latency. Spins up a fresh daemon, benches against it, kills it
 bench-daemon: release
     #!/usr/bin/env bash
     set -euo pipefail
     just daemon-kill >/dev/null 2>&1 || true
-    ./target/release/awrf daemon &
+    ./target/release/yip daemon &
     daemon_pid=$!
     trap "kill $daemon_pid 2>/dev/null || true" EXIT
     sleep 0.3
-    hyperfine --warmup 2 --runs 10 './target/release/awrf -o /tmp/snap-bench.png'
+    hyperfine --warmup 2 --runs 10 './target/release/yip -o /tmp/snap-bench.png'
 
 # full benchmark sweep (one-shot + daemon, 5 capture shapes each). uses
 # release-debug so the `[prof] ...` per-request breakdown lines show up

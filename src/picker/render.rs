@@ -140,7 +140,8 @@ impl PickerState {
     }
 }
 
-/// picker sub-mode. toggled with Space, Escape backs out to Drag
+/// picker sub-mode. Drag <-> Window toggle with Space; Display is its
+/// own entry point (no toggle) when the picker is launched with -D
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum PickerMode {
     /// default: click-and-drag a rectangle
@@ -148,6 +149,10 @@ pub(crate) enum PickerMode {
     /// macOS-style window snap: the selection rect tracks whichever
     /// toplevel (or monitor, in the fallback case) is under the cursor
     Window,
+    /// display snap: the selection rect tracks whichever monitor is
+    /// under the cursor. like Window mode but skips the toplevel layer
+    /// outright -- the user gets one full display per click
+    Display,
 }
 
 impl PickerState {
@@ -166,7 +171,26 @@ impl PickerState {
                 let (x, y, w, h) = self.window_mode_rect_at(cursor)?;
                 Some(((x, y), (x + w, y + h)))
             }
+            PickerMode::Display => {
+                let cursor = self.cursor_vd?;
+                let (x, y, w, h) = self.display_rect_at(cursor)?;
+                Some(((x, y), (x + w, y + h)))
+            }
         }
+    }
+
+    /// the monitor under the cursor, in logical coords. Display mode's
+    /// rect-snap target. unlike `window_mode_rect_at`, this skips the
+    /// toplevel layer outright -- the user only ever sees full-display
+    /// rects
+    pub(super) fn display_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
+        for p in &self.placements {
+            let (x, y, lw, lh) = p.logical_rect();
+            if cursor.0 >= x && cursor.0 < x + lw && cursor.1 >= y && cursor.1 < y + lh {
+                return Some((x, y, lw, lh));
+            }
+        }
+        None
     }
 
     /// in window-mode, the rect to highlight under the cursor: the topmost
@@ -401,6 +425,7 @@ pub(crate) fn create_picker_state(
     surfaces: Vec<BackendSurface>,
     toplevels: Vec<crate::picker::toplevels::WindowRect>,
     tooltip_space: crate::cli::CoordinateSpace,
+    initial_mode: PickerMode,
 ) -> Result<PickerState> {
     // wgpu handles are Arc-wrapped under the hood; cloning here yields
     // additional handles to the same instance/adapter/device/queue, letting
@@ -589,7 +614,7 @@ pub(crate) fn create_picker_state(
         cursor_vd: None,
         modifiers: Modifiers::default(),
         toplevels,
-        mode: PickerMode::Drag,
+        mode: initial_mode,
         window_mode_hint_shown: false,
         cursor_warp: None,
         magnifier_viewport_pixels: DEFAULT_MAGNIFIER_VIEWPORT,

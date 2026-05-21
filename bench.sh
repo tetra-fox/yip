@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# benchmark sweep for awrf and the comparable wayland screenshot tools
+# benchmark sweep for yip and the comparable wayland screenshot tools
 # (grim, wayshot). prints per-row wall-clock for every available tool,
-# plus an internal `[prof]` breakdown for awrf when the binary has the
+# plus an internal `[prof]` breakdown for yip when the binary has the
 # instrumentation compiled in (the `release-debug` profile -- see
 # build.rs). prints a markdown summary table at the end so the numbers
 # can drop straight into OPTIMIZATIONS.md.
@@ -13,34 +13,34 @@
 #
 # usage:
 #   nix develop --command bash bench.sh         # in-tree, with dev shell
-#   BIN=./target/release/awrf bash bench.sh     # plain release (no prof)
+#   BIN=./target/release/yip bash bench.sh     # plain release (no prof)
 #   TINY_RECT="100,100 200x200" bash bench.sh   # custom region rect (logical)
-#   SKIP_OTHERS=1 bash bench.sh                 # awrf only, no grim/wayshot
+#   SKIP_OTHERS=1 bash bench.sh                 # yip only, no grim/wayshot
 
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BIN=${BIN:-./target/release-debug/awrf}
+BIN=${BIN:-./target/release-debug/yip}
 WARMUP=${WARMUP:-3}
 RUNS=${RUNS:-20}
 
 # rects in logical (slurp/grim) coords, "X,Y WxH". the same strings
-# feed awrf's `-r`, grim's / wayshot's `-g`. defaults assume the
+# feed yip's `-r`, grim's / wayshot's `-g`. defaults assume the
 # project author's 3x4k @ scale 1.67 layout
 TINY_RECT=${TINY_RECT:-"96,120 180x120"}
 MEDIUM_RECT=${MEDIUM_RECT:-"96,120 1150x647"}
 CROSS_RECT=${CROSS_RECT:-"1893,120 958x647"}
 
-# `-d N` for awrf, `-o NAME` for grim/wayshot. NAME is a wayland
+# `-d N` for yip, `-o NAME` for grim/wayshot. NAME is a wayland
 # output name like DP-1; leave SINGLE_OUTPUT empty to skip rows that
 # need it on the comparison tools
 SINGLE_DISPLAY=${SINGLE_DISPLAY:-0}
 SINGLE_OUTPUT=${SINGLE_OUTPUT:-DP-1}
 
-OUT=/tmp/awrf-bench-snap.png
-ONESHOT_LOG=/tmp/awrf-bench-oneshot.log
-DAEMON_LOG=/tmp/awrf-bench-daemon.log
-WAYSHOT_HARNESS=/tmp/awrf-bench-wayshot.sh
+OUT=/tmp/yip-bench-snap.png
+ONESHOT_LOG=/tmp/yip-bench-oneshot.log
+DAEMON_LOG=/tmp/yip-bench-daemon.log
+WAYSHOT_HARNESS=/tmp/yip-bench-wayshot.sh
 
 if [[ ! -x $BIN ]]; then
     echo "binary $BIN not built; run \`cargo build --profile release-debug\` first" >&2
@@ -154,33 +154,33 @@ row_label() {
     esac
 }
 
-bench_awrf_oneshot() {
+bench_yip_oneshot() {
     local row=$1
-    local awrf_args=$2
-    pkill -x awrf 2>/dev/null || true
+    local yip_args=$2
+    pkill -x yip 2>/dev/null || true
     sleep 0.3
     : > "$ONESHOT_LOG"
     local t
-    t=$(measure "$BIN $awrf_args -o $OUT 2>>$ONESHOT_LOG")
-    SUMMARY[$row\|awrf-oneshot]=$t
-    printf "  awrf one-shot   %s   prof: %s\n" "$t" "$(avg_prof "$ONESHOT_LOG")"
+    t=$(measure "$BIN $yip_args -o $OUT 2>>$ONESHOT_LOG")
+    SUMMARY[$row\|yip-oneshot]=$t
+    printf "  yip one-shot   %s   prof: %s\n" "$t" "$(avg_prof "$ONESHOT_LOG")"
 }
 
-bench_awrf_daemon() {
+bench_yip_daemon() {
     local row=$1
-    local awrf_args=$2
-    pkill -x awrf 2>/dev/null || true
+    local yip_args=$2
+    pkill -x yip 2>/dev/null || true
     sleep 0.4
     : > "$DAEMON_LOG"
     "$BIN" daemon >>"$DAEMON_LOG" 2>&1 &
     local dpid=$!
     sleep 2.5
     local t
-    t=$(measure "$BIN $awrf_args -o $OUT")
+    t=$(measure "$BIN $yip_args -o $OUT")
     kill "$dpid" 2>/dev/null || true
     wait "$dpid" 2>/dev/null || true
-    SUMMARY[$row\|awrf-daemon]=$t
-    printf "  awrf daemon     %s   prof: %s\n" "$t" "$(avg_prof "$DAEMON_LOG")"
+    SUMMARY[$row\|yip-daemon]=$t
+    printf "  yip daemon     %s   prof: %s\n" "$t" "$(avg_prof "$DAEMON_LOG")"
 }
 
 bench_grim_default() {
@@ -212,13 +212,13 @@ bench_wayshot() {
 
 run_row() {
     local row=$1
-    local awrf_args=$2
+    local yip_args=$2
     local grim_args=$3
     local wayshot_args=$4
 
     echo "=== $(row_label "$row") ==="
-    bench_awrf_oneshot "$row" "$awrf_args"
-    bench_awrf_daemon  "$row" "$awrf_args"
+    bench_yip_oneshot "$row" "$yip_args"
+    bench_yip_daemon  "$row" "$yip_args"
     (( HAS_GRIM ))    && bench_grim_default "$row" "$grim_args"
     (( HAS_GRIM ))    && bench_grim_fast    "$row" "$grim_args"
     (( HAS_WAYSHOT )) && bench_wayshot      "$row" "$wayshot_args"
@@ -226,8 +226,8 @@ run_row() {
 }
 
 print_summary() {
-    local tools=("wayshot" "grim-default" "grim-fast" "awrf-oneshot" "awrf-daemon")
-    local headers=("wayshot" "grim default" "grim \`-l 1\`" "awrf one-shot" "**awrf daemon**")
+    local tools=("wayshot" "grim-default" "grim-fast" "yip-oneshot" "yip-daemon")
+    local headers=("wayshot" "grim default" "grim \`-l 1\`" "yip one-shot" "**yip daemon**")
 
     echo "## summary"
     echo
@@ -241,16 +241,16 @@ print_summary() {
         printf "| %-44s |" "$(row_label "$row")"
         for t in "${tools[@]}"; do
             local v=${SUMMARY[$row\|$t]:-"-"}
-            if [[ $t == awrf-daemon && $v != "-" ]]; then v="**$v**"; fi
+            if [[ $t == yip-daemon && $v != "-" ]]; then v="**$v**"; fi
             printf " %-14s |" "$v"
         done
         printf "\n"
     done
 }
 
-trap 'pkill -x awrf 2>/dev/null || true; rm -f "$WAYSHOT_HARNESS"' EXIT
+trap 'pkill -x yip 2>/dev/null || true; rm -f "$WAYSHOT_HARNESS"' EXIT
 
-echo "tools detected: awrf$( ((HAS_GRIM))    && echo , grim)$( ((HAS_WAYSHOT)) && echo , wayshot)"
+echo "tools detected: yip$( ((HAS_GRIM))    && echo , grim)$( ((HAS_WAYSHOT)) && echo , wayshot)"
 echo
 
 run_row full-desktop      ""                       ""                       ""

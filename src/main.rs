@@ -11,40 +11,36 @@ mod picker;
 mod pipeline;
 mod prof;
 
-/// program name. single source of truth: cargo's `[package].name`. used for
-/// the unix socket name, window title / app_id, memfd label, and the prefix
-/// on stderr / Response::err messages
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
-use cli::{Cli, RegionArg};
-use image::{Destination, copy_to_clipboard, output_summary, write_outputs};
+use cli::{Cli, CompletionShell, Encoding};
+use image::{Destination, EncodeSettings, copy_to_clipboard, output_summary, write_outputs};
 
-/// `-r` / `-R` have `allow_hyphen_values = true` so quoted negative-origin
-/// values like `-r "-500,0 1000x1000"` reach `FromStr`. the downside: clap
-/// also greedily consumes the next token as the flag's value when it's
-/// `-c`, `-d 0`, etc. a real region value always contains a comma (`x,y
-/// wxh`), so if `-r` / `-R` is followed by a hyphen-prefixed token with
-/// no comma, it's another flag - inject an empty value to keep the
-/// region flag bare (Pick mode) and leave the following flag intact.
-fn bare_region_before_flag(argv: Vec<String>) -> Vec<String> {
-    let is_region_flag = |a: &str| matches!(a, "-r" | "--region" | "-R" | "--region-physical");
-    if !argv.iter().any(|a| is_region_flag(a)) {
-        return argv;
-    }
-    let mut out = Vec::with_capacity(argv.len() + 1);
-    let mut iter = argv.into_iter().peekable();
-    while let Some(a) = iter.next() {
-        let needs_inject = is_region_flag(&a);
-        out.push(a);
-        if needs_inject
-            && let Some(next) = iter.peek()
-            && next.starts_with('-')
-            && !next.contains(',')
-        {
-            out.push(String::new());
+fn emit_completions(shell: CompletionShell) {
+    use clap::CommandFactory;
+    use clap_complete::generate;
+    let mut cmd = Cli::command();
+    let mut out = std::io::stdout();
+    match shell {
+        CompletionShell::Bash => {
+            generate(clap_complete::shells::Bash, &mut cmd, NAME, &mut out);
+        }
+        CompletionShell::Elvish => {
+            generate(clap_complete::shells::Elvish, &mut cmd, NAME, &mut out);
+        }
+        CompletionShell::Fish => {
+            generate(clap_complete::shells::Fish, &mut cmd, NAME, &mut out);
+        }
+        CompletionShell::Nushell => {
+            generate(clap_complete_nushell::Nushell, &mut cmd, NAME, &mut out);
+        }
+        CompletionShell::Powershell => {
+            generate(clap_complete::shells::PowerShell, &mut cmd, NAME, &mut out);
+        }
+        CompletionShell::Zsh => {
+            generate(clap_complete::shells::Zsh, &mut cmd, NAME, &mut out);
         }
     }
-    out
 }
 
 fn main() -> Result<()> {
@@ -55,26 +51,26 @@ fn main() -> Result<()> {
         return daemon::server::run();
     }
 
-    let argv = bare_region_before_flag(argv);
     let mut cli = Cli::parse_from(argv);
+    if let Some(shell) = cli.completions {
+        emit_completions(shell);
+        return Ok(());
+    }
     log::init(cli.verbose);
-    // -d X and an explicit region (-r or -R) are mutually exclusive. -d
-    // picks one display outright; an explicit region already specifies
-    // where to capture (it can span any displays the rect intersects).
-    // combining them is ambiguous, so reject. picker mode (-r / -R bare)
-    // is still allowed alongside -d -- it's the same "interactive" intent
-    let has_explicit_region = matches!(cli.region, Some(RegionArg::Explicit(_)))
-        || matches!(cli.region_physical, Some(RegionArg::Explicit(_)));
-    if cli.display.is_some() && has_explicit_region {
-        bail!(
-            "-d and an explicit region (-r / -R) can't be combined - the \
-             region already specifies what to capture. drop -d, or use \
-             -r without a value to pick interactively."
-        );
+    // `--list-displays`: enumerate the backend's outputs and print
+    // them. exclusive flag, no other CLI args are honored. runs early
+    // so we don't pay for prewarm / region normalize / strftime
+    // expansion when the user just wants to see what's available
+    if cli.list_displays {
+        let mut capturer = capture::new_for_platform()?;
+        let outputs = capturer.ready_outputs();
+        let stdout = std::io::stdout();
+        capture::write_display_list(&mut stdout.lock(), &outputs)?;
+        return Ok(());
     }
     // require an explicit destination. a pipe/redirect on stdout counts (it
     // implies "send the bytes here"). a TTY does not. avoids both the
-    // surprise of `awrf` dumping binary bytes into the user's prompt and
+    // surprise of `yip` dumping binary bytes into the user's prompt and
     // the mess of magic-default file locations littering the filesystem
     if cli.output.is_none()
         && !cli.clipboard
@@ -83,7 +79,7 @@ fn main() -> Result<()> {
         bail!(
             "no output destination specified.\n  \
              use -o <file> to write a file, -o - to write to stdout, \
-             -c to copy to the clipboard, or pipe stdout (e.g. `awrf > foo.png`)."
+             -c to copy to the clipboard, or pipe stdout (e.g. `yip > foo.png`)."
         );
     }
     // expand strftime in the output path (`snap-%Y%m%d-%H%M%S.png` etc) so
@@ -108,13 +104,13 @@ fn main() -> Result<()> {
         std::process::exit(code);
     }
 
-    #[cfg(awrf_prof)]
+    #[cfg(yip_prof)]
     let t_start = std::time::Instant::now();
     let mut capturer = capture::new_for_platform()?;
-    #[cfg(awrf_prof)]
+    #[cfg(yip_prof)]
     let t_connect = std::time::Instant::now();
     let outputs = capturer.ready_outputs();
-    #[cfg(awrf_prof)]
+    #[cfg(yip_prof)]
     let t_outputs = std::time::Instant::now();
 
     // resolve -r (logical) / -R (physical) into a single physical-space
@@ -145,20 +141,26 @@ fn main() -> Result<()> {
     // driver, and on NVIDIA the driver's process-exit cleanup blocks
     // waiting for an in-flight init thread to finish, hanging the
     // process indefinitely. observed empirically 2026-05-19
-    let prewarm = (cli.needs_wgpu() && pipeline::single_output_path(&cli, &outputs).is_none())
+    // single_output_path is fallible -- `-d <bad-name>` errors here.
+    // surface it before paying for prewarm or any further work
+    let prewarm = (cli.needs_wgpu() && pipeline::single_output_path(&cli, &outputs)?.is_none())
         .then(gpu::start_prewarm);
 
     let warmed = match prewarm {
         Some(p) => Some(p.wait()?),
         None => None,
     };
-    #[cfg(awrf_prof)]
+    #[cfg(yip_prof)]
     let t_prewarm = std::time::Instant::now();
     let dest = Destination::from_cli(&cli);
+    let encode_settings = EncodeSettings::from_cli(&cli);
 
-    // streaming path: file or stdout, no clipboard. encodes one tile-row
-    // strip at a time
+    // streaming path: file or stdout, no clipboard, PNG-only. encodes
+    // one tile-row strip at a time via mtpng. non-PNG encoders in the
+    // `image` crate work on a single in-memory buffer, so they take the
+    // buffered path even without clipboard
     if !cli.clipboard
+        && encode_settings.encoding == Encoding::Png
         && let Some(d) = dest.as_ref()
     {
         let writer = d.open()?;
@@ -173,7 +175,7 @@ fn main() -> Result<()> {
             Some(dims) => dims,
             None => std::process::exit(1),
         };
-        #[cfg(awrf_prof)]
+        #[cfg(yip_prof)]
         {
             let t_end = std::time::Instant::now();
             eprintln!(
@@ -201,7 +203,7 @@ fn main() -> Result<()> {
         Some(p) => p,
         None => std::process::exit(1),
     };
-    #[cfg(awrf_prof)]
+    #[cfg(yip_prof)]
     let t_capture = std::time::Instant::now();
     let stdout = std::io::stdout();
     // 256 KiB matches Destination::open / save_png. mtpng's strip writes
@@ -209,15 +211,15 @@ fn main() -> Result<()> {
     write_outputs(
         &picture,
         dest.as_ref(),
-        cli.compression,
+        encode_settings,
         std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
     )?;
-    #[cfg(awrf_prof)]
+    #[cfg(yip_prof)]
     let t_encode = std::time::Instant::now();
     if cli.clipboard {
         copy_to_clipboard(&picture)?;
     }
-    #[cfg(awrf_prof)]
+    #[cfg(yip_prof)]
     {
         let t_end = std::time::Instant::now();
         eprintln!(
@@ -236,55 +238,4 @@ fn main() -> Result<()> {
         output_summary(picture.width, picture.height, dest.as_ref(), cli.clipboard)
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn argv(args: &[&str]) -> Vec<String> {
-        args.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn injects_empty_before_short_flag() {
-        // `-r -c` (Pick mode + clipboard) needs an explicit empty value
-        // so clap doesn't consume `-c` as `-r`'s value
-        let out = bare_region_before_flag(argv(&["awrf", "-r", "-c"]));
-        assert_eq!(out, argv(&["awrf", "-r", "", "-c"]));
-    }
-
-    #[test]
-    fn injects_empty_before_short_flag_for_physical() {
-        // same contract for `-R`
-        let out = bare_region_before_flag(argv(&["awrf", "-R", "-c"]));
-        assert_eq!(out, argv(&["awrf", "-R", "", "-c"]));
-    }
-
-    #[test]
-    fn leaves_negative_coords_alone() {
-        // a real region value contains a comma; that's the discriminator
-        // that says "this is a value, not a flag". slurp-format negative
-        // origins still satisfy the predicate
-        let out = bare_region_before_flag(argv(&["awrf", "-r", "-500,0 1000x1000"]));
-        assert_eq!(out, argv(&["awrf", "-r", "-500,0 1000x1000"]));
-    }
-
-    #[test]
-    fn handles_long_form_region_flag() {
-        let out = bare_region_before_flag(argv(&["awrf", "--region", "-c"]));
-        assert_eq!(out, argv(&["awrf", "--region", "", "-c"]));
-        let out = bare_region_before_flag(argv(&["awrf", "--region-physical", "-c"]));
-        assert_eq!(out, argv(&["awrf", "--region-physical", "", "-c"]));
-    }
-
-    #[test]
-    fn handles_r_at_end_of_argv() {
-        // -r as the last arg has no follower; peek() returns None.
-        // without this case a refactor to .next() would panic on real argvs
-        let out = bare_region_before_flag(argv(&["awrf", "-r"]));
-        assert_eq!(out, argv(&["awrf", "-r"]));
-        let out = bare_region_before_flag(argv(&["awrf", "-R"]));
-        assert_eq!(out, argv(&["awrf", "-R"]));
-    }
 }

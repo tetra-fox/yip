@@ -1,4 +1,14 @@
-# awrf
+# yip
+
+**Y**ea **I**t's **P**rettyfast
+
+**Y**o, **I**mage **P**icture
+
+**Y**our **I**mages **P**romptly
+
+**Y**eah, **I**nstant **P**ictures
+
+**Y**ip **I**sn't **P**rintscreen
 
 a screen capture utility that uses your graphics processor for graphics work. selection stays smooth on multi-4k, the picker respects fractional scale, and capture across displays works correctly under mixed dpi.
 
@@ -19,54 +29,77 @@ a screen capture utility that uses your graphics processor for graphics work. se
 nix flake:
 
 ```nix
-inputs.awrf.url = "github:tetra-fox/awrf";
+inputs.yip.url = "github:tetra-fox/yip";
 ```
 
-one-shot via nix: `nix run github:tetra-fox/awrf`
+one-shot via nix: `nix run github:tetra-fox/yip`
 
-cargo (any distro with vulkan + wayland dev headers): `cargo install --git https://github.com/tetra-fox/awrf`
+cargo (any distro with vulkan + wayland dev headers): `cargo install --git https://github.com/tetra-fox/yip`
+
+## optional features
+
+PNG is the unconditional minimum (always works -- lossless, maximally compatible, served by `mtpng`). every other format is a cargo feature, all default-on. slim builds get PNG only:
+
+```shell
+cargo install --git https://github.com/tetra-fox/yip --no-default-features
+cargo install --git https://github.com/tetra-fox/yip --no-default-features --features jpeg,qoi
+```
+
+| feature | default | what it adds                          | extra dependency                       |
+| ------- | ------- | ------------------------------------- | -------------------------------------- |
+| `jpeg`  | ✓       | JPEG via mozjpeg (`-e jpeg` / `.jpg`) | mozjpeg-sys (vendored, static)         |
+| `pnm`   | ✓       | PNM/PPM (`-e pnm` / `.ppm`)           | none -- inline P6 encoder              |
+| `qoi`   | ✓       | QOI (`-e qoi` / `.qoi`)               | qoi crate                              |
+| `webp`  | ✓       | WebP via libwebp, lossy at `-q`       | libwebp-sys (vendored, static)         |
+| `avif`  | ✓       | AVIF (`-e avif` / `.avif`)            | ravif (pure-Rust AV1 still-image enc.) |
+| `jxl`   | ✓       | JPEG-XL (`-e jxl` / `.jxl`)           | jpegxl-rs → **libjxl** (system lib)    |
+
+with `--no-default-features`, PNG is the only available encoder. every other `-e <format>` / `.ext` errors at runtime asking you to rebuild with the corresponding feature on.
 
 ## usage
 
 ```shell
-awrf                                      # all displays, png to stdout
-awrf -c                                   # all displays -> clipboard
-awrf -r                                   # interactive picker -> stdout
-awrf -r -c                                # picker -> clipboard
-awrf -r -o snap.png                       # picker -> file
-awrf -r -o 'snap-%Y%m%d-%H%M%S.png' -c    # interactive picker -> file + clipboard, timestamped
-awrf -d 1 -c                              # display index 1 -> clipboard
-awrf -r "$(slurp)" -o out.png             # slurp-compatible region (logical coords)
-awrf -R "0,0 1920x1080" -o out.png        # explicit region in physical pixels at max-scale
-awrf --include-cursor -c                  # all displays, OS cursor included
-awrf daemon                               # start the daemon for warm cold-start
+yip                                      # all displays, png to stdout
+yip -c                                   # all displays -> clipboard
+yip -i                                   # interactive region picker -> stdout
+yip -i -c                                # region picker -> clipboard
+yip -i -o snap.png                       # region picker -> file
+yip -i -o 'snap-%Y%m%d-%H%M%S.png' -c    # region picker -> file + clipboard, timestamped
+yip -D -o display.png                    # interactive display picker (hover + click)
+yip -d 1 -c                              # display index 1 -> clipboard
+yip -r "$(slurp)" -o out.png             # slurp-compatible region (logical coords)
+yip -R "0,0 1920x1080" -o out.png        # explicit region in physical pixels at max-scale
+yip -i -o snap.webp -q 80                # region picker -> lossy WebP at quality 80
+yip -i -o snap.avif                      # region picker -> AVIF (encoding inferred from extension)
+yip --include-cursor -c                  # all displays, OS cursor included
+yip daemon                               # start the daemon for warm cold-start
 ```
 
 at least one destination (`-o`, `-c`, or a piped/redirected stdout) is required - running with no destination at an interactive terminal is an error.
 
 ## interactive picker keybinds
 
-| key                        | detail                                                          |
-| -------------------------- | --------------------------------------------------------------- |
-| `MouseDrag`                | select a region                                                 |
-| `Space`                    | enable window picker mode                                       |
-| `Escape`                   | dismiss region selector/exit window picker mode/deselect region |
-| `Ctrl+MouseDrag`           | translate the region                                            |
-| `Shift+MouseDrag`          | lock region aspect ratio to 1:1                                 |
-| `Alt+MouseDrag`            | center-anchored selection                                       |
-| `Up/Down/Left/Right`       | nudge mouse by 1px                                              |
-| `Shift+Up/Down/Left/Right` | nudge mouse by 10px                                             |
+| key                        | detail                                                                   |
+| -------------------------- | ------------------------------------------------------------------------ |
+| `MouseDrag`                | select a region (region mode, `-i` / `-I`)                               |
+| `Space`                    | toggle window picker mode (region mode only; no-op in display mode `-D`) |
+| `Escape`                   | drop active drag → exit window mode → exit picker (display mode: exit)   |
+| `Ctrl+MouseDrag`           | translate the region                                                     |
+| `Shift+MouseDrag`          | lock region aspect ratio to 1:1                                          |
+| `Alt+MouseDrag`            | center-anchored selection                                                |
+| `Up/Down/Left/Right`       | nudge mouse by 1px                                                       |
+| `Shift+Up/Down/Left/Right` | nudge mouse by 10px                                                      |
 
 ## platform support
 
-|                          | hyprland | sway | kwin | cosmic | gnome | windows |
-| ------------------------ | -------- | ---- | ---- | ------ | ----- | ------- |
-| capture                  | ✓        | ✓    | ✓    | ✓      | -     | -       |
-| picker                   | ✓        | ✓    | ✓    | ✓      | -     | -       |
-| zero-copy capture        | ✓        | ✓    | ✓    | ✓      | -     | -       |
-| window mode (point)      | ✓        | -    | -    | -      | -     | -       |
-| window mode (true window)| ✓        | ✓    | -    | -      | -     | -       |
-| cursor nudge             | ✓        | ✓    | -    | -      | -     | -       |
+|                           | hyprland | sway | kwin | cosmic | gnome | windows |
+| ------------------------- | -------- | ---- | ---- | ------ | ----- | ------- |
+| capture                   | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| picker                    | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| zero-copy capture         | ✓        | ✓    | ✓    | ✓      | -     | -       |
+| window mode (point)       | ✓        | -    | -    | -      | -     | -       |
+| window mode (true window) | ✓        | ✓    | -    | -      | -     | -       |
+| cursor nudge              | ✓        | ✓    | -    | -      | -     | -       |
 
 capture uses `ext-image-capture-source-v1` + `ext-image-copy-capture-v1`, the modern replacement for `wlr-screencopy`. gnome exposes neither these nor `wlr-layer-shell` for the picker overlay; gnome support would route through `xdg-desktop-portal` and isn't on the roadmap.
 
@@ -74,7 +107,7 @@ window mode has two halves. **Pointing** (which window is under the cursor) need
 
 ## wayland notes
 
-- arboard is used for copy to clipboard functionality. on wayland, the clipboard owner serves the data, so when awrf exits, the clipboard is emptied. either using daemon mode or [`wl-clip-persist`](https://github.com/Linus789/wl-clip-persist) is recommended to work around this.
+- arboard is used for copy to clipboard functionality. on wayland, the clipboard owner serves the data, so when yip exits, the clipboard is emptied. either using daemon mode or [`wl-clip-persist`](https://github.com/Linus789/wl-clip-persist) is recommended to work around this.
 - window-mode capture prefers `hyprland-toplevel-export-v1` on hyprland (identifies the window by its hyprctl address, never ambiguous), falls back to `ext-foreign-toplevel-image-capture-source-manager-v1` on other compositors (1-to-1 `(app_id, title)` matching only), and falls back to cropping the window's rect from the desktop capture when neither protocol can pin the window. crop will include any overlapping window. occluded windows may also return a stale buffer: the compositor suppresses frame callbacks while a window is fully covered, so animated apps freeze on the last visible frame; static apps are unaffected.
 
 ## motivation

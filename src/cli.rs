@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use serde::{Deserialize, Serialize};
+
+use crate::capture::OutputInfo;
 
 /// `-o -` writes the PNG to stdout. used as a sentinel inside the path field
 /// because clap's `-o <PATH>` arg is the natural place to express it
@@ -21,97 +24,247 @@ pub const STDOUT_SENTINEL: &str = "-";
     ),
 )]
 pub struct Cli {
-    /// region to capture in the **logical coordinate space** (compositor
-    /// units, same numbers slurp / grim / wayshot use). format is slurp's:
-    /// `"x,y wxh"`. drop-in for `awrf -r "$(slurp)"`. origin (0,0) is the
-    /// primary display's top-left, negative x/y reach into displays
-    /// positioned left/above, the rect may span multiple displays. pass
-    /// with no value to pick interactively; the picker tooltip then
-    /// reports logical coords too. incompatible with -d and -R
+    /// capture an explicit region in logical (slurp) coords: "x,y wxh"
+    ///
+    /// drop-in for `yip -r "$(slurp)"`. origin (0,0) is the primary
+    /// display's top-left; negative x/y reach into displays positioned
+    /// left/above; the rect may span multiple displays. use -i to pick
+    /// interactively. incompatible with -R, -i, -I, -D, -d
     #[arg(
         short = 'r', long = "region",
         value_name = "X,Y WxH",
-        num_args = 0..=1,
-        default_missing_value = "",
         // allow negative coords (`-r "-500,0 1000x1000"`) without clap
         // mistaking them for short flags
         allow_hyphen_values = true,
+        conflicts_with_all = [
+            "region_physical", "interactive_logical", "interactive_physical",
+            "interactive_display", "display",
+        ],
     )]
-    pub region: Option<RegionArg>,
+    pub region: Option<Region>,
 
-    /// region to capture in the **physical coordinate space**, max-scale
-    /// (each captured pixel is one pixel of the saved PNG). same `"x,y
-    /// wxh"` syntax as -r. use when you need exact pixel control - e.g.
+    /// capture an explicit region in physical pixels: "x,y wxh"
+    ///
+    /// each captured pixel is one pixel of the saved PNG, so e.g.
     /// `-R "0,0 3840x2160"` on a 4k panel captures the whole panel at
     /// native resolution regardless of the compositor's scale factor.
-    /// pass with no value to pick interactively; the picker tooltip then
-    /// reports physical coords. incompatible with -d and -r
+    /// use -I to pick interactively with a physical-coord tooltip.
+    /// incompatible with -r, -i, -I, -D, -d
     #[arg(
         short = 'R', long = "region-physical",
         value_name = "X,Y WxH",
-        num_args = 0..=1,
-        default_missing_value = "",
         allow_hyphen_values = true,
-        conflicts_with = "region",
+        conflicts_with_all = [
+            "interactive_logical", "interactive_physical",
+            "interactive_display", "display",
+        ],
     )]
-    pub region_physical: Option<RegionArg>,
+    pub region_physical: Option<Region>,
 
-    /// display index, 0-based. omit to capture every display stitched into
-    /// one image (the picker already spans all displays so this flag is
-    /// ignored in picker mode)
-    #[arg(short, long)]
-    pub display: Option<usize>,
+    /// pick a region interactively (tooltip in logical coords)
+    ///
+    /// drag a box, or press space to toggle window mode and click a
+    /// window. incompatible with -r, -R, -I, -D, -d
+    #[arg(
+        short = 'i', long = "interactive",
+        conflicts_with_all = ["interactive_physical", "interactive_display", "display"],
+    )]
+    pub interactive_logical: bool,
 
-    /// output file path, or `-` for stdout. omit when piping stdout
-    /// (`awrf > foo.png`, `awrf | wl-copy --type image/png`). at
-    /// least one of -o, -c, or a piped/redirected stdout must be present --
-    /// running with no destination at an interactive terminal is an error.
-    /// strftime codes are expanded against local time: `-o
-    /// snap-%Y%m%d-%H%M%S.png` -> `snap-20260515-143208.png`. write `%%`
-    /// for a literal `%`. (avoid `%Q` and `%D` in path components -- they
-    /// can contain `/` and split your path.) summary always goes to stderr
+    /// pick a region interactively (tooltip in physical pixels)
+    ///
+    /// same picker UI as -i. incompatible with -r, -R, -i, -D, -d
+    #[arg(
+        short = 'I', long = "interactive-physical",
+        conflicts_with_all = ["display", "interactive_display"],
+    )]
+    pub interactive_physical: bool,
+
+    /// pick a display interactively
+    ///
+    /// opens the picker in display-snap mode: the highlighted rect
+    /// follows the monitor under the cursor, click commits the full
+    /// display. incompatible with -r, -R, -i, -I, -d
+    #[arg(
+        short = 'D', long = "interactive-display",
+        conflicts_with_all = [
+            "region", "region_physical", "display",
+            "interactive_logical", "interactive_physical",
+        ],
+    )]
+    pub interactive_display: bool,
+
+    /// capture one display by index or name; omit for all displays stitched
+    ///
+    /// numeric value is a 0-based index (`-d 0`, `-d 1`). non-numeric
+    /// value is matched against the display's name (`-d DP-1`, `-d eDP-1`).
+    /// run `yip --list-displays` to see what's available
+    #[arg(short, long, value_name = "INDEX|NAME")]
+    pub display: Option<DisplaySelector>,
+
+    /// output file (`-` for stdout, strftime expanded)
+    ///
+    /// omit when piping stdout (`yip > foo.png`, `yip | wl-copy
+    /// --type image/png`). at least one of -o, -c, or a piped/redirected
+    /// stdout must be present -- running with no destination at an
+    /// interactive terminal is an error. strftime codes are expanded
+    /// against local time: `-o snap-%Y%m%d-%H%M%S.png` ->
+    /// `snap-20260515-143208.png`. write `%%` for a literal `%`. (avoid
+    /// `%Q` and `%D` in path components -- they can contain `/` and
+    /// split your path.) summary always goes to stderr
     #[arg(short, long)]
     pub output: Option<PathBuf>,
 
-    /// copy the captured image to the system clipboard. when this is the
-    /// only destination, the PNG encode is skipped entirely -- arboard
-    /// serves the raw RGBA from memory until awrf exits. combine with
-    /// -o (or `-o -`) to also write a file or pipe to stdout
+    /// copy the captured image to the system clipboard
+    ///
+    /// when this is the only destination, the PNG encode is skipped
+    /// entirely -- arboard serves the raw RGBA from memory until yip
+    /// exits. combine with -o (or `-o -`) to also write a file or pipe
+    /// to stdout
     #[arg(short, long)]
     pub clipboard: bool,
 
-    /// composite the OS cursor onto the captured frame. off by default;
-    /// the picker draws its own UI and the OS cursor is rarely what you
-    /// want in a screenshot. uses the protocol's `paint_cursors` option
-    /// (`ext-image-copy-capture-v1`)
+    /// composite the OS cursor onto the captured frame
+    ///
+    /// off by default; the picker draws its own UI and the OS cursor is
+    /// rarely what you want in a screenshot. uses the protocol's
+    /// `paint_cursors` option (`ext-image-copy-capture-v1`)
     #[arg(long)]
     pub include_cursor: bool,
 
-    /// PNG compression bucket. mtpng wraps zlib at levels 1 / 6 / 9
-    /// respectively; intermediate zlib levels would produce identical
-    /// output to one of these three, so we expose only the buckets that
-    /// matter. default `fast` is awrf's "hotkey screenshot" identity --
-    /// screenshots aren't archival, encode latency matters more
+    /// PNG compression level
+    ///
+    /// mtpng wraps zlib at levels 1 / 6 / 9 respectively; intermediate
+    /// zlib levels would produce identical output to one of these
+    /// three, so we expose only the buckets that matter. default
+    /// `fast` is yip's "hotkey screenshot" identity -- screenshots
+    /// aren't archival, encode latency matters more. PNG-only; lossy
+    /// formats use -q / --quality
     #[arg(short = 'l', long = "compression", default_value_t = Compression::Fast, value_enum)]
     pub compression: Compression,
 
-    /// verbosity. `-v` info, `-vv` debug, `-vvv` trace. default is
-    /// warn (quiet -- only warnings and errors print). `RUST_LOG`
-    /// overrides this when set, e.g. `RUST_LOG=awrf::capture=trace`
-    /// for per-module filtering
+    /// output image encoding
+    ///
+    /// defaults to PNG, with extension-based inference (`-o foo.jpg`
+    /// -> jpeg, `.qoi` -> qoi, etc). pass this flag to override or
+    /// when writing to stdout. supports: png, jpeg, pnm, qoi, webp,
+    /// avif, jxl. PNG is unconditional; every other format requires
+    /// its cargo feature. defaults turn everything on -- slim
+    /// `--no-default-features` builds get PNG only, everything else
+    /// errors at runtime
+    #[arg(short = 'e', long = "encoding", value_enum)]
+    pub encoding: Option<Encoding>,
+
+    /// quality for lossy encoders (1-100, default 90)
+    ///
+    /// applies to jpeg, webp, avif, jxl. higher = better quality and
+    /// larger files. lossless encoders (png, pnm, qoi) ignore this flag
+    #[arg(short = 'q', long = "quality", value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub quality: Option<u8>,
+
+    /// verbosity: -v info, -vv debug, -vvv trace (default warn)
+    ///
+    /// `RUST_LOG` overrides this when set, e.g.
+    /// `RUST_LOG=yip::capture=trace` for per-module filtering
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     #[serde(default)]
     pub verbose: u8,
 
-    /// coordinate space the user asked for on the region flag. derived
+    /// print a shell completion script to stdout, then exit
+    ///
+    /// supports bash, elvish, fish, nushell, powershell, zsh. usage:
+    /// `yip --completions zsh > ~/.zfunc/_yip`, etc. ignores all
+    /// other args
+    #[arg(long, value_name = "SHELL", value_enum, exclusive = true)]
+    #[serde(skip)]
+    pub completions: Option<CompletionShell>,
+
+    /// list available displays (index, name, geometry, scale) and exit
+    ///
+    /// the names are stable per session and what `-d` accepts. backend-
+    /// neutral -- wayland reports `wl_output` names like `DP-1`, the
+    /// future Windows backend would report `\\.\DISPLAY1` or similar
+    #[arg(long, exclusive = true)]
+    #[serde(skip)]
+    pub list_displays: bool,
+
+    /// coordinate space the user asked for on the picker flag. derived
     /// state populated by `pipeline::normalize_region` after outputs are
-    /// known; only meaningful when `region == Some(Pick)` so the picker
-    /// tooltip can report numbers in the user's chosen space. not a
-    /// clap arg; `#[serde(default)]` so the daemon's deserialization
+    /// known; only meaningful when an interactive flag is set, so the
+    /// picker tooltip can report numbers in the user's chosen space. not
+    /// a clap arg; `#[serde(default)]` so the daemon's deserialization
     /// is tolerant of older clients
     #[arg(skip)]
     #[serde(default)]
     pub picker_space: CoordinateSpace,
+}
+
+/// shell completion targets for `--completions`. mirrors
+/// `clap_complete::Shell` plus Nushell, which lives in its own crate
+#[derive(Copy, Clone, Debug, clap::ValueEnum)]
+pub enum CompletionShell {
+    Bash,
+    Elvish,
+    Fish,
+    Nushell,
+    Powershell,
+    Zsh,
+}
+
+/// how the user named the display on `-d`. parsed from a single
+/// string -- numeric value goes to `Index`, anything else to `Name`.
+/// resolved against `&[OutputInfo]` (whatever the backend gave us)
+/// via [`Cli::display_index`] right after `ready_outputs()` returns
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum DisplaySelector {
+    Index(usize),
+    Name(String),
+}
+
+impl FromStr for DisplaySelector {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        if let Ok(n) = s.parse::<usize>() {
+            Ok(DisplaySelector::Index(n))
+        } else {
+            Ok(DisplaySelector::Name(s.to_string()))
+        }
+    }
+}
+
+/// supported output image encodings. PNG is the default and uses the
+/// streaming mtpng path; the rest go through the buffered encoder
+/// dispatch in [`crate::image`]. Avif and Jxl are present in the enum
+/// regardless of cargo features so the parser always accepts them --
+/// trying to actually encode without the feature compiled in errors
+/// at runtime with a clear message
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Encoding {
+    #[default]
+    Png,
+    Jpeg,
+    Pnm,
+    Qoi,
+    Webp,
+    Avif,
+    Jxl,
+}
+
+impl Encoding {
+    /// match a file extension (case-insensitive, no dot) to an encoding.
+    /// returns `None` for unknown extensions; caller falls back to PNG
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "ppm" | "pnm" | "pgm" | "pbm" => Some(Self::Pnm),
+            "qoi" => Some(Self::Qoi),
+            "webp" => Some(Self::Webp),
+            "avif" => Some(Self::Avif),
+            "jxl" => Some(Self::Jxl),
+            _ => None,
+        }
+    }
 }
 
 /// PNG compression level, exposing exactly the three buckets mtpng can
@@ -147,27 +300,68 @@ impl Cli {
     }
 
     /// true when the requested pipeline goes through `gpu_stitch` (picker,
-    /// full-desktop, explicit region). only `-d X` skips wgpu -- and only
-    /// when `-d` isn't overridden by picker mode (`-r` bare). used by the
+    /// full-desktop, explicit region). only `-d X` skips wgpu. used by the
     /// one-shot to decide whether to spawn the wgpu prewarm thread
     pub fn needs_wgpu(&self) -> bool {
-        matches!(self.region, Some(RegionArg::Pick)) || self.display.is_none()
+        self.is_interactive() || self.display.is_none()
     }
-}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum RegionArg {
-    Pick,
-    Explicit(Region),
-}
+    /// true when any interactive picker flag was passed (`-i`, `-I`,
+    /// or `-D`). picker entry points in pipeline.rs dispatch on this
+    pub fn is_interactive(&self) -> bool {
+        self.interactive_logical || self.interactive_physical || self.interactive_display
+    }
 
-impl FromStr for RegionArg {
-    type Err = String;
-    fn from_str(s: &str) -> std::result::Result<Self, String> {
-        if s.is_empty() {
-            return Ok(RegionArg::Pick);
+    /// resolve `cli.display` (selector form) against the backend's
+    /// `ready_outputs()` list, returning the 0-based index downstream
+    /// pipeline code wants. errors when the user named an unknown
+    /// display or passed an out-of-range index. `Ok(None)` for "no -d
+    /// flag, capture all displays stitched"
+    pub fn display_index(&self, outputs: &[OutputInfo]) -> Result<Option<usize>> {
+        match &self.display {
+            None => Ok(None),
+            Some(DisplaySelector::Index(i)) => {
+                if *i >= outputs.len() {
+                    bail!(
+                        "display index {i} out of range: {} display(s) available. \
+                         run `yip --list-displays` to see them",
+                        outputs.len(),
+                    );
+                }
+                Ok(Some(*i))
+            }
+            Some(DisplaySelector::Name(name)) => outputs
+                .iter()
+                .position(|o| o.name.as_deref() == Some(name))
+                .map(Some)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no display named {name:?}. run `yip --list-displays` to \
+                         see available displays"
+                    )
+                }),
         }
-        Region::from_str(s).map(RegionArg::Explicit)
+    }
+
+    /// resolve the effective encoding: explicit -e wins, else infer from
+    /// the output path's extension, else PNG
+    pub fn effective_encoding(&self) -> Encoding {
+        if let Some(e) = self.encoding {
+            return e;
+        }
+        if let Some(path) = self.output_file_path()
+            && let Some(ext) = path.extension().and_then(|e| e.to_str())
+            && let Some(e) = Encoding::from_extension(ext)
+        {
+            return e;
+        }
+        Encoding::Png
+    }
+
+    /// quality clamp for lossy encoders. defaults to 90 if `-q` wasn't
+    /// passed -- a reasonable middle ground for JPEG/WebP screenshots
+    pub fn effective_quality(&self) -> u8 {
+        self.quality.unwrap_or(90)
     }
 }
 
@@ -185,7 +379,7 @@ pub struct Region {
     pub h: u32,
 }
 
-/// the two coordinate spaces awrf accepts on its region flags. tracked
+/// the two coordinate spaces yip accepts on its region flags. tracked
 /// past parse so the picker tooltip can report numbers in whichever
 /// space the user asked for
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,5 +482,53 @@ mod tests {
         // both sides of the `w == 0 || h == 0` guard
         assert!("0,0 0x100".parse::<Region>().is_err());
         assert!("0,0 100x0".parse::<Region>().is_err());
+    }
+
+    #[test]
+    fn encoding_from_extension_recognizes_known_formats() {
+        // case-insensitive, dot-stripped. covers the aliases the user
+        // is likely to type ("jpg" + "jpeg", every pnm variant)
+        assert!(matches!(
+            Encoding::from_extension("png"),
+            Some(Encoding::Png)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("PNG"),
+            Some(Encoding::Png)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("jpg"),
+            Some(Encoding::Jpeg)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("jpeg"),
+            Some(Encoding::Jpeg)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("ppm"),
+            Some(Encoding::Pnm)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("pnm"),
+            Some(Encoding::Pnm)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("qoi"),
+            Some(Encoding::Qoi)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("webp"),
+            Some(Encoding::Webp)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("avif"),
+            Some(Encoding::Avif)
+        ));
+        assert!(matches!(
+            Encoding::from_extension("jxl"),
+            Some(Encoding::Jxl)
+        ));
+        assert_eq!(Encoding::from_extension("bmp"), None);
+        assert_eq!(Encoding::from_extension(""), None);
     }
 }

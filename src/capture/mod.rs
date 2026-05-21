@@ -33,6 +33,38 @@ pub struct OutputInfo {
     pub physical_height: u32,
 }
 
+/// render `outputs` as a tab-separated table to `writer`. backend-
+/// agnostic: takes the cross-platform [`OutputInfo`] struct, so the
+/// future Windows backend's enumeration flows through unchanged. used
+/// by `yip --list-displays`. columns: index, name, logical position,
+/// logical size, scale factor (physical/logical)
+pub fn write_display_list<W: std::io::Write>(
+    writer: &mut W,
+    outputs: &[OutputInfo],
+) -> std::io::Result<()> {
+    writeln!(writer, "index\tname\tposition\tlogical\tscale")?;
+    for (i, o) in outputs.iter().enumerate() {
+        let name = o.name.as_deref().unwrap_or("?");
+        let scale = if o.logical_width > 0 {
+            (o.physical_width as f64) / (o.logical_width as f64)
+        } else {
+            1.0
+        };
+        writeln!(
+            writer,
+            "{i}\t{name}\t{lx},{ly}\t{lw}x{lh}\t{scale:.3}",
+            i = i,
+            name = name,
+            lx = o.logical_x,
+            ly = o.logical_y,
+            lw = o.logical_width,
+            lh = o.logical_height,
+            scale = scale,
+        )?;
+    }
+    Ok(())
+}
+
 /// backend-neutral toplevel metadata. populated only when the platform
 /// has a way to capture individual windows (Wayland with
 /// ext-foreign-toplevel-list-v1 + ext-foreign-toplevel-image-capture-

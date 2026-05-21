@@ -239,7 +239,7 @@ fn load_pipeline_cache(
     // pass `fallback: true`); the worst case is a wasted load attempt
     let cache = unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("awrf-pipeline-cache"),
+            label: Some("yip-pipeline-cache"),
             data: data.as_deref(),
             fallback: true,
         })

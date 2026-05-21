@@ -2,14 +2,17 @@
   lib,
   rustPlatform,
   pkg-config,
+  installShellFiles,
+  stdenv,
   wayland,
   libxkbcommon,
   zlib,
   libgbm,
   libdrm,
+  libjxl,
 }:
 rustPlatform.buildRustPackage {
-  pname = "awrf";
+  pname = "yip";
   version = "0.1.0";
 
   src = ./.;
@@ -22,19 +25,30 @@ rustPlatform.buildRustPackage {
     };
   };
 
-  nativeBuildInputs = [pkg-config];
+  nativeBuildInputs = [
+    pkg-config
+    installShellFiles
+  ];
   buildInputs = [
     wayland
     libxkbcommon
     zlib
     libgbm
     libdrm
+    libjxl
   ];
+
+  postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    installShellCompletion --cmd yip \
+      --bash <($out/bin/yip --completions bash) \
+      --zsh <($out/bin/yip --completions zsh) \
+      --fish <($out/bin/yip --completions fish)
+  '';
 
   meta = {
     description = "fast gpu-accelerated screen capture utility";
     license = lib.licenses.gpl3Only;
     platforms = lib.platforms.linux;
-    mainProgram = "awrf";
+    mainProgram = "yip";
   };
 }

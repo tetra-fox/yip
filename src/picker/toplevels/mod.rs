@@ -269,7 +269,7 @@ mod tests {
                 "firefox",
                 "Forza Horizon 6 vs Samson - YouTube — Mozilla Firefox",
             ),
-            rect("codium", "fart.png - awrf - VSCodium"),
+            rect("codium", "fart.png - yip - VSCodium"),
         ];
         let tops = vec![
             top("firefox", "Mozilla Firefox", "fx-1"),

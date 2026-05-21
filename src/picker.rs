@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 use crate::capture::{OutputCapture, ToplevelInfo, WindowHandles};
 use crate::cli::CoordinateSpace;
 use crate::gpu::Prewarmed;
+use crate::picker::render::PickerMode;
 use crate::picker::stitch::Stitch;
 
 pub(crate) mod app;
@@ -37,18 +38,38 @@ pub(crate) struct Picked {
     pub handles: WindowHandles,
 }
 
-/// interactive region picker. returns the user's selection (rect plus
-/// the assembled stitch) on press-release, `Ok(None)` on cancel.
+/// which sub-mode the picker opens in. determined by which `-i / -I /
+/// -D` flag the cli got. drag is the default region-pick interaction;
+/// display starts in display-snap mode (Space is disabled there)
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum InitialMode {
+    Region,
+    Display,
+}
+
+impl From<InitialMode> for PickerMode {
+    fn from(m: InitialMode) -> Self {
+        match m {
+            InitialMode::Region => PickerMode::Drag,
+            InitialMode::Display => PickerMode::Display,
+        }
+    }
+}
+
+/// interactive picker. returns the user's selection (rect plus the
+/// assembled stitch) on press-release, `Ok(None)` on cancel.
 /// `tooltip_space` controls which coordinate space the picker's
 /// cursor/size readout reports in -- logical (slurp-style) or physical
-/// (max-scale pixels). `toplevels` is the capturer's snapshot of
-/// currently-mapped wayland toplevels (empty when the compositor
-/// doesn't expose ext-foreign-toplevel-list-v1); the picker uses it
-/// to attach an identifier to each window-mode rect
+/// (max-scale pixels). `initial_mode` picks the entry-point sub-mode.
+/// `toplevels` is the capturer's snapshot of currently-mapped wayland
+/// toplevels (empty when the compositor doesn't expose
+/// ext-foreign-toplevel-list-v1); used to attach an identifier to each
+/// window-mode rect, ignored in display mode
 pub(crate) fn pick(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
     tooltip_space: CoordinateSpace,
+    initial_mode: InitialMode,
     toplevels: Vec<ToplevelInfo>,
 ) -> Result<Option<Picked>> {
     if captures.is_empty() {
@@ -56,11 +77,17 @@ pub(crate) fn pick(
     }
     #[cfg(target_os = "linux")]
     {
-        wayland::run(captures, warmed, tooltip_space, toplevels)
+        wayland::run(
+            captures,
+            warmed,
+            tooltip_space,
+            initial_mode.into(),
+            toplevels,
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (captures, warmed, tooltip_space, toplevels);
+        let _ = (captures, warmed, tooltip_space, initial_mode, toplevels);
         bail!("picker not yet implemented on this platform");
     }
 }
