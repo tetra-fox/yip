@@ -47,11 +47,10 @@ impl Destination {
         }
     }
 
-    /// open a buffered writer for this destination. caller writes PNG
-    /// bytes; the BufWriter flushes on Drop. stdout takes the lock for the
-    /// writer's lifetime (StdoutLock<'static>) so writes don't contend.
-    /// 256 KiB capacity (vs the std 8 KiB default) cuts the syscall count
-    /// on mtpng's strip-sized writes by ~32x
+    /// open a buffered writer for this destination. the BufWriter flushes
+    /// on Drop. stdout takes the lock for the writer's lifetime so writes
+    /// don't contend. 256 KiB capacity (vs the std 8 KiB default) cuts the
+    /// syscall count on mtpng's strip-sized writes
     pub fn open(&self) -> Result<Box<dyn Write>> {
         let cap = 256 * 1024;
         match self {
@@ -68,13 +67,10 @@ impl Destination {
     }
 }
 
-/// per-image color type. truecolor (RGB, no alpha) is the right choice
-/// when callers can repack RGBA->RGB cheaply before encode -- screenshots
-/// are always opaque after compositing, so dropping alpha is correctness-
-/// neutral and saves ~25% bytes through DEFLATE and in file size. on the
-/// big-stitch streaming path the repack would land on the critical path
-/// (encode runs in parallel with the next strip's GPU work, but the
-/// repack doesn't), so callers there pass `TruecolorAlpha` and skip it
+/// per-image color type. screenshots are opaque after compositing, so
+/// dropping alpha (`Rgb`) is correctness-neutral and saves ~25% bytes.
+/// the big-stitch streaming path passes `Rgba` instead: there the repack
+/// would land on the critical path the parallel encode otherwise hides
 #[derive(Copy, Clone)]
 pub enum PngColor {
     Rgb,
@@ -108,8 +104,8 @@ fn png_header(width: u32, height: u32, color: PngColor) -> Result<Header> {
     Ok(header)
 }
 
-/// project the cli's Compression onto mtpng's enum. one-line, but isolated
-/// here so the cli module doesn't import mtpng
+/// project the cli's Compression onto mtpng's enum. isolated here so the
+/// cli module doesn't import mtpng
 fn map_compression(c: Compression) -> mtpng::CompressionLevel {
     match c {
         Compression::Fast => mtpng::CompressionLevel::Fast,
@@ -120,26 +116,15 @@ fn map_compression(c: Compression) -> mtpng::CompressionLevel {
 
 /// build encoder Options sized for the given image width.
 ///
-/// - compression level: caller-chosen via the cli `-l` flag. default is
-///   `fast` (mtpng Fast / zlib level 1) because the ~15% file-size bump
-///   over `default` pays back ~3x in encode time, and mtpng parallelizes
-///   that across all cores on top. raise to `default` or `high` when
-///   archival storage matters more than encode latency
-/// - streaming: emit one IDAT per compressed work unit. without this mtpng
-///   buffers the full compressed image and writes one IDAT at the end, but
-///   PNG chunk length is u32 so a single IDAT is capped at 4 GiB - 1, which
-///   large stitches exceed. mtpng's finish() then reports the generic
-///   "Incomplete image input" rather than the chunk-size error from the
-///   worker that actually failed.
-/// - chunk_size at least one filtered-row (stride+1) bytes: mtpng splits the
-///   image into pixel chunks of chunk_size bytes for parallel filter+deflate,
-///   computes chunks_total from total bytes and chunk_size, then assigns each
-///   chunk a row range by integer division. when one filtered row is larger
-///   than chunk_size, chunks_total exceeds height and some chunks get a
-///   zero-row range. read_row pushes unconditionally, so the accumulator
-///   never matches its zero capacity, the chunk never lands, and finish()
-///   returns "Incomplete image input". raising chunk_size keeps chunks_total
-///   <= height
+/// - compression level: caller-chosen via `-l`, default `fast`.
+/// - streaming: emit one IDAT per compressed work unit. without it mtpng
+///   writes one IDAT at the end, but PNG chunk length is u32 so a single
+///   IDAT caps at 4 GiB - 1, which large stitches exceed.
+/// - chunk_size at least one filtered row (stride+1 bytes): mtpng splits
+///   the image into chunk_size-byte chunks and assigns each a row range by
+///   integer division. a row larger than chunk_size makes chunks_total
+///   exceed height, leaving some chunks with a zero-row range that never
+///   lands and a finish() that returns "Incomplete image input"
 fn png_options(width: u32, compression: Compression, color: PngColor) -> Result<Options<'static>> {
     let mut options = Options::new();
     options
@@ -159,11 +144,10 @@ fn png_options(width: u32, compression: Compression, color: PngColor) -> Result<
     Ok(options)
 }
 
-/// open an mtpng encoder for an RGBA8 image, write the header, run
-/// `write_body` to emit the pixel rows, then close it out with finish().
-/// callers fill `write_body` with one or more `write_image_rows` calls -
-/// `write_png` hands the full buffer in one go, the streaming stitch path
-/// hands one tile-row strip at a time
+/// open an mtpng encoder, write the header, run `write_body` to emit the
+/// pixel rows, then finish(). `write_png` hands the full buffer in one
+/// `write_image_rows` call; the streaming stitch path hands one tile-row
+/// strip at a time
 pub fn write_png_streaming<W, F>(
     width: u32,
     height: u32,
@@ -188,19 +172,15 @@ where
 }
 
 /// repack `rgba` (4 bytes per pixel) into a fresh RGB buffer (3 bytes
-/// per pixel), dropping alpha. screenshots are always opaque after
-/// compositing (compositors deliver xrgb8888 with X bits == 0xff), so
-/// dropping alpha is correctness-neutral and saves a quarter of the
-/// bytes the encoder has to compress. on a single thread the repack is
-/// ~12 ms for 3x4k and lands on the critical path before the encode
-/// can start; rayon splits it across cores so the wall cost drops to
-/// ~2 ms
+/// per pixel), dropping alpha. screenshots are opaque after compositing,
+/// so dropping alpha is correctness-neutral and saves a quarter of the
+/// bytes the encoder compresses. rayon splits the repack across cores
 fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
     let pixels = rgba.len() / 4;
     let mut rgb = vec![0u8; pixels * 3];
-    // chunk size in pixels. each rayon task handles a contiguous span;
-    // 64 Ki pixels = 256 KiB read + 192 KiB write keeps the L2 working
-    // set warm while still giving rayon enough chunks to load-balance
+    // each rayon task handles a contiguous span. 64 Ki pixels = 256 KiB
+    // read + 192 KiB write keeps the L2 set warm while giving rayon
+    // enough chunks to load-balance
     const CHUNK_PIXELS: usize = 64 * 1024;
     rgba.par_chunks(CHUNK_PIXELS * 4)
         .zip(rgb.par_chunks_mut(CHUNK_PIXELS * 3))
@@ -233,9 +213,7 @@ pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: 
 }
 
 /// settings the buffered-encode path needs: which encoder, plus that
-/// encoder's tuning knob. derived once from the cli; the daemon
-/// receives the cli on the wire so the same struct serializes its way
-/// across the IPC boundary
+/// encoder's tuning knobs. derived from the cli
 #[derive(Copy, Clone, Debug)]
 pub struct EncodeSettings {
     pub encoding: Encoding,
@@ -253,10 +231,9 @@ impl EncodeSettings {
     }
 }
 
-/// encode `picture` into `writer` using the encoder named by
-/// `settings.encoding`. PNG runs through the existing mtpng path; the
-/// rest go through the `image` crate's per-format encoders against the
-/// RGBA->RGB repack
+/// encode `picture` into `writer` using `settings.encoding`. PNG runs
+/// through the mtpng path; the rest go through their per-format encoders
+/// against the RGBA->RGB repack
 pub fn write_image<W: Write>(picture: &Picture, settings: EncodeSettings, writer: W) -> Result<()> {
     if settings.encoding == Encoding::Png {
         return write_png(picture, settings.compression, writer);
@@ -291,12 +268,8 @@ fn encode_buffered<W: Write>(
     }
 }
 
-/// shared bail message for every "feature not compiled in" stub. used
-/// by encode_jpeg / encode_pnm / encode_qoi / encode_webp /
-/// encode_avif / encode_jxl when their respective cargo feature is
-/// off. dead when every feature is enabled (default config), which is
-/// why `allow(dead_code)` -- the function exists for the slim-build
-/// cases where at least one feature is off
+/// shared bail message for the "feature not compiled in" encoder stubs.
+/// dead when every feature is on (the default), hence `allow(dead_code)`
 #[allow(dead_code)]
 fn bail_feature_off<T>(format: &str, feature: &str) -> Result<T> {
     anyhow::bail!(
@@ -306,10 +279,9 @@ fn bail_feature_off<T>(format: &str, feature: &str) -> Result<T> {
     )
 }
 
-/// JPEG via mozjpeg. mozjpeg's safe-rust `Compress` writes the entire
-/// JPEG to its internal buffer (no streaming writer interface), so we
-/// hand the bytes to the caller's writer once at the end. mozjpeg-sys
-/// vendors libjpeg-mozjpeg and static-links the result
+/// JPEG via mozjpeg. `Compress` has no streaming writer interface, so we
+/// write the whole buffer to the caller's writer at the end. mozjpeg-sys
+/// vendors and static-links libjpeg-mozjpeg
 #[cfg(feature = "jpeg")]
 fn encode_jpeg<W: Write>(
     rgb: &[u8],
@@ -345,9 +317,7 @@ fn encode_jpeg<W: Write>(
     bail_feature_off("JPEG", "jpeg")
 }
 
-/// PNM/PPM (P6 binary pixmap). format is `"P6\n{w} {h}\n255\n"` plus
-/// raw RGB bytes. simple enough to write inline rather than pull in a
-/// crate just for this
+/// PNM/PPM (P6 binary pixmap): `"P6\n{w} {h}\n255\n"` plus raw RGB bytes
 #[cfg(feature = "pnm")]
 fn encode_pnm<W: Write>(rgb: &[u8], width: u32, height: u32, mut writer: W) -> Result<()> {
     write!(writer, "P6\n{width} {height}\n255\n")?;
@@ -360,10 +330,9 @@ fn encode_pnm<W: Write>(_rgb: &[u8], _w: u32, _h: u32, _writer: W) -> Result<()>
     bail_feature_off("PNM", "pnm")
 }
 
-/// QOI via the `qoi` crate. quality is ignored -- QOI is lossless and
-/// has no compression dial. the crate writes the full QOI byte stream
-/// into an owned Vec which we copy into the caller's writer at the
-/// end (no streaming API exists upstream)
+/// QOI via the `qoi` crate. quality is ignored -- QOI is lossless. the
+/// crate has no streaming API, so we copy the encoded Vec into the
+/// caller's writer at the end
 #[cfg(feature = "qoi")]
 fn encode_qoi<W: Write>(rgb: &[u8], width: u32, height: u32, mut writer: W) -> Result<()> {
     let encoded = qoi::encode_to_vec(rgb, width, height).map_err(|e| anyhow!("qoi encode: {e}"))?;
@@ -376,9 +345,8 @@ fn encode_qoi<W: Write>(_rgb: &[u8], _w: u32, _h: u32, _writer: W) -> Result<()>
     bail_feature_off("QOI", "qoi")
 }
 
-/// WebP via libwebp (lossy at `quality`). `webp::Encoder` returns a
-/// `WebPMemory` owning the encoded bytes; we copy them into the
-/// caller's writer at the end. libwebp-sys vendors + static-links
+/// WebP via libwebp (lossy at `quality`). copies the encoded bytes into
+/// the caller's writer at the end. libwebp-sys vendors and static-links
 #[cfg(feature = "webp")]
 fn encode_webp<W: Write>(
     rgb: &[u8],
@@ -403,12 +371,9 @@ fn encode_webp<W: Write>(
     bail_feature_off("WebP", "webp")
 }
 
-/// AVIF via `ravif`. wraps the RGB byte buffer in a borrowed `Img`
-/// view (no copy), runs the encoder, and hands the resulting bytes to
-/// the caller's writer. speed=4 is the dial wayshot and grim picked,
-/// splitting the difference on rav1e's 1-10 speed-vs-quality scale;
-/// quality 1-100 maps straight through to ravif's internal quality
-/// target
+/// AVIF via `ravif`. speed=4 splits the difference on rav1e's 1-10
+/// speed-vs-quality scale (matching wayshot/grim); quality 1-100 maps
+/// straight through to ravif's quality target
 #[cfg(feature = "avif")]
 fn encode_avif<W: Write>(
     rgb: &[u8],
@@ -417,9 +382,8 @@ fn encode_avif<W: Write>(
     quality: u8,
     mut writer: W,
 ) -> Result<()> {
-    // ravif wants RGB pixels as &[rgb::Rgb<u8>]. our buffer is &[u8]
-    // with three bytes per pixel laid out the same way, so we
-    // bytemuck-cast through a slice view without copying
+    // ravif wants &[rgb::Rgb<u8>]; our &[u8] has the same layout, so
+    // cast the slice view without copying
     let rgb_pixels: &[rgb::Rgb<u8>] = bytemuck::cast_slice(rgb);
     let img = ravif::Img::new(rgb_pixels, width as usize, height as usize);
     let encoded = ravif::Encoder::new()
@@ -442,14 +406,11 @@ fn encode_avif<W: Write>(
     bail_feature_off("AVIF", "avif")
 }
 
-/// JPEG-XL via jpegxl-rs (libjxl bindings -- libjxl is a runtime
-/// system dep, wired through package.nix buildInputs and flake.nix
-/// LD_LIBRARY_PATH). JXL's main quality dial is "distance"
-/// (Butteraugli), where 0.0 is mathematically lossless, 1.0 is
-/// visually lossless, and up to ~15.0 trades quality for size. the
-/// builder's `jpeg_quality(0..=100)` runs libjxl's own
-/// quality-to-distance conversion (`JxlEncoderDistanceFromQuality`)
-/// so the user's `-q` lands wherever libjxl thinks it should
+/// JPEG-XL via jpegxl-rs (libjxl bindings; libjxl is a runtime system
+/// dep wired through package.nix buildInputs and flake.nix
+/// LD_LIBRARY_PATH). the builder's `jpeg_quality(0..=100)` runs libjxl's
+/// own quality-to-distance conversion (`JxlEncoderDistanceFromQuality`),
+/// so `-q` maps onto JXL's Butteraugli distance dial
 #[cfg(feature = "jxl")]
 fn encode_jxl<W: Write>(
     rgb: &[u8],
@@ -482,7 +443,7 @@ fn encode_jxl<W: Write>(
 
 pub fn save_image(picture: &Picture, settings: EncodeSettings, path: &Path) -> Result<()> {
     let file = File::create(path)?;
-    // matches Destination::open's capacity; smaller would chunk mtpng's
+    // matches Destination::open's capacity; smaller would split mtpng's
     // strip writes into multiple syscalls per strip
     write_image(
         picture,
@@ -491,18 +452,17 @@ pub fn save_image(picture: &Picture, settings: EncodeSettings, path: &Path) -> R
     )
 }
 
-/// hand `picture`'s raw RGBA bytes to the system clipboard via arboard.
-/// one-shot helper: builds a fresh `Clipboard`, sets, drops. for the
-/// daemon, which holds a warmed handle across requests, use
-/// [`set_clipboard_image`] directly
+/// hand `picture`'s raw RGBA bytes to the system clipboard via arboard,
+/// building a fresh `Clipboard`. the daemon holds a warmed handle across
+/// requests, so it uses [`set_clipboard_image`] directly
 pub fn copy_to_clipboard(picture: &Picture) -> Result<()> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| anyhow!("clipboard init: {e}"))?;
     set_clipboard_image(&mut clipboard, picture)
 }
 
-/// set `picture` on a pre-built clipboard handle. lets the daemon reuse
+/// set `picture` on a pre-built clipboard handle, so the daemon reuses
 /// one `arboard::Clipboard` across requests instead of paying the
-/// `Clipboard::new()` wayland-probe cost (~10-50 ms) per invocation
+/// `Clipboard::new()` wayland-probe cost per invocation
 pub fn set_clipboard_image(clipboard: &mut arboard::Clipboard, picture: &Picture) -> Result<()> {
     clipboard
         .set_image(arboard::ImageData {
@@ -515,11 +475,9 @@ pub fn set_clipboard_image(clipboard: &mut arboard::Clipboard, picture: &Picture
 }
 
 /// write `picture`'s encoded bytes to `output` (file path or stdout).
-/// clipboard handling is the caller's job: the one-shot path follows up
-/// with [`copy_to_clipboard`]; the daemon uses its warmed handle via
-/// [`set_clipboard_image`]. `stdout_writer` is only consumed on
-/// `Destination::Stdout` -- one-shot passes a locked stdout, the daemon
-/// passes a `&mut Vec<u8>` so the bytes can ride back through IPC
+/// clipboard handling is the caller's job. `stdout_writer` is only
+/// consumed on `Destination::Stdout`: one-shot passes a locked stdout,
+/// the daemon passes a `&mut Vec<u8>` so the bytes ride back through IPC
 pub fn write_outputs<W: Write>(
     picture: &Picture,
     output: Option<&Destination>,
@@ -534,8 +492,8 @@ pub fn write_outputs<W: Write>(
     Ok(())
 }
 
-/// human-readable summary of what `write_outputs` produced -- goes to stdout
-/// (or stderr when stdout is the PNG byte stream)
+/// human-readable summary of what `write_outputs` produced. callers
+/// print it to stderr so stdout stays clean for piped image bytes
 pub fn output_summary(
     width: u32,
     height: u32,
@@ -547,8 +505,7 @@ pub fn output_summary(
         (Some(d), true) => format!("wrote {} ({dims}) + clipboard", d.display()),
         (Some(d), false) => format!("wrote {} ({dims})", d.display()),
         (None, true) => format!("copied to clipboard ({dims})"),
-        // unreachable in practice - callers normalize Cli to ensure at least
-        // one destination is set - but render something sensible just in case
+        // unreachable: Cli normalization guarantees a destination
         (None, false) => format!("captured {dims} (no destination)"),
     }
 }

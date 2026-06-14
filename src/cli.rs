@@ -35,18 +35,16 @@ const TAGLINES: &[&str] = &[
 ];
 
 /// custom `--version` handler. tty: figlet with the version number on
-/// the last line and an italic random tagline below. non-tty: the
-/// standard `<name> <version>` so piped/scripted callers get something
-/// parseable. clap's built-in `--version` doesn't give us this much
-/// layout control, so it's disabled and we route through here instead
+/// the last line and a random italic tagline below. non-tty: the bare
+/// `<name> <version>` for piped/scripted callers. clap's built-in
+/// `--version` is disabled in favor of this for layout control
 pub fn print_version() {
     let stdout = std::io::stdout();
     if !std::io::IsTerminal::is_terminal(&stdout) {
         println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         return;
     }
-    // wall-clock nanos as the entropy source; five buckets and human-paced
-    // --version calls give plenty of variety without dragging in rand
+    // wall-clock nanos as the entropy source, to avoid pulling in rand
     let idx = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos() as usize)
@@ -61,10 +59,9 @@ pub fn print_version() {
 
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
 #[command(
-    // `about` defaults to CARGO_PKG_DESCRIPTION -- see Cargo.toml's
-    // `[package]` block. clap's auto `--version` is disabled in favor
-    // of a custom flag (see `version` field) routed through
-    // [`print_version`] so we can lay the figlet out the way we want
+    // `about` defaults to CARGO_PKG_DESCRIPTION. clap's auto `--version`
+    // is disabled in favor of the `version` field routed through
+    // [`print_version`] for figlet layout control
     disable_version_flag = true,
     about,
     after_help = concat!(
@@ -248,12 +245,10 @@ pub struct Cli {
     #[serde(skip)]
     pub version: bool,
 
-    /// coordinate space the user asked for on the picker flag. derived
-    /// state populated by `pipeline::normalize_region` after outputs are
-    /// known; only meaningful when an interactive flag is set, so the
-    /// picker tooltip can report numbers in the user's chosen space. not
-    /// a clap arg; `#[serde(default)]` so the daemon's deserialization
-    /// is tolerant of older clients
+    /// coordinate space the user asked for on the picker flag. populated
+    /// by `pipeline::normalize_region` after outputs are known, so the
+    /// picker tooltip reports numbers in the user's chosen space. not a
+    /// clap arg; `#[serde(default)]` tolerates older daemon clients
     #[arg(skip)]
     #[serde(default)]
     pub picker_space: CoordinateSpace,
@@ -271,10 +266,9 @@ pub enum CompletionShell {
     Zsh,
 }
 
-/// how the user named the display on `-d`. parsed from a single
-/// string -- numeric value goes to `Index`, anything else to `Name`.
-/// resolved against `&[OutputInfo]` (whatever the backend gave us)
-/// via [`Cli::display_index`] right after `ready_outputs()` returns
+/// how the user named the display on `-d`: numeric goes to `Index`,
+/// anything else to `Name`. resolved against `&[OutputInfo]` via
+/// [`Cli::display_index`] after `ready_outputs()` returns
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DisplaySelector {
     Index(usize),
@@ -294,10 +288,9 @@ impl FromStr for DisplaySelector {
 
 /// supported output image encodings. PNG is the default and uses the
 /// streaming mtpng path; the rest go through the buffered encoder
-/// dispatch in [`crate::image`]. Avif and Jxl are present in the enum
-/// regardless of cargo features so the parser always accepts them --
-/// trying to actually encode without the feature compiled in errors
-/// at runtime with a clear message
+/// dispatch in [`crate::image`]. every variant is present regardless of
+/// cargo features so the parser always accepts them; encoding without
+/// the feature compiled in errors at runtime
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum Encoding {
     #[default]
@@ -423,14 +416,21 @@ impl Cli {
     pub fn effective_quality(&self) -> u8 {
         self.quality.unwrap_or(90)
     }
+
+    /// baseline Cli for unit tests: whatever a bare invocation parses to.
+    /// goes through clap so fixtures pick up new fields and their real
+    /// defaults without repeating the field list
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self::parse_from([env!("CARGO_PKG_NAME")])
+    }
 }
 
-/// explicit region. coordinate space depends on which flag produced it:
-/// `-r` is logical (compositor units), `-R` is physical at max-scale.
-/// pipeline code always works in physical-max-scale; `normalize_region`
-/// in `pipeline.rs` converts the logical case after outputs are known.
-/// width and height are unsigned because a zero-or-negative-extent rect
-/// doesn't make sense as a capture target
+/// explicit region. `-r` is logical (compositor units), `-R` is physical
+/// at max-scale. pipeline code works in physical-max-scale;
+/// `normalize_region` converts the logical case after outputs are known.
+/// width and height are unsigned: a zero-or-negative-extent rect is not
+/// a valid capture target
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Region {
     pub x: i32,

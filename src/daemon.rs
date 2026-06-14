@@ -1,9 +1,8 @@
 //! ipc daemon. the server holds a long-lived capture backend and warmed
-//! wgpu state across invocations. the client forwards a parsed [`Cli`]
-//! over a [`transport`]-supplied stream and prints the daemon's
-//! stdout/stderr verbatim. manual lifecycle: start with `yip daemon`,
-//! stop with SIGTERM. falls back to in-process when no daemon is
-//! reachable, so daemon-less use is unchanged
+//! wgpu state across invocations; the client forwards a parsed [`Cli`]
+//! over a [`transport`] stream and prints the daemon's stdout/stderr
+//! verbatim. start with `yip daemon`, stop with SIGTERM. clients fall
+//! back to in-process when no daemon is reachable
 
 use std::io::{Read, Write};
 
@@ -22,8 +21,8 @@ pub(crate) struct Request {
     pub cli: Cli,
 }
 
-/// `stdout` is `Vec<u8>` so the daemon can ship raw PNG bytes back when
-/// the user pipes. summary text and errors stay in `stderr` as UTF-8
+/// `stdout` is `Vec<u8>` so the daemon can ship raw PNG bytes back for a
+/// pipe; summary text and errors stay in `stderr` as UTF-8
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Response {
     pub exit_code: i32,
@@ -54,8 +53,8 @@ pub(crate) fn read_msg<R: Read, T: for<'de> Deserialize<'de>>(stream: &mut R) ->
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf)?;
     let len = u32::from_le_bytes(len_buf) as usize;
-    // sanity bound -- request messages are small, capped to keep a hostile
-    // client from forcing a giant alloc here
+    // request messages are small; cap to stop a hostile client forcing a
+    // giant alloc
     if len > 64 * 1024 {
         bail!("oversized message: {len} bytes");
     }
@@ -64,9 +63,9 @@ pub(crate) fn read_msg<R: Read, T: for<'de> Deserialize<'de>>(stream: &mut R) ->
     postcard::from_bytes(&buf).map_err(|e| anyhow!("decode: {e}"))
 }
 
-/// streaming response wire format, used instead of `write_msg(stream, &response)`
-/// to avoid two intermediate copies of the stdout PNG payload (postcard
-/// buffer + decoded `Response.stdout` on the client). layout:
+/// streaming response wire format, used instead of `write_msg` to avoid
+/// two intermediate copies of the stdout PNG payload (postcard buffer +
+/// decoded `Response.stdout` on the client). layout:
 ///
 /// ```text
 ///   i32 exit_code
@@ -86,11 +85,10 @@ pub(crate) fn write_response<W: Write>(stream: &mut W, resp: &Response) -> Resul
     Ok(())
 }
 
-/// streaming reader pair to [`write_response`]. reads meta into a
+/// streaming reader pair to [`write_response`]. reads the meta into a
 /// [`Response`] then streams the raw stdout bytes straight to `stdout_w`
-/// (typically a locked `std::io::Stdout`) without ever materializing a
-/// full `Vec<u8>` of the PNG payload on the client side. returns the
-/// metadata-only Response (with empty `stdout`)
+/// (typically a locked stdout) without buffering the full PNG payload.
+/// returns the metadata-only Response (empty `stdout`)
 pub(crate) fn read_response<R: Read, W: Write>(
     stream: &mut R,
     stdout_w: &mut W,
@@ -109,13 +107,13 @@ pub(crate) fn read_response<R: Read, W: Write>(
     let stderr = String::from_utf8(stderr_buf).map_err(|e| anyhow!("stderr utf-8: {e}"))?;
     stream.read_exact(&mut u32_buf)?;
     let stdout_len = u32::from_le_bytes(u32_buf) as usize;
-    // 256MB covers a 7K-wide selection at ~30B/pixel worst-case encode.
-    // anything bigger is a corrupt or hostile server
+    // 256MB covers a 7K-wide selection at worst-case encode size; bigger
+    // is a corrupt or hostile server
     if stdout_len > 256 * 1024 * 1024 {
         bail!("oversized stdout: {stdout_len} bytes");
     }
-    // copy from socket to stdout in 64KB chunks. avoids holding the
-    // 20+ MB PNG in memory client-side
+    // copy socket -> stdout in 64KB chunks so the full PNG never sits in
+    // client memory
     let mut remaining = stdout_len;
     let mut buf = vec![0u8; 64 * 1024];
     while remaining > 0 {
@@ -138,25 +136,9 @@ mod tests {
     use std::io::Cursor;
 
     fn sample_cli() -> Cli {
-        Cli {
-            region: None,
-            region_physical: None,
-            interactive_logical: false,
-            interactive_physical: false,
-            interactive_display: false,
-            display: None,
-            output: Some(std::path::PathBuf::from("/tmp/snap.png")),
-            clipboard: false,
-            include_cursor: false,
-            compression: crate::cli::Compression::Fast,
-            encoding: None,
-            quality: None,
-            verbose: 0,
-            completions: None,
-            list_displays: false,
-            version: false,
-            picker_space: Default::default(),
-        }
+        let mut cli = Cli::for_test();
+        cli.output = Some(std::path::PathBuf::from("/tmp/snap.png"));
+        cli
     }
 
     #[test]
@@ -166,8 +148,8 @@ mod tests {
         write_msg(&mut buf, &req).unwrap();
         let mut cursor = Cursor::new(buf);
         let decoded: Request = read_msg(&mut cursor).unwrap();
-        // Request doesn't derive PartialEq; re-encode both sides and compare
-        // bytes. postcard is deterministic so equal values produce equal bytes
+        // Request has no PartialEq; postcard is deterministic, so compare
+        // re-encoded bytes
         let orig_bytes = postcard::to_allocvec(&req).unwrap();
         let decoded_bytes = postcard::to_allocvec(&decoded).unwrap();
         assert_eq!(orig_bytes, decoded_bytes);
@@ -175,10 +157,8 @@ mod tests {
 
     #[test]
     fn write_then_read_response_streams_binary_stdout() {
-        // the streaming wire format hands raw stdout bytes directly to
-        // the reader's stdout_w sink instead of materializing them in
-        // memory. verify the end-to-end roundtrip preserves binary
-        // content and reports the meta correctly
+        // the roundtrip streams raw stdout bytes to the sink and preserves
+        // binary content + meta
         let png_bytes: Vec<u8> = (0..1024).map(|i| (i % 256) as u8).collect();
         let resp = Response {
             exit_code: 0,
@@ -201,8 +181,8 @@ mod tests {
 
     #[test]
     fn read_msg_rejects_oversized_length_prefix() {
-        // 300MB length prefix exceeds the 256MB cap; should bail before
-        // trying to allocate
+        // a 300MB length prefix exceeds the 64KB cap and bails before
+        // allocating
         let bad_len: u32 = 300 * 1024 * 1024;
         let buf = bad_len.to_le_bytes().to_vec();
         let mut cursor = Cursor::new(buf);

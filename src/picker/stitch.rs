@@ -1,15 +1,13 @@
-//! GPU-side region/full-desktop stitch: takes captured outputs (shm uploads
-//! or imported dmabufs) and a logical-coord rect, renders the rect into a
-//! destination texture, reads it back as RGBA bytes.
+//! GPU-side region/full-desktop stitch: take captured outputs (shm
+//! uploads or imported dmabufs) and a logical-coord rect, render the rect
+//! into a destination texture, read it back as RGBA bytes.
 //!
-//! Used in three places:
-//! - The picker (drag-release -> final selection).
-//! - The no-flag full-desktop capture (bounding box across all displays).
-//! - Explicit region capture via `-r` / `-R` (may span monitors).
+//! used by the picker (drag-release), the no-flag full-desktop capture,
+//! and explicit-region capture (`-r` / `-R`, may span monitors).
 //!
-//! Picker-only state (windows, surfaces, render pipeline) lives in
-//! [`super::render`]; this file is the stitch logic + the shared resources
-//! both paths need (bind-group layout, stitch pipeline, screenshot upload)
+//! picker-only state (windows, surfaces, render pipeline) lives in
+//! [`super::render`]; this file is the stitch logic plus the shared
+//! resources both paths need
 
 use std::io::Write;
 
@@ -25,19 +23,18 @@ use crate::image::{Picture, write_png_streaming};
 
 use crate::gpu::Prewarmed;
 
-/// drags smaller than this in either axis are treated as a misclick - the
-/// picker keeps running rather than emitting a near-zero-pixel region
+/// drags smaller than this in either axis are a misclick; the picker
+/// keeps running rather than emit a near-zero-pixel region
 const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
 
-/// `pub(crate)` so [`crate::gpu::pipeline_cache_path`] can hash this
-/// alongside the picker shader - the on-disk pipeline cache must invalidate
-/// when either shader's source changes
+/// `pub(crate)` so [`crate::gpu::pipeline_cache_path`] can hash it
+/// alongside the picker shader; the on-disk cache must invalidate when
+/// either shader's source changes
 pub(crate) const STITCH_SHADER: &str = include_str!("../shaders/stitch.wgsl");
 
-/// borrowed view of just the fields [`gpu_stitch`] needs. [`Stitch`]
-/// produces one of these via `stitch_ctx()` so the actual stitch +
-/// readback code is shared by all three entry paths (full-desktop,
-/// explicit region, picker-on-release)
+/// borrowed view of the fields [`gpu_stitch`] needs. [`Stitch`] produces
+/// one via `stitch_ctx()` so the stitch + readback code is shared by all
+/// three entry paths
 pub(crate) struct StitchCtx<'a> {
     pub(crate) device: &'a wgpu::Device,
     pub(crate) queue: &'a wgpu::Queue,
@@ -49,11 +46,10 @@ pub(crate) struct StitchCtx<'a> {
     pub(crate) staging_pool: &'a crate::gpu::StagingBufferPool,
 }
 
-/// owned bundle of stitch-relevant GPU + capture state: device, queue,
-/// uploaded screenshot textures, and the shared stitch pipeline. built
-/// by [`create_stitch`] for the full-desktop / explicit-region paths,
-/// or moved out of a [`super::render::PickerState`] via
-/// `into_stitch_assets` after the picker UI is dropped
+/// owned bundle of stitch-relevant GPU + capture state. built by
+/// [`create_stitch`] for the full-desktop/explicit-region paths, or moved
+/// out of a [`super::render::PickerState`] via `into_stitch_assets` after
+/// the picker UI drops
 pub(crate) struct Stitch {
     pub(super) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
@@ -92,15 +88,10 @@ struct StitchUniforms {
     src_uv: [f32; 4],
 }
 
-/// GPU resources every stitch path needs: the shared bind-group layout +
-/// pipeline layout (the picker reuses these for its own fragment
-/// pipeline), and the stitch-specific sampler + pipeline.
-///
-/// `Clone` is shallow -- every field is a wgpu handle that internally
-/// ref-counts its real resource, so cloning yields additional handles
-/// to the same underlying pipeline / layout / sampler. built once in
-/// [`crate::gpu::prewarm`] and cloned per request from
-/// [`crate::gpu::Prewarmed`]
+/// GPU resources every stitch path needs: the shared bind-group +
+/// pipeline layouts (the picker reuses these for its fragment pipeline)
+/// and the stitch-specific sampler + pipeline. `Clone` is shallow (wgpu
+/// handles). built once in [`crate::gpu::prewarm`], cloned per request
 #[derive(Clone)]
 pub(crate) struct StitchResources {
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
@@ -134,9 +125,8 @@ pub(crate) fn build_stitch_resources(
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 2,
-                // stitch vertex shader reads dst_clip/src_uv to position the
-                // quad; picker fragment shader reads the uniforms. one BGL
-                // serves both pipelines
+                // stitch vertex shader reads dst_clip/src_uv; picker
+                // fragment shader reads the uniforms. one BGL serves both
                 visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
@@ -156,8 +146,8 @@ pub(crate) fn build_stitch_resources(
         label: Some("stitch"),
         source: wgpu::ShaderSource::Wgsl(STITCH_SHADER.into()),
     });
-    // nearest-neighbor matches the prior CPU `floor()` indexing - sharp, no
-    // smoothing across per-monitor sub-rect boundaries
+    // nearest-neighbor: sharp, no smoothing across per-monitor sub-rect
+    // boundaries
     let stitch_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("stitch"),
         mag_filter: wgpu::FilterMode::Nearest,
@@ -166,8 +156,8 @@ pub(crate) fn build_stitch_resources(
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         ..Default::default()
     });
-    // stitch pipeline targets Rgba8UnormSrgb regardless of any surface format
-    // (stitch renders to an offscreen texture we read back as PNG bytes)
+    // targets Rgba8UnormSrgb regardless of surface format; stitch renders
+    // to an offscreen texture we read back as PNG bytes
     let stitch_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("stitch"),
         layout: Some(&pipeline_layout),
@@ -204,11 +194,11 @@ pub(crate) fn build_stitch_resources(
     }
 }
 
-/// build the GPU-side assets needed to stitch a region from captured outputs:
-/// uploaded screenshot textures (or imported dmabufs) plus cloned handles
-/// to the shared stitch pipeline / sampler / BGL from `warmed`. used by
-/// the full-desktop and explicit-region paths; the picker invokes
-/// `create_picker_state` instead, which adds its own pipeline + windows
+/// build the GPU-side assets to stitch a region: uploaded screenshot
+/// textures (or imported dmabufs) plus cloned handles to the shared stitch
+/// pipeline/sampler/BGL. used by the full-desktop and explicit-region
+/// paths; the picker uses `create_picker_state`, which adds its own
+/// pipeline + windows
 pub(crate) fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Stitch> {
     let device = warmed.device.clone();
     let queue = warmed.queue.clone();
@@ -238,16 +228,13 @@ pub(crate) fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) ->
     })
 }
 
-/// build a sampleable wgpu Texture for each capture. for shm sources
-/// the bytes are uploaded. for dmabuf sources the existing GPU buffer is
-/// imported zero-copy; if `placement.y_invert` is set (compositor reported
-/// `Transform::Flipped180`) we run a one-shot GPU blit through the stitch
-/// pipeline with vertically reversed UVs, so downstream code can treat
-/// every returned view as naturally oriented. returns the textures' views
-/// (each holds an Arc to the texture, keeping it alive) alongside the
-/// placements (with Shm sources replaced by empty vecs so the original
-/// bytes can drop, and `y_invert` cleared since the post-flip texture
-/// is in natural orientation)
+/// build a sampleable wgpu Texture for each capture. shm sources upload
+/// their bytes; dmabuf sources import zero-copy, and a `y_invert` capture
+/// (compositor `Transform::Flipped180`) gets a one-shot GPU blit with
+/// reversed-V UVs so downstream code sees naturally-oriented views.
+/// returns the views (each Arc-holds its texture) plus the placements,
+/// with Shm sources emptied so the original bytes drop and `y_invert`
+/// cleared
 pub(super) fn upload_screenshots(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -317,11 +304,9 @@ pub(super) fn upload_screenshots(
 }
 
 /// blit `source` into a fresh Rgba8UnormSrgb texture with the V coordinate
-/// reversed, undoing a `Transform::Flipped180` capture. reuses the existing
-/// stitch pipeline (full-screen quad, sampler, bind-group layout); the
-/// only thing special is the `src_uv` rect, which goes 1->0 in V instead
-/// of 0->1. one-shot per flipped output per session, so the cost is in
-/// the noise versus capture itself
+/// reversed, undoing a `Transform::Flipped180` capture. reuses the stitch
+/// pipeline; the only difference is the `src_uv` rect, which runs 1->0 in
+/// V instead of 0->1
 #[cfg(target_os = "linux")]
 fn blit_y_flip(
     device: &wgpu::Device,
@@ -396,9 +381,9 @@ fn blit_y_flip(
     dest
 }
 
-/// allocate a 2D Rgba8UnormSrgb texture. Used for both source screenshots
-/// (TEXTURE_BINDING | COPY_DST) and stitch destinations (RENDER_ATTACHMENT |
-/// COPY_SRC)
+/// allocate a 2D Rgba8UnormSrgb texture, for both source screenshots
+/// (TEXTURE_BINDING | COPY_DST) and stitch destinations (RENDER_ATTACHMENT
+/// | COPY_SRC)
 fn rgba8_texture(
     device: &wgpu::Device,
     label: &str,
@@ -422,11 +407,10 @@ fn rgba8_texture(
     })
 }
 
-/// what gpu_stitch will produce for a selection: physical dims, the
-/// indices of monitors that contribute, the max physical/logical scale
-/// across them, and the sorted bounds in logical coords. None
-/// when the rect is sub-pixel or doesn't intersect any monitor. callers
-/// use this to size-check before invoking gpu_stitch
+/// what gpu_stitch will produce: physical dims, the contributing monitor
+/// indices, the max physical/logical scale, and the sorted logical
+/// bounds. `None` when the rect is sub-pixel or intersects no monitor.
+/// callers size-check with this before invoking gpu_stitch
 pub(crate) struct IntendedOutput {
     pub(crate) dims: (u32, u32),
     pub(crate) intersecting: Vec<usize>,
@@ -472,13 +456,13 @@ pub(crate) fn intended_output(
     })
 }
 
-/// GPU-resident final stitch. for each monitor that intersects the selection
-/// rect, render a quad sampling the screenshot texture into the destination,
-/// then read back as PNG-ready bytes.
+/// GPU-resident final stitch: for each monitor intersecting the rect,
+/// render a quad sampling its screenshot texture into the destination,
+/// then read back as RGBA bytes.
 ///
-/// outputs larger than the GPU's `max_texture_dimension_2d` are split into
-/// tiles and rendered sequentially. the per-tile readback writes directly
-/// into its slot in the final RGBA buffer. common case is a single tile
+/// outputs larger than the GPU's `max_texture_dimension_2d` split into
+/// tiles rendered sequentially, each readback writing into its slot in the
+/// final RGBA buffer. the common case is a single tile
 pub(crate) fn gpu_stitch(
     ctx: &StitchCtx<'_>,
     corner_a: (f64, f64),
@@ -491,9 +475,8 @@ pub(crate) fn gpu_stitch(
     let tile_size = ctx.device.limits().max_texture_dimension_2d;
 
     // bail before the rgba allocation commits pages we don't have. the
-    // picker path runs this check earlier so wgpu state isn't touched on
-    // the failure path; the explicit-region and full-desktop entries
-    // arrive here without that pre-check, so we run it once more
+    // picker path pre-checks earlier; the explicit-region and full-desktop
+    // entries arrive without that, so run it here
     ensure_alloc_fits(out_w, out_h)?;
 
     let row_stride_bytes = (out_w as usize) * 4;
@@ -511,14 +494,13 @@ pub(crate) fn gpu_stitch(
     }))
 }
 
-/// stitch the selection directly into a PNG encoder, one tile-row strip at
-/// a time. avoids the gpu_stitch path's full-rgba allocation by reusing a
-/// single strip buffer sized to one tile-row band. mtpng's worker threads
-/// compress in the background while the next strip's tiles render, so the
-/// encode runs in parallel with the next strip's GPU+memcpy work.
+/// stitch the selection directly into a PNG encoder, one tile-row strip
+/// at a time. avoids gpu_stitch's full-rgba allocation by reusing a single
+/// strip buffer sized to one tile-row band; mtpng's workers compress in
+/// the background while the next strip renders.
 ///
-/// returns the dimensions written, or `None` for a sub-pixel selection or
-/// no-monitor-intersect rect (gpu_stitch's same conditions)
+/// returns the dimensions written, or `None` for a sub-pixel or
+/// no-intersect rect (same conditions as gpu_stitch)
 pub(crate) fn gpu_stitch_to_png<W: Write>(
     ctx: &StitchCtx<'_>,
     corner_a: (f64, f64),
@@ -534,32 +516,27 @@ pub(crate) fn gpu_stitch_to_png<W: Write>(
     let tile_size = ctx.device.limits().max_texture_dimension_2d;
     let tiles_tall = out_h.div_ceil(tile_size);
 
-    // strip buffer covers one tile-row band. peak rgba memory is
-    // strip_h_max * out_w * 4 instead of out_h * out_w * 4 -- for any stitch
-    // taller than one tile this saves memory proportional to tiles_tall
-    // and skips the alloc+zero of the rows we'd never have written
+    // strip buffer covers one tile-row band, so peak rgba memory is
+    // strip_h_max * out_w * 4 rather than the full out_h * out_w * 4
     let strip_h_max = tile_size.min(out_h);
     let row_stride_bytes = out_w as usize * 4;
     ensure_alloc_fits(out_w, strip_h_max)?;
     let mut strip = vec![0u8; row_stride_bytes * strip_h_max as usize];
 
-    // when the selection sits fully inside a single monitor's logical
-    // rect there are no gaps anywhere in the output. the per-strip fill
-    // to transparent black is then pure wasted bandwidth, on the order
-    // of out_w * tile_size * 4 per strip
+    // when the selection sits fully inside one monitor's logical rect
+    // there are no gaps, so the per-strip clear-to-transparent is wasted
+    // bandwidth and gets skipped
     let no_gaps = plan.intersecting.len() == 1 && {
         let p = &ctx.placements[plan.intersecting[0]];
         let (lx, ly, lw, lh) = p.logical_rect();
         lx <= min_x && ly <= min_y && lx + lw >= max_x && ly + lh >= max_y
     };
 
-    // streaming stays on TruecolorAlpha: the strip is ~99 MB on a 3x4k
-    // stitch, and the RGBA->RGB repack would put ~12 ms of serial work on
-    // the critical path. mtpng's parallel deflate (Fast + zlib-rs) runs
-    // alongside the next strip's GPU+memcpy work, so shrinking the encode
-    // here doesn't shorten total wall time -- but adding the repack would.
-    // the buffered single-output path (write_png) still goes RGB because
-    // there's no parallel encode to mask the repack against
+    // streaming stays on TruecolorAlpha: mtpng's parallel deflate already
+    // runs alongside the next strip's GPU+memcpy work, so the RGBA->RGB
+    // repack would add serial critical-path work without shortening total
+    // wall time. the buffered write_png path goes RGB since it has no
+    // parallel encode to mask the repack against
     write_png_streaming(
         out_w,
         out_h,
@@ -585,12 +562,12 @@ pub(crate) fn gpu_stitch_to_png<W: Write>(
     Ok(Some((out_w, out_h)))
 }
 
-/// submit + collect all tiles in one horizontal tile-row band into `target`,
+/// submit + collect all tiles in one tile-row band into `target`,
 /// pipelined 2-deep so the GPU renders tile N+1 while the cpu scatters
-/// tile N's pixels. `target_row_start` is the first destination row within
-/// `target` -- the buffered path passes `ty * tile_size` (writing into the
-/// full rgba); the streaming path passes 0 (writing into a reused strip).
-/// dst stride is `plan.dims.0 * 4` for both paths
+/// tile N. `target_row_start` is the first destination row in `target`:
+/// the buffered path passes `ty * tile_size` (into the full rgba), the
+/// streaming path passes 0 (into a reused strip). dst stride is
+/// `plan.dims.0 * 4` for both
 fn stitch_tile_row(
     ctx: &StitchCtx<'_>,
     plan: &IntendedOutput,
@@ -649,11 +626,10 @@ struct TileDest {
     row_stride_bytes: usize,
 }
 
-/// a tile's GPU work has been submitted; this holds what `collect_tile`
-/// needs to wait for it and copy the result into the output buffer. owns
-/// the staging buffer rather than borrowing the destination slice so the
-/// caller can submit the next tile while the previous one's `collect_tile`
-/// still holds the dst `&mut`
+/// a submitted tile's GPU work, holding what `collect_tile` needs to wait
+/// for it and copy the result out. owns the staging buffer rather than
+/// borrowing the dst slice, so the caller can submit the next tile while
+/// the previous `collect_tile` still holds the dst `&mut`
 struct InFlightTile {
     staging: wgpu::Buffer,
     recv: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
@@ -665,11 +641,10 @@ struct InFlightTile {
     dest: TileDest,
 }
 
-/// submit one tile's render + texture-to-buffer copy, kick off the staging
-/// buffer's map_async, and return an `InFlightTile` the caller can later
-/// collect. the GPU runs the work in the background, so submitting the
-/// next tile before collecting this one lets the next render overlap the
-/// previous tile's CPU memcpy
+/// submit one tile's render + texture-to-buffer copy, kick off the
+/// staging map_async, and return an `InFlightTile` to collect later.
+/// submitting the next tile before collecting this one overlaps its render
+/// with this tile's CPU memcpy
 fn submit_tile(
     ctx: &StitchCtx<'_>,
     intersecting: &[usize],
@@ -690,8 +665,8 @@ fn submit_tile(
     );
     let tile_view = tile_tex.create_view(&Default::default());
 
-    // build a quad per intersecting monitor that overlaps THIS tile. monitors
-    // entirely outside this tile's VD rect contribute nothing
+    // one quad per intersecting monitor that overlaps this tile; monitors
+    // entirely outside the tile's VD rect contribute nothing
     let mut bind_groups: Vec<wgpu::BindGroup> = Vec::new();
     let mut uniforms_holder: Vec<wgpu::Buffer> = Vec::new();
     for &i in intersecting {
@@ -718,9 +693,8 @@ fn submit_tile(
         let clip_y_top = 1.0 - (dst_y0 / tile_h as f64) * 2.0;
         let clip_y_bot = 1.0 - (dst_y1 / tile_h as f64) * 2.0;
 
-        // u = (vd_offset_into_monitor * physical_per_logical) / physical_size
-        // = vd_offset_into_monitor / logical_size - physical and the scale
-        // factor cancel out, so we just divide by logical width/height
+        // u = vd_offset_into_monitor / logical_size: the physical size and
+        // scale factor cancel, leaving a divide by logical width/height
         let u_left = (ix0 - cx) / cw;
         let u_right = (ix1 - cx) / cw;
         let v_top = (iy0 - cy) / ch;
@@ -772,10 +746,8 @@ fn submit_tile(
                 view: &tile_view,
                 resolve_target: None,
                 depth_slice: None,
-                // clear to transparent: monitor-gap pixels not covered by
-                // any quad keep alpha=0. covered pixels get alpha=1 from
-                // the fragment shader (REPLACE blend), so the output is
-                // solid monitors over transparent gaps
+                // clear to transparent: gap pixels keep alpha=0, covered
+                // pixels get alpha=1 from the shader (REPLACE blend)
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
@@ -795,8 +767,8 @@ fn submit_tile(
 
     // wgpu requires bytes_per_row to be a multiple of 256
     let bpr = (tile_w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    // pool the staging buffer: across daemon requests with a stable
-    // monitor layout the size matches and we skip ~96 MB of mmap+munmap
+    // pool the staging buffer: across daemon requests with a stable layout
+    // the size matches and we reuse it instead of re-mmapping
     let staging = ctx.staging_pool.acquire(bpr as u64 * tile_h as u64);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -839,9 +811,9 @@ fn submit_tile(
 }
 
 /// wait for a submitted tile's GPU work and staging mapping, then copy the
-/// pixels into `target`. uses `submission_index` so a poll here only waits
-/// for this tile's submission -- pipelining works because any later
-/// submission keeps progressing on the GPU while we're memcpying
+/// pixels into `target`. polls on `submission_index` so it only waits for
+/// this tile, letting a later submission keep running on the GPU during
+/// the memcpy
 fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Result<()> {
     ctx.device
         .poll(wgpu::PollType::Wait {
@@ -863,19 +835,17 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
         row_start,
         row_stride_bytes,
     } = t.dest;
-    // fast path: one tile column, no wgpu row padding, no dst col offset.
-    // the whole tile is one contiguous slice in both src and dst, so a
-    // single bulk memcpy handles it
+    // fast path: one tile column, no row padding, no dst col offset, so
+    // the whole tile is one contiguous slice on both sides
     if src_stride == row_bytes && row_stride_bytes == row_bytes && col_offset_bytes == 0 {
         let start = row_start * row_stride_bytes;
         target[start..start + tile_h_usize * row_bytes]
             .copy_from_slice(&mapped[..tile_h_usize * src_stride]);
     } else {
-        // per-row scatter, rayon-parallel. the read side is the wgpu
-        // host-mapped staging buffer, which is often write-combined or
-        // otherwise uncached on the cpu side -- single-thread reads cap
-        // around 2-3 GB/s. splitting rows across cores lifts that
-        // proportionally
+        // per-row scatter, rayon-parallel. the read side is the host-
+        // mapped staging buffer, often write-combined/uncached on the cpu,
+        // so single-thread reads are slow; splitting rows across cores
+        // lifts the read bandwidth
         let dst_start = row_start * row_stride_bytes;
         let dst_end = dst_start + tile_h_usize * row_stride_bytes;
         let dst_sub = &mut target[dst_start..dst_end];
@@ -894,14 +864,13 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
     Ok(())
 }
 
-/// refuse stitches that would not safely fit in physical memory.
+/// refuse stitches that wouldn't safely fit in physical memory.
 ///
-/// MemAvailable is the kernel's optimistic estimate, counting reclaimable
-/// page cache. an allocation that consumes 70%+ of it forces page commits
-/// faster than reclaim can run, and the OOM killer fires on the rgba
-/// buffer before the encode even starts. requiring 2x headroom keeps the
-/// alloc inside truly-free RAM plus normal slack for mtpng workers,
-/// wgpu staging, and the rest of the system
+/// MemAvailable is the kernel's optimistic estimate (it counts reclaimable
+/// page cache), so an allocation near it can commit pages faster than
+/// reclaim runs and trip the OOM killer. requiring 2x headroom keeps the
+/// alloc inside truly-free RAM plus slack for mtpng workers, wgpu staging,
+/// and the rest of the system
 pub(crate) fn ensure_alloc_fits(width: u32, height: u32) -> Result<()> {
     let bytes_needed: u64 = (width as u64) * (height as u64) * 4;
     let Some(available) = available_memory_bytes() else {
@@ -920,8 +889,8 @@ pub(crate) fn ensure_alloc_fits(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-/// parse MemAvailable from /proc/meminfo. None on non-linux or on any
-/// parse failure - callers treat that as "skip the check"
+/// parse MemAvailable from /proc/meminfo. None on non-linux or any parse
+/// failure, which callers treat as skip-the-check
 fn available_memory_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {

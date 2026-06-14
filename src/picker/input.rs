@@ -1,12 +1,11 @@
 use super::geom::Modifiers;
 
 /// backend-agnostic picker event. each backend translates its native
-/// pointer/keyboard events into this and feeds [`super::app::handle_picker_input`].
-///
-/// no surface-lifecycle variants (close / configure / resize) -- backends
-/// handle those internally. the redraw loop is driven by `PickerState.dirty`
+/// pointer/keyboard events into this and feeds
+/// [`super::app::handle_picker_input`]. no surface-lifecycle variants
+/// (close/configure/resize); backends handle those internally
 pub(crate) enum PickerInput {
-    /// key releases are ignored -- modifier state comes through `Modifiers`
+    /// key releases are ignored; modifier state comes via `Modifiers`
     KeyPressed {
         key: PickerKey,
     },

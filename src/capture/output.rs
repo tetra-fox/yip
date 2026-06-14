@@ -1,15 +1,15 @@
 //! captured-frame output type, shared between backends and the picker.
-//! lives here (not in picker) so the `Capturer` trait can name its own
-//! return type without crossing back up into the frontend
+//! lives here so the `Capturer` trait can name its own return type
+//! without depending on the picker
 
 use super::OutputInfo;
 #[cfg(target_os = "linux")]
 use super::dmabuf::DmabufHandle;
 use crate::image::Picture;
 
-/// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared
-/// handle imported into wgpu zero-copy. GPU variants are OS-specific --
-/// today only Linux dmabuf, Windows would add `SharedTexture(_)`
+/// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared handle
+/// imported into wgpu zero-copy. GPU variants are OS-specific (Linux
+/// dmabuf today)
 pub enum OutputSource {
     Shm(Vec<u8>),
     #[cfg(target_os = "linux")]
@@ -27,9 +27,9 @@ pub struct OutputCapture {
     pub source: OutputSource,
     /// true if the underlying buffer is y-inverted relative to the
     /// compositor's logical orientation. shm captures flip CPU-side during
-    /// decode so this stays false for them. set only on the dmabuf path,
-    /// consumed by `upload_screenshots` which blits a flipped copy so
-    /// downstream (stitch + picker) can treat the texture as natural
+    /// decode, so this is only set on the dmabuf path. `upload_screenshots`
+    /// blits a flipped copy so downstream code sees a naturally-oriented
+    /// texture
     pub y_invert: bool,
 }
 
@@ -45,8 +45,7 @@ impl OutputCapture {
         }
     }
 
-    /// linux-only because dmabufs are. windows backends would add a
-    /// sibling `from_shared_texture` for their GPU-shared handles
+    /// linux-only because dmabufs are
     #[cfg(target_os = "linux")]
     pub(crate) fn from_dmabuf(info: &OutputInfo, handle: DmabufHandle, y_invert: bool) -> Self {
         Self {
@@ -59,21 +58,7 @@ impl OutputCapture {
         }
     }
 
-    /// `Some(picture)` for shm-backed captures, `None` for dmabuf
-    /// (no cheap GPU->CPU readback -- callers re-capture as shm).
-    pub fn into_shm_picture(self) -> Option<Picture> {
-        match self.source {
-            OutputSource::Shm(rgba) => Some(Picture {
-                rgba,
-                width: self.physical_size.0,
-                height: self.physical_size.1,
-            }),
-            #[cfg(target_os = "linux")]
-            OutputSource::Dmabuf(_) => None,
-        }
-    }
-
-    /// (x, y, width, height) in compositor logical coords.
+    /// (x, y, width, height) in compositor logical coords
     pub(crate) fn logical_rect(&self) -> (f64, f64, f64, f64) {
         (
             self.logical_origin.0 as f64,
@@ -83,8 +68,8 @@ impl OutputCapture {
         )
     }
 
-    /// per-axis physical/logical ratio. x and y match for normal fractional
-    /// scaling. both computed to stay correct under odd configs
+    /// per-axis physical/logical ratio. x and y match under uniform
+    /// scaling; both are computed to stay correct if they ever diverge
     pub fn physical_per_logical(&self) -> (f64, f64) {
         (
             self.physical_size.0 as f64 / self.logical_size.0 as f64,
@@ -97,10 +82,9 @@ impl OutputCapture {
         cx < max_x && cx + cw > min_x && cy < max_y && cy + ch > min_y
     }
 
-    /// max physical/logical scale across placements -- the conversion
-    /// factor between the physical max-scale space (what `-R` accepts,
-    /// the saved PNG's units) and the compositor's logical space (what
-    /// `-r` accepts, slurp's units). 1.0 for an empty slice
+    /// max physical/logical scale across placements: the conversion factor
+    /// between the physical max-scale space (`-R`, the PNG's units) and the
+    /// logical space (`-r`, slurp's units). 1.0 for an empty slice
     pub fn global_scale(placements: &[Self]) -> f64 {
         placements
             .iter()
@@ -108,10 +92,9 @@ impl OutputCapture {
             .fold(1.0_f64, f64::max)
     }
 
-    /// same shape as [`Self::global_scale`] but derived from `OutputInfo`
-    /// (wl_output.Mode dimensions) so callers can compute the right
-    /// scale *before* capture happens. returns `None` if any output is
-    /// missing mode info -- callers fall back to capture-first behavior
+    /// like [`Self::global_scale`] but derived from `OutputInfo`
+    /// (wl_output.Mode dimensions), so callers can compute the scale
+    /// before capture. `None` if any output is missing mode info
     pub fn info_global_scale(infos: &[OutputInfo]) -> Option<f64> {
         let mut max = 1.0_f64;
         for i in infos {
@@ -147,9 +130,8 @@ impl OutputCapture {
         Some((min_x, min_y, max_x, max_y))
     }
 
-    /// shared test placement constructor. used by tests in this module and by
-    /// `picker::geom` tests that need an OutputCapture without spinning up a
-    /// real backend
+    /// test placement constructor, for this module's tests and
+    /// `picker::geom`'s, which need an OutputCapture without a real backend
     #[cfg(test)]
     pub(crate) fn for_test(origin_x: i32, origin_y: i32, w: u32, h: u32, scale: f64) -> Self {
         Self {
@@ -170,8 +152,7 @@ mod tests {
     #[test]
     fn bounding_rect_single_returns_that_rect() {
         // pins that the fold seeds from the first element's rect, not
-        // from (0, 0) - a regression there would silently include the
-        // origin in the bounding box on offset displays
+        // (0, 0); seeding from origin would include it on offset displays
         let p = vec![OutputCapture::for_test(100, 200, 1920, 1080, 1.0)];
         assert_eq!(
             OutputCapture::bounding_rect(&p),
@@ -215,8 +196,8 @@ mod tests {
     #[test]
     fn logical_intersects_touching_edge_false() {
         // share a single edge at x=1000; zero-area intersection -> false.
-        // off-by-one here would silently include the neighbouring monitor
-        // in single-output fast-path detection
+        // off-by-one here would include the neighbouring monitor in
+        // single-output fast-path detection
         let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
         assert!(!p.logical_intersects(1000.0, 0.0, 2000.0, 1000.0));
     }

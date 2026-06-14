@@ -11,12 +11,10 @@ use crate::gpu::{Prewarmed, dmabuf_modifier_query};
 use crate::image::Picture;
 use crate::picker::stitch::{Stitch, create_stitch, gpu_stitch, gpu_stitch_to_png};
 
-/// project a rect from the logical coordinate space (compositor units,
-/// what `-r` and slurp/grim/wayshot use) into the physical max-scale
-/// space (what the pipeline operates in). conversion is uniform: every
-/// component multiplied by `scale`. assumes the output set has a single
-/// global scale -- callers in heterogeneous-scale setups should reject
-/// `-r` and require `-R` instead
+/// project a rect from logical coords (`-r`, slurp/grim/wayshot units)
+/// into the physical max-scale space the pipeline operates in. every
+/// component is multiplied by `scale`. assumes a single global scale;
+/// heterogeneous-scale setups must use `-R` instead
 fn logical_to_physical(r: &Region, scale: f64) -> Region {
     Region {
         x: (r.x as f64 * scale).round() as i32,
@@ -26,14 +24,13 @@ fn logical_to_physical(r: &Region, scale: f64) -> Region {
     }
 }
 
-/// fold whichever region flag the user passed into `cli.region` in the
-/// physical coordinate space, and set `picker_space` to whichever space
-/// the interactive flag asked for. pipeline code downstream only sees
-/// physical-space rects and doesn't need to branch on the source flag.
+/// fold whichever region flag the user passed into `cli.region` in
+/// physical coords, and set `picker_space` to the space the interactive
+/// flag asked for. downstream pipeline code only sees physical-space rects.
 ///
-/// must be called once per request, after `Capturer::ready_outputs()`
-/// returns. consumes `cli.region_physical` so the daemon's per-request
-/// re-normalization is idempotent across follow-up calls
+/// call once per request, after `Capturer::ready_outputs()` returns.
+/// consumes `cli.region_physical` so the daemon's per-request
+/// re-normalization is idempotent
 pub fn normalize_region(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
     cli.picker_space = if cli.interactive_physical {
         CoordinateSpace::Physical
@@ -54,10 +51,10 @@ pub fn normalize_region(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
     Ok(())
 }
 
-/// "screenshot of everything" (bare `yip`, no flags): bounding box in
-/// logical coords across every display, scaled by the highest
-/// physical/logical ratio. gaps between monitors fill opaque black.
-/// `on_stitch` runs against the assembled `Stitch` and bounding corners
+/// bare `yip`: bounding box across every display in logical coords,
+/// scaled by the highest physical/logical ratio. gaps between monitors
+/// fill opaque black. `on_stitch` runs against the assembled `Stitch`
+/// and bounding corners
 pub fn capture_full<F, T>(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
@@ -75,14 +72,14 @@ where
     on_stitch(&stitch, (min_x, min_y), (max_x, max_y))
 }
 
-/// stitch a rect (in *physical* pixels, matching the picker tooltip
-/// and saved PNG dims). may cross monitors. gaps fill opaque black.
-/// `Err` if the rect doesn't intersect any placement supplied.
+/// stitch a rect in physical pixels (matching the picker tooltip and
+/// saved PNG dims). may cross monitors. gaps fill opaque black. `Err`
+/// if the rect doesn't intersect any supplied placement.
 ///
 /// `scale` is the physical/logical ratio used to translate the region
-/// into logical coords. caller passes the global scale derived from the
-/// *original* (unfiltered) output set so the conversion stays consistent
-/// when `captures` has been pre-filtered to only intersecting outputs
+/// into logical coords. caller passes the global scale from the
+/// unfiltered output set so the conversion stays consistent when
+/// `captures` is pre-filtered to only intersecting outputs
 pub fn capture_region<F, T>(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
@@ -119,15 +116,12 @@ where
     on_stitch(&stitch, (x0, y0), (x1, y1))
 }
 
-/// single-display fast path. shm decode of just `idx`, no wgpu. returns
-/// the cached shm Picture if a hint pre-capture already produced one,
-/// else captures fresh
+/// single-display fast path. shm decode of just `idx`, no wgpu
 fn produce_single_display(
     idx: usize,
     include_cursor: bool,
     capturer: &mut dyn Capturer,
     outputs: &[OutputInfo],
-    cached: Option<Vec<OutputCapture>>,
 ) -> Result<Picture> {
     let info = outputs.get(idx).with_context(|| {
         format!(
@@ -135,25 +129,17 @@ fn produce_single_display(
             outputs.len(),
         )
     })?;
-    let cached_shm = cached
-        .and_then(|c| c.into_iter().nth(idx))
-        .and_then(OutputCapture::into_shm_picture);
-    match cached_shm {
-        Some(p) => Ok(p),
-        None => Ok(capturer
-            .capture_shm(std::slice::from_ref(info), include_cursor)?
-            .into_iter()
-            .next()
-            .unwrap()),
-    }
+    Ok(capturer
+        .capture_shm(std::slice::from_ref(info), include_cursor)?
+        .into_iter()
+        .next()
+        .expect("capture_shm returns one picture per requested output"))
 }
 
-/// crop `picture` to `crop` (in picture-pixel coords). returns a new
+/// crop `picture` to `crop` (in picture-pixel coords), returning a new
 /// Picture whose rgba is the contiguous sub-rect. crop is clamped to
 /// the picture's bounds so an off-by-one round from
-/// `single_output_path`'s f64->i32 conversion doesn't index past the
-/// buffer; the typical case is an exact-fit crop where no clamping
-/// applies
+/// `single_output_path`'s f64->i32 conversion can't index past the buffer
 fn crop_picture(picture: Picture, crop: &Region) -> Picture {
     let src_w = picture.width as i32;
     let src_h = picture.height as i32;
@@ -180,10 +166,9 @@ fn crop_picture(picture: Picture, crop: &Region) -> Picture {
 }
 
 /// outputs whose max-scale physical bounds intersect the region.
-/// `None` if any output is missing mode info (can't compute the
-/// conversion safely); caller falls back to capturing every output.
-/// the empty-result case (region fully outside the desktop) is a
-/// `Some(empty)` -- caller bails before paying any compositor work
+/// `None` if any output is missing mode info (caller falls back to
+/// capturing every output). a region fully outside the desktop returns
+/// `Some(empty)`, which the caller bails on before any compositor work
 fn intersecting_outputs(outputs: &[OutputInfo], r: &Region) -> Option<Vec<OutputInfo>> {
     let scale = OutputCapture::info_global_scale(outputs)?;
     let rx = r.x as f64;
@@ -205,11 +190,11 @@ fn intersecting_outputs(outputs: &[OutputInfo], r: &Region) -> Option<Vec<Output
     )
 }
 
-/// fast-path routing for requests that can be served from a single
-/// output without wgpu. `Full` means use that output's shm capture
-/// verbatim; `Cropped` means use the output's shm capture then memcpy
-/// out the sub-rect. callers (one-shot main, daemon, pipeline routing)
-/// share this so the decision and the prewarm-skip stay in sync
+/// fast-path routing for requests servable from a single output without
+/// wgpu. `Full` uses that output's shm capture verbatim; `Cropped` shm-
+/// captures the output then memcpys out the sub-rect. shared by one-shot
+/// main, daemon, and pipeline routing so the decision and the prewarm-skip
+/// stay in sync
 pub enum SingleOutputPath {
     /// the whole captured frame from output[idx] is the answer
     Full(usize),
@@ -224,19 +209,17 @@ pub enum SingleOutputPath {
 /// - `-r` rectangles that exactly equal one output's max-scale physical bounds
 /// - `-r` rectangles fully contained within one output
 ///
-/// the partial-region case (`Cropped`) wins when the region doesn't cross
-/// a monitor seam: shm-capture one output then memcpy the sub-rect is
+/// the partial-region `Cropped` case applies when the region doesn't
+/// cross a monitor seam: shm-capture one output then memcpy the sub-rect,
 /// cheaper than spinning up wgpu just to crop. picker mode (`-i` / `-I`)
-/// blocks the fast path because the picker UI itself needs wgpu
+/// blocks the fast path because the picker UI needs wgpu
 pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<SingleOutputPath>> {
-    // picker mode always goes through wgpu; cli-level conflicts prevent
-    // -i/-I from being combined with -d or an explicit region, so we just
-    // bail before considering any fast path
+    // picker mode always goes through wgpu
     if cli.is_interactive() {
         return Ok(None);
     }
-    // -d carries either an index or a name; the resolver errors on an
-    // unknown name or out-of-range index, which we surface to the caller
+    // -d carries an index or name; the resolver errors on an unknown name
+    // or out-of-range index
     if let Some(idx) = cli.display_index(outputs)? {
         return Ok(Some(SingleOutputPath::Full(idx)));
     }
@@ -270,11 +253,11 @@ pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<Si
             && (r.x as f64) + (r.w as f64) <= px + pw + 0.5
             && (r.y as f64) + (r.h as f64) <= py + ph + 0.5;
         if inside {
-            // translate max-scale region coords into this output's actual
-            // capture-buffer coords. when this output's physical resolution
-            // is lower than its max-scale projection (heterogeneous-scale
-            // multi-monitor), the region needs the same ratio scaling so
-            // the crop reaches the right pixels
+            // translate max-scale region coords into this output's
+            // capture-buffer coords. when the output's physical resolution
+            // is below its max-scale projection (heterogeneous-scale multi-
+            // monitor), the region needs the same ratio scaling to reach
+            // the right pixels
             let ratio = (o.physical_width as f64) / pw;
             let local_x = ((r.x as f64) - px) * ratio;
             let local_y = ((r.y as f64) - py) * ratio;
@@ -292,28 +275,26 @@ pub fn single_output_path(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<Si
     Ok(None)
 }
 
-/// run `on_stitch` against whichever stitch the cli selected for
-/// non-picker paths (full-desktop, explicit region). handles `cached`
-/// capture reuse. the picker path bypasses this -- see [`run_picker`].
-/// callers pick what the closure does -- `produce_picture` builds a
-/// Picture, `produce_streamed` writes straight to a writer
+/// run `on_stitch` against whichever stitch the cli selected for the
+/// non-picker paths (full-desktop, explicit region); the picker path
+/// uses [`run_picker`]. `produce_picture` builds a Picture in the
+/// closure, `produce_streamed` writes straight to a writer
 fn with_stitch<F, T>(
     cli: &Cli,
     capturer: &mut dyn Capturer,
     warmed: &Prewarmed,
     outputs: &[OutputInfo],
-    cached: Option<Vec<OutputCapture>>,
     on_stitch: F,
 ) -> Result<Option<T>>
 where
     F: FnOnce(&Stitch, (f64, f64), (f64, f64)) -> Result<T>,
 {
     // for an explicit region: filter the output set to those that
-    // actually intersect, so capture_all skips outputs the user can't
-    // see. needs mode-info-derived scale; missing mode falls back to
-    // capture-all-then-crop. the scale captured here is then passed
-    // through to capture_region so the same value gates both the
-    // pre-capture filter and the post-capture physical->logical conversion
+    // intersect, so capture_all skips outputs outside the region. needs
+    // mode-info-derived scale; missing mode falls back to capture-all-
+    // then-crop. the scale is passed through to capture_region so the
+    // same value gates the pre-capture filter and the post-capture
+    // physical->logical conversion
     let (capture_set, region_scale): (Vec<OutputInfo>, Option<f64>) = match &cli.region {
         Some(r) => match intersecting_outputs(outputs, r) {
             Some(filtered) if filtered.is_empty() => bail!(
@@ -333,17 +314,11 @@ where
         },
         None => (outputs.to_vec(), None),
     };
-    let captures = match cached {
-        Some(c) => c,
-        None => {
-            let modifier_query = dmabuf_modifier_query(warmed);
-            capturer.capture_all(&capture_set, &modifier_query, cli.include_cursor)?
-        }
-    };
+    let modifier_query = dmabuf_modifier_query(warmed);
+    let captures = capturer.capture_all(&capture_set, &modifier_query, cli.include_cursor)?;
     match &cli.region {
         Some(r) => {
-            // missing mode info -> fall back to the captures' own
-            // global_scale (today's behavior)
+            // missing mode info -> fall back to the captures' own global_scale
             let scale = region_scale.unwrap_or_else(|| OutputCapture::global_scale(&captures));
             capture_region(captures, warmed, r, scale, on_stitch).map(Some)
         }
@@ -351,11 +326,10 @@ where
     }
 }
 
-/// what `run_picker` produces. `Toplevel` carries an already-captured
-/// CPU-side Picture (compositor wrote into our shm buffer); `Stitch`
-/// carries the assembled desktop capture plus the rect, leaving the
-/// caller to dispatch through `gpu_stitch` (picture) or
-/// `gpu_stitch_to_png` (streaming)
+/// what `run_picker` produces. `Toplevel` carries a CPU-side Picture
+/// the compositor wrote into our shm buffer; `Stitch` carries the
+/// assembled desktop capture plus the rect, for the caller to dispatch
+/// through `gpu_stitch` (picture) or `gpu_stitch_to_png` (streaming)
 enum PickerCapture {
     Toplevel(Picture),
     Stitch {
@@ -369,23 +343,16 @@ enum PickerCapture {
 /// window-mode rects to wayland identifiers, then drives the picker.
 /// returns `None` on user cancel. on a window-mode selection with a known
 /// identifier, asks the capturer for the toplevel's own buffer; on any
-/// failure (no protocol support, toplevel closed, compositor refused)
-/// returns the `Stitch` variant so the caller falls back to stitching
-/// the rect from the desktop capture
+/// failure returns the `Stitch` variant so the caller falls back to
+/// stitching the rect from the desktop capture
 fn run_picker(
     cli: &Cli,
     capturer: &mut dyn Capturer,
     warmed: &Prewarmed,
     outputs: &[OutputInfo],
-    cached: Option<Vec<OutputCapture>>,
 ) -> Result<Option<PickerCapture>> {
-    let captures = match cached {
-        Some(c) => c,
-        None => {
-            let modifier_query = dmabuf_modifier_query(warmed);
-            capturer.capture_all(outputs, &modifier_query, cli.include_cursor)?
-        }
-    };
+    let modifier_query = dmabuf_modifier_query(warmed);
+    let captures = capturer.capture_all(outputs, &modifier_query, cli.include_cursor)?;
     let toplevels = capturer.enumerate_toplevels();
     let initial_mode = if cli.interactive_display {
         crate::picker::InitialMode::Display
@@ -428,42 +395,36 @@ fn run_picker(
     }))
 }
 
-/// produce a Picture for the cli. `Ok(None)` = picker cancelled. picks
+/// produce a Picture for the cli. `Ok(None)` = picker cancelled. takes
 /// the single-output fast path when `single_output_path` resolves a
-/// candidate (`-d X`, or a region covering or contained within one
-/// output), otherwise goes through the gpu_stitch pipeline.
-///
-/// `cached` = daemon hint-cached captures (`None` for one-shot). `warmed`
+/// candidate, otherwise goes through the gpu_stitch pipeline. `warmed`
 /// is required except when single_output_path fires
 pub fn produce_picture(
     cli: &Cli,
     capturer: &mut dyn Capturer,
     warmed: Option<&Prewarmed>,
     outputs: &[OutputInfo],
-    cached: Option<Vec<OutputCapture>>,
 ) -> Result<Option<Picture>> {
     if outputs.is_empty() {
         bail!("no outputs available");
     }
     match single_output_path(cli, outputs)? {
         Some(SingleOutputPath::Full(idx)) => {
-            return produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)
-                .map(Some);
+            return produce_single_display(idx, cli.include_cursor, capturer, outputs).map(Some);
         }
         // shm-capture-then-CPU-crop only wins when wgpu isn't already
-        // warm. with a warmed device available (daemon), the dmabuf path
-        // captures zerocopy and the GPU readback is only the cropped
-        // pixels, beating shm's full-output memcpy. measured 17 ms vs
-        // 42 ms for a 300x200 region on a 4k monitor
+        // warm. with a warmed device (daemon) the dmabuf path captures
+        // zerocopy and reads back only the cropped pixels, beating shm's
+        // full-output memcpy
         Some(SingleOutputPath::Cropped { idx, crop }) if warmed.is_none() => {
-            let pic = produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)?;
+            let pic = produce_single_display(idx, cli.include_cursor, capturer, outputs)?;
             return Ok(Some(crop_picture(pic, &crop)));
         }
         _ => {}
     }
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
     if cli.is_interactive() {
-        return match run_picker(cli, capturer, warmed, outputs, cached)? {
+        return match run_picker(cli, capturer, warmed, outputs)? {
             None => Ok(None),
             Some(PickerCapture::Toplevel(pic)) => Ok(Some(pic)),
             Some(PickerCapture::Stitch {
@@ -477,15 +438,15 @@ pub fn produce_picture(
             }
         };
     }
-    with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
+    with_stitch(cli, capturer, warmed, outputs, |stitch, a, b| {
         gpu_stitch(&stitch.stitch_ctx(), a, b)?.ok_or_else(|| anyhow!("stitch returned no pixels"))
     })
 }
 
 /// produce a PNG straight into `writer`. on the gpu_stitch paths this
-/// skips the full-rgba allocation that `produce_picture` builds; tiles
-/// stream into a strip buffer and mtpng's workers compress in the
-/// background while the next strip renders.
+/// skips the full-rgba allocation `produce_picture` builds; tiles stream
+/// into a strip buffer and mtpng's workers compress in the background
+/// while the next strip renders.
 ///
 /// not usable when the caller also needs the raw rgba (e.g. clipboard);
 /// use `produce_picture` then `write_png` for that
@@ -494,7 +455,6 @@ pub fn produce_streamed<W: std::io::Write>(
     capturer: &mut dyn Capturer,
     warmed: Option<&Prewarmed>,
     outputs: &[OutputInfo],
-    cached: Option<Vec<OutputCapture>>,
     writer: W,
 ) -> Result<Option<(u32, u32)>> {
     if outputs.is_empty() {
@@ -509,8 +469,7 @@ pub fn produce_streamed<W: std::io::Write>(
         _ => None,
     };
     if let Some((idx, crop)) = fast_path {
-        let mut picture =
-            produce_single_display(idx, cli.include_cursor, capturer, outputs, cached)?;
+        let mut picture = produce_single_display(idx, cli.include_cursor, capturer, outputs)?;
         if let Some(crop) = crop {
             picture = crop_picture(picture, &crop);
         }
@@ -520,12 +479,12 @@ pub fn produce_streamed<W: std::io::Write>(
     let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
     let compression = cli.compression;
     if cli.is_interactive() {
-        return match run_picker(cli, capturer, warmed, outputs, cached)? {
+        return match run_picker(cli, capturer, warmed, outputs)? {
             None => Ok(None),
             Some(PickerCapture::Toplevel(pic)) => {
                 // toplevel buffers are one window's worth of pixels; the
-                // streaming optimization is for full-desktop sized buffers,
-                // a plain in-memory write_png is fine here
+                // streaming path is for full-desktop sized buffers, so a
+                // plain in-memory write_png is fine here
                 let mut writer = writer;
                 crate::image::write_png(&pic, compression, &mut writer)?;
                 Ok(Some((pic.width, pic.height)))
@@ -545,7 +504,7 @@ pub fn produce_streamed<W: std::io::Write>(
             .map(Some),
         };
     }
-    with_stitch(cli, capturer, warmed, outputs, cached, |stitch, a, b| {
+    with_stitch(cli, capturer, warmed, outputs, |stitch, a, b| {
         gpu_stitch_to_png(&stitch.stitch_ctx(), a, b, compression, writer)?
             .ok_or_else(|| anyhow!("stitch returned no pixels"))
     })
@@ -629,25 +588,10 @@ mod tests {
     }
 
     fn cli_with(region: Option<Region>, display: Option<usize>) -> Cli {
-        Cli {
-            region,
-            region_physical: None,
-            interactive_logical: false,
-            interactive_physical: false,
-            interactive_display: false,
-            display: display.map(crate::cli::DisplaySelector::Index),
-            output: None,
-            clipboard: false,
-            include_cursor: false,
-            compression: crate::cli::Compression::Fast,
-            encoding: None,
-            quality: None,
-            verbose: 0,
-            completions: None,
-            list_displays: false,
-            version: false,
-            picker_space: Default::default(),
-        }
+        let mut cli = Cli::for_test();
+        cli.region = region;
+        cli.display = display.map(crate::cli::DisplaySelector::Index);
+        cli
     }
 
     fn cli_picker(display: Option<usize>) -> Cli {

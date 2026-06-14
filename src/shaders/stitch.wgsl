@@ -1,5 +1,5 @@
-// final-stitch shader: copy a sub-rect of a source monitor texture into the
-// destination texture. one draw per intersecting placement. the per-quad
+// final-stitch shader: copy a sub-rect of a source monitor texture into
+// the destination. one draw per intersecting placement; the per-quad
 // uniform encodes the destination clip-space rect and the source UV rect
 
 struct Uniforms {
@@ -37,11 +37,9 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    // force opaque alpha: XRGB / XBGR sources have an undefined X byte that
-    // the dmabuf import samples as alpha - most compositors fill it with 0xff
-    // but the spec doesn't require it. the shm path explicitly sets alpha to
-    // 0xff when it reorders bytes to RGBA (see decode_to_rgba in wayland.rs).
-    // this matches that behavior for the dmabuf path. screenshots are always
-    // opaque in either case
+    // force opaque alpha: XRGB / XBGR sources have an undefined X byte the
+    // dmabuf import samples as alpha (most compositors fill 0xff, but the
+    // spec doesn't require it). matches the shm path, which sets alpha to
+    // 0xff in decode_to_rgba
     return vec4<f32>(textureSample(t, s, in.uv).rgb, 1.0);
 }

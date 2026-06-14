@@ -14,14 +14,12 @@ use super::stitch::{StitchResources, upload_screenshots};
 /// pair of corners describing a selection rect in VD coords
 pub(super) type Corners = ((f64, f64), (f64, f64));
 
-/// how long the window-mode rect takes to slide from its previous
-/// position to the newly-hovered window. 150ms with ease-out-cubic
-/// (snappy start, gentle finish) reads as "responsive but smooth"
+/// how long the window-mode rect takes to slide to a newly-hovered
+/// window. 150ms with ease-out-cubic
 const TWEEN_DURATION: Duration = Duration::from_millis(150);
 
-/// running tween between two rects. lives only in window-mode while
-/// the rect is mid-flight to a new target; cleared as soon as it
-/// settles
+/// running tween between two rects, live only in window-mode while the
+/// rect is mid-flight; cleared once it settles
 pub(super) struct Tween {
     pub(super) start: Corners,
     pub(super) end: Corners,
@@ -55,9 +53,8 @@ impl Tween {
     }
 }
 
-/// backend-supplied raw handles for one picker window. the backend MUST
-/// keep the native surface (wl_surface / HWND / etc.) alive for the
-/// picker session
+/// backend-supplied raw handles for one picker window. the backend must
+/// keep the native surface alive for the picker session
 pub(crate) struct BackendSurface {
     pub(crate) display_handle: RawDisplayHandle,
     pub(crate) window_handle: RawWindowHandle,
@@ -66,13 +63,11 @@ pub(crate) struct BackendSurface {
     pub(crate) placement_index: usize,
 }
 
-/// backend-injected hook for nudging the OS pointer with sub-pixel
-/// precision. Wayland implements this via wlr-virtual-pointer-v1's
-/// `motion` request (wl_fixed deltas, 24.8 fixed-point). future
-/// backends supply their own impl (e.g. Windows SendInput). `None` if
-/// the platform/compositor doesn't expose a warp mechanism -- cursor_vd
-/// still updates internally and the rect/magnifier still respond. the
-/// OS crosshair just doesn't follow arrow keys
+/// backend hook for nudging the OS pointer with sub-pixel precision.
+/// Wayland implements it via wlr-virtual-pointer-v1's `motion` request
+/// (wl_fixed deltas, 24.8). `None` when the platform exposes no warp
+/// mechanism: cursor_vd still updates and the rect/magnifier respond, but
+/// the OS crosshair doesn't follow arrow keys
 pub(crate) trait OsCursorWarp {
     /// move the OS pointer by `(dx, dy)` in compositor logical pixels,
     /// sub-pixel precision preserved
@@ -90,17 +85,17 @@ pub(crate) struct PickerState {
     /// derived from the user's region flag at request start: `-r` -> logical,
     /// `-R` -> physical (max-scale)
     pub(super) tooltip_space: crate::cli::CoordinateSpace,
-    /// one view per placement (parallel indexing). cached to avoid
-    /// recreating views per tile per monitor in the stitch loop
+    /// one view per placement (parallel indexing), cached so the stitch
+    /// loop doesn't recreate views per tile per monitor
     screenshot_views: Vec<wgpu::TextureView>,
     /// stitch resources. `bind_group_layout` is shared with the picker
-    /// pipeline; nearest-neighbor sampler avoids softening at sub-rect seams
+    /// pipeline; the nearest-neighbor sampler avoids softening at seams
     stitch_pipeline: wgpu::RenderPipeline,
     stitch_sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
-    /// shared staging buffer pool. moves into the resulting `Stitch`
-    /// when the picker tears down -- daemon-lifetime cache so repeat
-    /// picker invocations don't re-mmap a fresh 96 MB staging buffer
+    /// shared staging buffer pool, moved into the resulting `Stitch` on
+    /// teardown so repeat picker invocations don't re-mmap the staging
+    /// buffer
     staging_pool: std::sync::Arc<crate::gpu::StagingBufferPool>,
     pub(super) drag_start: Option<(f64, f64)>,
     /// cursor in VD coords. `None` until the first CursorMoved
@@ -111,47 +106,42 @@ pub(crate) struct PickerState {
     pub(super) mode: PickerMode,
     /// one-shot stderr-hint flag for backends without a toplevel source
     pub(super) window_mode_hint_shown: bool,
-    /// backend-supplied OS pointer warp (sub-pixel precise). set by the
-    /// backend after `create_picker_state`. `None` when the platform
-    /// doesn't support warping (cursor_vd still updates internally)
+    /// backend-supplied OS pointer warp, set after `create_picker_state`.
+    /// `None` when the platform can't warp (cursor_vd still updates)
     pub(crate) cursor_warp: Option<Box<dyn OsCursorWarp>>,
-    /// magnifier source-rect side length, in source pixels. adjusted by
-    /// scroll wheel, clamped at the input handler
+    /// magnifier source-rect side length in source pixels, adjusted by
+    /// scroll wheel and clamped at the input handler
     pub(super) magnifier_viewport_pixels: u32,
-    /// the corners last shown to the user in window-mode. used as the
-    /// start point when the cursor moves to a new window and we begin
-    /// a tween from where the rect currently sits. None outside window
-    /// mode or before the first window-mode frame
+    /// corners last shown in window-mode, the start point for a tween when
+    /// the cursor moves to a new window. None outside window mode or before
+    /// the first window-mode frame
     pub(super) last_window_corners: Option<Corners>,
-    /// active rect-slide animation, set only while a tween is in
-    /// progress. the wayland backend's tween-tick timer polls
-    /// `tween.is_some()` to decide whether to keep firing
+    /// active rect-slide animation, set only while a tween is in progress
     pub(super) tween: Option<Tween>,
-    /// windows pending redraw. push from input handler, drain between dispatches
+    /// windows pending redraw; pushed from the input handler, drained
+    /// between dispatches
     pub(crate) dirty: Vec<usize>,
 }
 
 impl PickerState {
-    /// true while an animation is mid-flight. the wayland backend's
-    /// tween-tick timer polls this every 16ms to decide whether to
-    /// schedule the next frame
+    /// true while an animation is mid-flight; the wayland backend polls
+    /// this to decide whether to schedule the next frame
     pub(crate) fn tween_active(&self) -> bool {
         self.tween.is_some()
     }
 }
 
-/// picker sub-mode. Drag <-> Window toggle with Space; Display is its
-/// own entry point (no toggle) when the picker is launched with -D
+/// picker sub-mode. Drag <-> Window toggle with Space; Display is its own
+/// entry point (no toggle), launched with -D
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum PickerMode {
-    /// default: click-and-drag a rectangle
+    /// click-and-drag a rectangle
     Drag,
-    /// macOS-style window snap: the selection rect tracks whichever
-    /// toplevel (or monitor, in the fallback case) is under the cursor
+    /// window snap: the rect tracks whichever toplevel (or monitor, in the
+    /// fallback) is under the cursor
     Window,
-    /// display snap: the selection rect tracks whichever monitor is
-    /// under the cursor. like Window mode but skips the toplevel layer
-    /// outright -- the user gets one full display per click
+    /// display snap: the rect tracks whichever monitor is under the cursor,
+    /// skipping the toplevel layer
     Display,
 }
 
@@ -179,10 +169,9 @@ impl PickerState {
         }
     }
 
-    /// the monitor under the cursor, in logical coords. Display mode's
-    /// rect-snap target. unlike `window_mode_rect_at`, this skips the
-    /// toplevel layer outright -- the user only ever sees full-display
-    /// rects
+    /// the monitor under the cursor in logical coords, Display mode's
+    /// rect-snap target. skips the toplevel layer, unlike
+    /// `window_mode_rect_at`
     pub(super) fn display_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
         for p in &self.placements {
             let (x, y, lw, lh) = p.logical_rect();
@@ -193,21 +182,17 @@ impl PickerState {
         None
     }
 
-    /// in window-mode, the rect to highlight under the cursor: the topmost
-    /// toplevel containing the cursor, falling back to the monitor under
-    /// the cursor when no toplevel matches (or when no toplevel source is
-    /// available at all). returns `None` if the cursor is outside every
-    /// monitor - shouldn't happen in practice since the picker covers all
-    /// outputs, but stays safe under hot-plug races
+    /// in window-mode, the rect to highlight: the topmost toplevel
+    /// containing the cursor, falling back to the monitor under the cursor
+    /// when no toplevel matches. `None` if the cursor is outside every
+    /// monitor (possible under a hot-plug race)
     pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
         self.window_mode_rect_and_id_at(cursor).map(|(r, _)| r)
     }
 
-    /// like [`Self::window_mode_rect_at`] but also returns whichever
-    /// window handles the picker resolved for that toplevel. all
-    /// handles `None` when the cursor is on the monitor-fallback path
-    /// (no toplevel under the cursor) or when neither matcher had a
-    /// usable id for that window
+    /// like [`Self::window_mode_rect_at`] but also returns the window
+    /// handles resolved for that toplevel. all `None` on the monitor-
+    /// fallback path or when no matcher had a usable id
     pub(super) fn window_mode_rect_and_id_at(
         &self,
         cursor: (f64, f64),
@@ -232,9 +217,9 @@ impl PickerState {
         None
     }
 
-    /// drop the picker UI state (wgpu surfaces, pipelines, per-window
-    /// bindings) and keep only what gpu_stitch needs. lets the caller
-    /// dismiss the wayland overlay before starting the slow stitch
+    /// drop the picker UI state (surfaces, pipelines, per-window bindings)
+    /// and keep only what gpu_stitch needs, so the caller can dismiss the
+    /// overlay before the slow stitch
     pub(crate) fn into_stitch_assets(self) -> super::stitch::Stitch {
         super::stitch::Stitch {
             device: self.device,
@@ -273,46 +258,41 @@ pub(super) struct Uniforms {
     pub(super) selection_min: [f32; 2],
     pub(super) selection_max: [f32; 2],
     pub(super) has_selection: u32,
-    // bitmask of which rect edges are real selection edges (not clipped at this
-    // monitor's boundary): bit 0 = left, 1 = right, 2 = top, 3 = bottom
+    // which rect edges are real selection edges, not clipped at this
+    // monitor's boundary: bit 0 = left, 1 = right, 2 = top, 3 = bottom
     pub(super) edges: u32,
-    // 1.0 / window physical size, used to draw a true 1-pixel border AND to
-    // convert tooltip dims between window-pixel and UV in the shader
+    // 1.0 / window physical size, for a true 1-pixel border and for
+    // converting tooltip dims between window-pixel and UV in the shader
     pub(super) pixel_size: [f32; 2],
-    // tooltip: rectangular overlay near the cursor showing either the
-    // cursor's VD coords (idle) or the in-progress selection size (drag).
-    // origin + size are in UV space (0..1). count is the number of glyphs
-    // active in `tooltip_glyphs` (0..16). visible=0 skips tooltip entirely
+    // tooltip overlay near the cursor: cursor VD coords (idle) or the
+    // selection size (drag). origin + size in UV (0..1); count is the
+    // active glyph count (0..16); visible=0 skips it
     pub(super) tooltip_origin: [f32; 2],
     pub(super) tooltip_size: [f32; 2],
     pub(super) tooltip_count: u32,
     pub(super) tooltip_visible: u32,
-    // 4 glyph ids packed per u32 (8 bits each, little-endian). Glyph id is
-    // an index into the shader's FONT table - see `encode_text` below
+    // 4 glyph ids per u32 (8 bits each, little-endian). glyph id indexes
+    // the shader's FONT table; see `encode_text`
     pub(super) tooltip_glyphs: [u32; 4],
-    // physical pixels per font-bitmap pixel. CPU sets this to
-    // `base_logical_size * (physical_size / logical_size)` so the tooltip
-    // appears at consistent apparent size across displays of different
-    // scale (HiDPI / fractional / 1x). All tooltip-cell dims in the
-    // shader are derived from this
+    // physical pixels per font-bitmap pixel. set to `base_logical *
+    // (physical_size / logical_size)` so the tooltip's apparent size holds
+    // across display scales; the shader derives all cell dims from it
     pub(super) tooltip_font_scale: f32,
-    // optional second text line (drag mode shows "X, Y" on line 1 + the
-    // "W x H" selection size on line 2). 0 = single-line tooltip; tooltip
-    // height contracts to one row
+    // optional second line (drag mode: "X, Y" on line 1, "W x H" on line
+    // 2). 0 contracts the tooltip to one row
     pub(super) tooltip_count2: u32,
     pub(super) tooltip_glyphs2: [u32; 4],
-    // magnifier: nearest-neighbor zoom of a few source pixels around the
-    // cursor, for pixel-precise alignment. Visible (= 1) only on the
-    // window the cursor is over; otherwise 0 and the shader skips it
+    // magnifier: nearest-neighbor zoom around the cursor. 1 only on the
+    // window under the cursor, else 0 and the shader skips it
     pub(super) magnifier_visible: u32,
-    // side length of the source square in source pixels (e.g. 9 -> 9×9).
-    // Scroll-wheel adjusts this; CPU clamps to a sane range
+    // source square side in source pixels (9 -> 9x9). scroll-wheel adjusts
+    // it; the CPU clamps the range
     pub(super) magnifier_viewport_pixels: u32,
-    // Box position on screen, in window UV (top-left, then size)
+    // box position on screen in window UV (top-left, then size)
     pub(super) magnifier_origin: [f32; 2],
     pub(super) magnifier_size: [f32; 2],
-    // Cursor position in *screenshot texture* pixel coords. Shader floors
-    // this to pick the center texel; offsets out from there per cell
+    // cursor in screenshot-texture pixel coords; the shader floors it to
+    // the center texel and offsets per cell
     pub(super) magnifier_cursor_px: [f32; 2],
 }
 
@@ -343,23 +323,21 @@ impl Uniforms {
 
 pub(crate) const PICKER_SHADER: &str = include_str!("../shaders/picker.wgsl");
 
-/// the surface format we pre-build the picker pipeline against. picked
-/// because every wlroots/Hyprland/Sway/KWin compositor on Linux advertises
-/// it, and it's almost always what the existing "first sRGB format"
-/// heuristic lands on. surfaces that don't offer it fall back to a
-/// per-session pipeline rebuild
+/// the surface format the picker pipeline is pre-built against. every
+/// wlroots/Hyprland/Sway/KWin compositor advertises it, and it's almost
+/// always what the "first sRGB format" heuristic lands on. surfaces
+/// without it fall back to a per-session pipeline rebuild
 pub(super) const PREWARMED_SURFACE_FORMAT: wgpu::TextureFormat =
     wgpu::TextureFormat::Bgra8UnormSrgb;
 
 /// picker GPU resources built once in [`crate::gpu::prewarm`] and reused
-/// across picker invocations: shader + pre-built render pipeline against
-/// the prewarmed surface format. `Clone` is shallow (wgpu Arc handles)
+/// across invocations: shader + render pipeline against the prewarmed
+/// surface format. `Clone` is shallow (wgpu Arc handles)
 #[derive(Clone)]
 pub(crate) struct PickerResources {
     pub(crate) shader: wgpu::ShaderModule,
-    /// pipeline pre-built for `PREWARMED_SURFACE_FORMAT`. exotic surface
-    /// formats fall back to building a fresh pipeline against the actual
-    /// format using `shader`
+    /// pipeline pre-built for `PREWARMED_SURFACE_FORMAT`; exotic formats
+    /// fall back to a fresh pipeline built from `shader`
     pub(crate) pipeline: wgpu::RenderPipeline,
 }
 
@@ -427,9 +405,9 @@ pub(crate) fn create_picker_state(
     tooltip_space: crate::cli::CoordinateSpace,
     initial_mode: PickerMode,
 ) -> Result<PickerState> {
-    // wgpu handles are Arc-wrapped under the hood; cloning here yields
-    // additional handles to the same instance/adapter/device/queue, letting
-    // the daemon retain its long-lived `Prewarmed` across picker invocations
+    // wgpu handles are Arc-backed; cloning yields handles to the same
+    // instance/adapter/device/queue, so the daemon keeps its long-lived
+    // `Prewarmed` across picker invocations
     let instance = warmed.instance.clone();
     let adapter = warmed.adapter.clone();
     let device = warmed.device.clone();
@@ -465,8 +443,8 @@ pub(crate) fn create_picker_state(
         }
     }
 
-    // build a wgpu Texture for each output (shm upload or dmabuf import).
-    // shared with the non-picker stitch paths -- see `upload_screenshots`
+    // build a wgpu Texture per output (shm upload or dmabuf import),
+    // shared with the non-picker stitch paths via `upload_screenshots`
     let (placements, screenshot_views) = upload_screenshots(
         &device,
         &queue,
@@ -498,24 +476,31 @@ pub(crate) fn create_picker_state(
             })?
         };
         let surface_caps = surface.get_capabilities(&adapter);
-        // prefer `PREWARMED_SURFACE_FORMAT` so we hit the pre-built picker
-        // pipeline. fall back through any sRGB format then the first
-        // offered format -- matches the prior heuristic for exotic
-        // compositors that don't advertise Bgra8UnormSrgb
-        let format = *surface_format.get_or_insert_with(|| {
-            surface_caps
-                .formats
-                .iter()
-                .copied()
-                .find(|f| *f == PREWARMED_SURFACE_FORMAT)
-                .or_else(|| surface_caps.formats.iter().copied().find(|f| f.is_srgb()))
-                .unwrap_or(surface_caps.formats[0])
-        });
+        // prefer `PREWARMED_SURFACE_FORMAT` to hit the pre-built pipeline,
+        // else any sRGB format, else the first offered. an empty format
+        // list means the surface is unusable (a wayland protocol error
+        // killed the connection during setup), so error rather than index
+        // into nothing
+        let format = match surface_format {
+            Some(f) => f,
+            None => {
+                let f = surface_caps
+                    .formats
+                    .iter()
+                    .copied()
+                    .find(|f| *f == PREWARMED_SURFACE_FORMAT)
+                    .or_else(|| surface_caps.formats.iter().copied().find(|f| f.is_srgb()))
+                    .or_else(|| surface_caps.formats.first().copied())
+                    .context("surface reports no supported formats")?;
+                surface_format = Some(f);
+                f
+            }
+        };
 
-        // prefer Mailbox: still vsynced (no tearing) but doesn't stall on
-        // vblank - newest submitted frame wins. saves ~1 frame of cursor->rect
-        // latency on every drag move. falls back to FIFO/AutoVsync when the
-        // compositor doesn't expose wp_presentation (rare on modern wlroots)
+        // prefer Mailbox: vsynced (no tearing) but doesn't stall on vblank,
+        // newest submitted frame wins, saving ~1 frame of cursor->rect
+        // latency per drag move. falls back to AutoVsync without
+        // wp_presentation
         let present_mode = if surface_caps
             .present_modes
             .contains(&wgpu::PresentMode::Mailbox)
@@ -532,9 +517,8 @@ pub(crate) fn create_picker_state(
             present_mode,
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
-            // single-frame pipelining: the picker draws one fullscreen quad,
-            // throughput is irrelevant and an extra in-flight frame is pure
-            // input lag
+            // the picker draws one fullscreen quad, so an extra in-flight
+            // frame is pure input lag
             desired_maximum_frame_latency: 1,
         };
         surface.configure(&device, &config);
@@ -569,9 +553,8 @@ pub(crate) fn create_picker_state(
         });
 
         if pipeline.is_none() {
-            // matching format -> reuse the pipeline prewarm already
-            // built. exotic format -> rebuild against this surface's
-            // format using the shared shader module
+            // matching format reuses prewarm's pipeline; exotic format
+            // rebuilds against this surface's format from the shared shader
             pipeline = Some(if format == PREWARMED_SURFACE_FORMAT {
                 prewarmed_pipeline.clone()
             } else {
@@ -624,16 +607,16 @@ pub(crate) fn create_picker_state(
     })
 }
 
-/// default source-rect side for the magnifier (in source pixels). odd
-/// so the center is a real pixel under the cursor
+/// default magnifier source-rect side in source pixels. odd so the center
+/// is a real pixel under the cursor
 pub(super) const DEFAULT_MAGNIFIER_VIEWPORT: u32 = 9;
-/// min/max viewport size -- clamps scroll-wheel adjustments. both are
-/// odd so center-pixel highlighting stays well-defined across the range
+/// min/max viewport size clamping scroll-wheel adjustments. both odd so
+/// center-pixel highlighting stays well-defined across the range
 pub(super) const MIN_MAGNIFIER_VIEWPORT: u32 = 3;
 pub(super) const MAX_MAGNIFIER_VIEWPORT: u32 = 41;
 
-/// apply the current `config` to the wgpu surface. The backend mutates
-/// `windows[idx].config` first; this picks up the change
+/// apply the current `config` to the wgpu surface. the backend mutates
+/// `windows[idx].config` first
 pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
     let win = &state.windows[idx];
     win.surface.configure(&state.device, &win.config);

@@ -3,9 +3,8 @@ struct Uniforms {
     selection_max: vec2<f32>,
     has_selection: u32,
     edges: u32,
-    // 1.0 / window physical size, so we can express a 1-pixel border as
-    // a half-pixel UV half-thickness on each side. lets the border be exactly
-    // 1px on any window aspect ratio
+    // 1.0 / window physical size, so a 1px border is a half-pixel UV
+    // half-thickness per side regardless of aspect ratio
     pixel_size: vec2<f32>,
     // top-left of the tooltip box, in UV (0..1)
     tooltip_origin: vec2<f32>,
@@ -15,9 +14,8 @@ struct Uniforms {
     tooltip_count: u32,
     // 0 or 1. cheap early-out for the common no-tooltip case
     tooltip_visible: u32,
-    // 4 glyph indices per u32, 8 bits each, little-endian. Glyph id is an
-    // index into the FONT table below (0..12), or 0xFF for "skip" (not used
-    // since tooltip_count truncates the range. kept for sentinel safety)
+    // 4 glyph indices per u32, 8 bits each, little-endian. glyph id is an
+    // index into the FONT table below (0..13)
     tooltip_glyphs_0: u32,
     tooltip_glyphs_1: u32,
     tooltip_glyphs_2: u32,
@@ -199,10 +197,9 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     if glyph_id >= GLYPH_COUNT {
         return TOOLTIP_BG;
     }
-    // nearest-neighbor sample. CPU snaps font_scale to an integer and the
-    // tooltip origin to integer physical pixels, so each font pixel always
-    // covers exactly N screen pixels - edges land cleanly, no AA needed,
-    // text stays crisp
+    // nearest-neighbor sample. the CPU snaps font_scale and the tooltip
+    // origin to integer physical pixels, so each font pixel covers exactly
+    // N screen pixels and edges land cleanly without AA
     let col = u32(floor(in_cell / font_scale));
     let row = u32(floor(row_y / font_scale));
     if col >= 5u || row >= 7u {
@@ -213,11 +210,10 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     return select(TOOLTIP_BG, TEXT_COLOR, on);
 }
 
-// returns alpha=0 if the fragment is NOT covered by the magnifier. else
-// the magnifier color to draw. Nearest-neighbor by construction
-// (`textureLoad` ignores sampler filter), and the center cell -- the
-// pixel directly under the cursor -- gets a 1-physical-pixel red outline
-// so the user can see exactly which source pixel they're aiming at
+// alpha=0 if the fragment isn't covered by the magnifier, else the
+// magnifier color. nearest-neighbor by construction (`textureLoad`
+// ignores sampler filter). the center cell (the pixel under the cursor)
+// gets a 1-physical-pixel red outline
 fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     if u.magnifier_visible == 0u {
         return vec4<f32>(0.0);
@@ -250,19 +246,18 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     var color: vec4<f32>;
     if sample_texel.x < 0.0 || sample_texel.y < 0.0 ||
         sample_texel.x >= tex_dims.x || sample_texel.y >= tex_dims.y {
-        // outside the screenshot -- show black instead of clamping
-        // (clamping repeats the edge pixel, which is misleading)
+        // outside the screenshot: black, not the clamped edge pixel
         color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     } else {
         color = textureLoad(t, vec2<i32>(sample_texel), 0);
     }
 
-    // position inside this cell. Reused for the outer cell-outline
-    // (center pixel), per-cell grid lines, and accent grid emphasis
+    // position inside this cell, reused for the center outline, grid
+    // lines, and accent emphasis
     let in_cell = local_px - pixel_in_view * cell_size;
     let is_center = pixel_in_view.x == half && pixel_in_view.y == half;
-    // center cell outline takes priority -- return early so we don't
-    // overlay grid lines on top of the red box
+    // center outline takes priority; return early so grid lines don't
+    // overlay the red box
     if is_center {
         if in_cell.x < 1.0 || in_cell.y < 1.0 ||
             in_cell.x >= cell_size.x - 1.0 || in_cell.y >= cell_size.y - 1.0 {
@@ -311,12 +306,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let hi = u.selection_max + hpx;
         let in_y_strip = in.uv.y >= lo.y && in.uv.y <= hi.y;
         let in_x_strip = in.uv.x >= lo.x && in.uv.x <= hi.x;
-        // edge tests in physical-pixel space. the same test in UV space
-        // dropped the bottom/right edges of full-display selections,
-        // because the boundary equality `uv == 1 - hpx` needed bit-exact
-        // GPU/CPU agreement and f32 precision near 1 isn't always there.
-        // in pixel space precision is uniform and the half-pixel + sliver
-        // bound catches the edge pixel without depending on equality
+        // edge tests in physical-pixel space, not UV: near 1.0 the UV
+        // equality `uv == 1 - hpx` needs bit-exact GPU/CPU agreement that
+        // f32 doesn't guarantee, dropping bottom/right edges of full-
+        // display selections. pixel space has uniform precision and the
+        // half-pixel bound catches the edge without an equality test
         let frag_px = in.uv / u.pixel_size;
         let sel_min_px = u.selection_min / u.pixel_size;
         let sel_max_px = u.selection_max / u.pixel_size;
@@ -337,9 +331,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // overlay tooltip first, then magnifier on top (magnifier wins
-    // overlaps -- the live source pixels matter more than the duplicate
-    // cursor-coord readout)
+    // tooltip first, then magnifier on top (live source pixels beat the
+    // duplicate cursor-coord readout where they overlap)
     let tt = tooltip_color(in.uv);
     var over = base;
     if tt.a != 0.0 {

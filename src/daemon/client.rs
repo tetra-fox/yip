@@ -7,10 +7,10 @@ use crate::cli::Cli;
 use super::transport;
 use super::{Request, read_response, write_msg};
 
-/// try to dispatch through a running daemon. returns `Ok(Some(exit_code))` if
-/// the daemon handled the request, `Ok(None)` if no daemon is reachable (caller
-/// should fall back to in-process), or `Err` on protocol/transport failure
-/// after a connection was established
+/// try to dispatch through a running daemon. `Ok(Some(exit_code))` if the
+/// daemon handled it, `Ok(None)` if no daemon is reachable (caller falls
+/// back to in-process), `Err` on protocol/transport failure after a
+/// connection was established
 pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
     let Ok(mut stream) = transport::connect() else {
         return Ok(None);
@@ -19,9 +19,8 @@ pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
     let req = Request { cli: cli.clone() };
     write_msg(&mut stream, &req)?;
 
-    // stream the response straight to stdout. for `-o -` the daemon's
-    // payload is a large PNG; piping it directly avoids materializing
-    // ~20+ MB in client memory
+    // stream the response straight to stdout so the daemon's large PNG
+    // payload (`-o -`) never sits in client memory
     let stdout = std::io::stdout();
     let mut stdout = stdout.lock();
     let resp = read_response(&mut stream, &mut stdout)?;

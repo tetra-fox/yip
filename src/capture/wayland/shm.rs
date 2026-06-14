@@ -1,7 +1,7 @@
-//! SHM (`wl_shm`) capture path: allocates a CPU-side memfd per output, asks
-//! the compositor to memcpy frames into it, then converts each output's
-//! buffer to RGBA on a rayon pool. Slower than the dmabuf path (forced GPU->
-//! CPU readback in the compositor), but works on every compositor that
+//! shm (`wl_shm`) capture path: allocate a CPU-side memfd per output, ask
+//! the compositor to memcpy frames into it, then convert each output's
+//! buffer to RGBA on a rayon pool. slower than dmabuf (forces a GPU->CPU
+//! readback in the compositor) but works on every compositor that
 //! implements `ext-image-copy-capture-v1` and needs no driver bits
 
 use std::ffi::CString;
@@ -22,10 +22,10 @@ use crate::image::Picture;
 use super::{Bindings, CaptureSession, SessionState, State, WaylandOutput, cursor_opts};
 
 impl Bindings {
-    /// capture every passed output in parallel. all sessions are created up
-    /// front, then all frames are kicked off together, then we wait for every
-    /// ready event before tearing down. wall time on multi-monitor setups
-    /// drops from `sum(per-monitor)` to roughly `max(per-monitor)`
+    /// capture every passed output in parallel: create all sessions up
+    /// front, kick off all frames together, wait for every ready event
+    /// before teardown. multi-monitor wall time is roughly
+    /// `max(per-monitor)` rather than the sum
     pub fn capture_outputs(
         &self,
         outputs: &[WaylandOutput],
@@ -45,15 +45,53 @@ impl Bindings {
         self.drive_shm_capture(sessions, event_queue, state)
     }
 
-    /// run the capture+decode loop against a list of already-opened sessions.
-    /// shared by the per-output path and the per-toplevel path; the only
-    /// difference between the two is what kind of capture source the
-    /// session was created from
+    /// run the capture+decode loop against a list of already-opened
+    /// sessions, shared by the per-output and per-toplevel paths.
+    ///
+    /// teardown runs on every exit path: the daemon keeps this connection
+    /// alive and session ids (wl_output global_names) repeat request to
+    /// request, so a leaked session proxy from a failed capture would keep
+    /// delivering events keyed by the same id and corrupt the next request
     pub(super) fn drive_shm_capture(
         &self,
         sessions: Vec<CaptureSession>,
         event_queue: &mut EventQueue<State>,
         state: &mut State,
+    ) -> Result<Vec<Picture>> {
+        let mut per_capture: Vec<PerShmCapture> = Vec::with_capacity(sessions.len());
+        let result = self.shm_capture_inner(&sessions, event_queue, state, &mut per_capture);
+
+        // tear down in dependency order, then a single roundtrip so the
+        // compositor finishes cleanup before the next capture. without it,
+        // sequential captures from the same client return empty buffers for
+        // every output after the first (Hyprland)
+        for p in &per_capture {
+            p.frame.destroy();
+            p.buffer.destroy();
+            p.pool.destroy();
+        }
+        for (_, _, session) in &sessions {
+            session.destroy();
+        }
+        for (_, source, _) in &sessions {
+            source.destroy();
+        }
+        drop(per_capture);
+        let roundtrip = event_queue.roundtrip(state);
+        state.sessions.clear();
+
+        // capture error wins over a teardown roundtrip error
+        let frames = result?;
+        roundtrip?;
+        Ok(frames)
+    }
+
+    fn shm_capture_inner(
+        &self,
+        sessions: &[CaptureSession],
+        event_queue: &mut EventQueue<State>,
+        state: &mut State,
+        per_capture: &mut Vec<PerShmCapture>,
     ) -> Result<Vec<Picture>> {
         // wait until every session has reported BufferSize / ShmFormat / Done
         while sessions.iter().any(|(id, _, _)| {
@@ -62,26 +100,13 @@ impl Bindings {
         }) {
             event_queue.blocking_dispatch(state)?;
         }
-        for (id, _, _) in &sessions {
+        for (id, _, _) in sessions {
             if let Some(reason) = state.sessions[id].failed {
                 bail!("session {id} failed during negotiation: {reason:?}");
             }
         }
 
-        struct PerCapture {
-            id: u32,
-            width: u32,
-            height: u32,
-            stride: u32,
-            format: wl_shm::Format,
-            size: usize,
-            mmap: MmapMut,
-            pool: wl_shm_pool::WlShmPool,
-            buffer: wl_buffer::WlBuffer,
-            frame: ExtImageCopyCaptureFrameV1,
-        }
-        let mut per_capture = Vec::with_capacity(sessions.len());
-        for (id, _source, session) in &sessions {
+        for (id, _source, session) in sessions {
             let s = &state.sessions[id];
             if s.width == 0 || s.height == 0 {
                 bail!("compositor advertised zero-sized buffer for session {id}");
@@ -111,7 +136,7 @@ impl Bindings {
             frame.damage_buffer(0, 0, width as i32, height as i32);
             frame.capture();
 
-            per_capture.push(PerCapture {
+            per_capture.push(PerShmCapture {
                 id: *id,
                 width,
                 height,
@@ -132,12 +157,9 @@ impl Bindings {
             event_queue.blocking_dispatch(state)?;
         }
 
-        // pre-check failures serially so we can bail with the right session id,
-        // then parallelize the actual decode work across rayon's pool. each 4K
-        // decode is ~3-5ms on its own thread; multi-monitor goes from
-        // sum(per-monitor) to roughly max(per-monitor) wall time.
-        // per_capture is built in the same order as `outputs`, so the slice
-        // index is the output index - no separate id->index lookup needed
+        // pre-check failures serially so we can bail with the right session
+        // id, then decode in parallel on rayon's pool. per_capture is built
+        // in `outputs` order, so the slice index is the output index
         let y_inverts: Vec<bool> = per_capture
             .iter()
             .map(|p| {
@@ -152,7 +174,7 @@ impl Bindings {
             })
             .collect::<Result<_>>()?;
 
-        let frames: Vec<Picture> = per_capture
+        per_capture
             .par_iter()
             .zip(y_inverts.par_iter())
             .map(|(p, &y_invert)| -> Result<Picture> {
@@ -170,31 +192,25 @@ impl Bindings {
                     height: p.height,
                 })
             })
-            .collect::<Result<Vec<_>>>()?;
-
-        // tear down in dependency order, then a single roundtrip so the
-        // compositor fully cleans up before the next capture starts. without
-        // this, sequential captures from the same client return empty buffers
-        // for every output after the first (observed on Hyprland; other
-        // compositors may not need the roundtrip but it's cheap insurance)
-        for p in &per_capture {
-            p.frame.destroy();
-            p.buffer.destroy();
-            p.pool.destroy();
-        }
-        for (_, _, session) in &sessions {
-            session.destroy();
-        }
-        for (_, source, _) in &sessions {
-            source.destroy();
-        }
-        drop(per_capture);
-        event_queue.roundtrip(state)?;
-
-        state.sessions.clear();
-
-        Ok(frames)
+            .collect::<Result<Vec<_>>>()
     }
+}
+
+/// one output's in-flight shm capture: the wl proxies plus the mapped
+/// memfd the compositor writes into. held in a caller-owned vec so
+/// `drive_shm_capture` can destroy the proxies even when the inner loop
+/// errors mid-flight
+struct PerShmCapture {
+    id: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: wl_shm::Format,
+    size: usize,
+    mmap: MmapMut,
+    pool: wl_shm_pool::WlShmPool,
+    buffer: wl_buffer::WlBuffer,
+    frame: ExtImageCopyCaptureFrameV1,
 }
 
 fn pick_format(offered: &[wl_shm::Format]) -> Option<wl_shm::Format> {
@@ -222,11 +238,10 @@ pub(super) fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
     Ok(fd)
 }
 
-/// convert a compositor shm buffer to RGBA. wl_shm formats are little-endian
-/// so the in-memory byte order is the reverse of the format name (Argb8888
-/// -> B, G, R, A in memory). hoisting the format branch out of the per-pixel
-/// loop turns the inner body into one of four tight loops LLVM can
-/// auto-vectorize on a 33MB buffer
+/// convert a compositor shm buffer to RGBA. wl_shm formats are
+/// little-endian, so the in-memory byte order reverses the format name
+/// (Argb8888 -> B, G, R, A in memory). the format branch is hoisted out
+/// of the per-pixel loop so each inner loop auto-vectorizes
 pub(super) fn decode_to_rgba(
     data: &[u8],
     width: u32,

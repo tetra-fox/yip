@@ -23,24 +23,21 @@ fn endpoint_path() -> PathBuf {
     PathBuf::from(format!("/tmp/{NAME}-{uid}.sock"))
 }
 
-/// human-readable endpoint identifier, for log lines like
-/// `yip-daemon: listening on /run/user/1000/yip.sock`
+/// human-readable endpoint identifier for log lines
 pub(crate) fn endpoint_display() -> String {
     endpoint_path().display().to_string()
 }
 
-/// open a client connection to the daemon. returns the raw
-/// `io::ErrorKind::NotFound` / `ConnectionRefused` etc. so the caller
-/// (`daemon::client::try_dispatch`) can decide whether to fall back to
-/// the in-process path
+/// open a client connection to the daemon. returns the raw io error so
+/// `daemon::client::try_dispatch` can decide whether to fall back to
+/// in-process
 pub(crate) fn connect() -> io::Result<Stream> {
     UnixStream::connect(endpoint_path())
 }
 
-/// bind the daemon listener. unlinks any stale socket file from a prior
-/// run, locks down to user-only perms. does not protect against two
-/// concurrent daemons starting -- last writer wins. the earlier daemon's
-/// socket becomes orphaned but its process keeps running
+/// bind the daemon listener, unlinking any stale socket and locking to
+/// user-only perms. two concurrent daemons aren't guarded against: last
+/// writer wins, orphaning the earlier socket while its process runs on
 pub(crate) fn listen() -> Result<Listener> {
     let path = endpoint_path();
     let _ = std::fs::remove_file(&path);
@@ -49,8 +46,8 @@ pub(crate) fn listen() -> Result<Listener> {
     Ok(listener)
 }
 
-/// best-effort post-exit cleanup. errors are ignored -- the socket file
-/// will be cleaned up on the next daemon start either way
+/// best-effort post-exit cleanup. errors are ignored: the next daemon
+/// start unlinks a stale socket anyway
 pub(crate) fn cleanup() {
     let _ = std::fs::remove_file(endpoint_path());
 }

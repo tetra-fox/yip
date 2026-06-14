@@ -1,5 +1,5 @@
 {
-  description = "yip - lightweight gpu-accelerated wayland screen capture";
+  description = "yip - fast gpu-accelerated screen capture utility";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

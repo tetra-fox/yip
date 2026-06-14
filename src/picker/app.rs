@@ -6,28 +6,23 @@ use super::render::{
     Corners, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState, Tween,
     Uniforms,
 };
-/// wl_fixed_t precision (24.8) -> ~1/256 logical pixel. Rounding nudge
-/// deltas to this grain ensures the predicted `cursor_vd` matches the
-/// position the compositor will report in its Motion echo bit-for-bit,
-/// so PointerMoved's equality dedupe swallows the echo
-const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
-
-/// drag distance below this many logical pixels from press position is
-/// treated as a click, not a drag. anything above flips window-mode to
-/// drag-mode so the user can drag out a region from inside a window.
-/// 4 px covers typical mouse jitter between mouse-down and mouse-up
-/// without swallowing intentional drags
-const WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX: f64 = 4.0;
 use super::stitch::{ensure_alloc_fits, intended_output};
 
-/// result of one picker input tick. the caller decides how to react: the
-/// one-shot backend exits its event loop; the daemon backend replies on the
-/// request channel and tears down the picker session.
-///
-/// `Selected` carries only the chosen rect (plus, when the user picked
-/// a window in window-mode, the toplevel's wayland identifier), not a
-/// Picture. gpu_stitch runs in the backend's teardown path so the wayland
-/// overlay can be dismissed before the stitch starts
+/// wl_fixed_t precision (24.8) -> ~1/256 logical pixel. rounding nudge
+/// deltas to this grain makes the predicted `cursor_vd` match the
+/// compositor's Motion echo bit-for-bit, so PointerMoved's equality
+/// dedupe swallows the echo
+const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
+
+/// drag distance below this many logical pixels from the press position
+/// is a click, not a drag; above it, window-mode flips to drag-mode. 4 px
+/// covers mouse jitter between down and up without swallowing real drags
+const WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX: f64 = 4.0;
+
+/// result of one picker input tick. `Selected` carries the chosen rect
+/// (plus any window handles resolved in window-mode), not a Picture:
+/// gpu_stitch runs in the backend's teardown path so the wayland overlay
+/// is dismissed before the stitch starts
 pub(crate) enum PickerOutcome {
     Continue,
     Cancelled,
@@ -43,9 +38,9 @@ pub(crate) enum PickerOutcome {
     Error(anyhow::Error),
 }
 
-/// pure picker input handler - no event-loop side effects, no backend types.
-/// backends translate their native events into [`PickerInput`] and route them
-/// through here
+/// pure picker input handler: no event-loop side effects, no backend
+/// types. backends translate native events into [`PickerInput`] and route
+/// them here
 pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -> PickerOutcome {
     match input {
         PickerInput::KeyPressed { key } => handle_key(state, key),
@@ -53,9 +48,8 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             button: PickerButton::Left,
             pressed: true,
         } => {
-            // backends are required to feed a `PointerMoved` (carrying the
-            // initial coords) before any `PointerButton` press, so
-            // cursor_vd is always populated by the time we land here
+            // backends feed a `PointerMoved` before any `PointerButton`
+            // press, so cursor_vd is populated by now
             let Some(vd) = state.cursor_vd else {
                 return PickerOutcome::Continue;
             };
@@ -67,17 +61,15 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             button: PickerButton::Left,
             pressed: false,
         } => {
-            // Window mode's hover-rect makes `current_corners` return
-            // Some even without a press. Gate capture on an actual press
-            // (drag_start being set) so a stray release can't fire one
+            // window mode's hover-rect makes `current_corners` return Some
+            // even without a press; gate capture on drag_start so a stray
+            // release can't fire one
             if state.drag_start.is_none() {
                 return PickerOutcome::Continue;
             }
-            // window-mode + cursor-over-toplevel: grab whichever window
-            // handles the picker resolved (Hyprland address and/or
-            // wayland identifier). monitor-fallback rects (cursor
-            // outside any toplevel) leave both `None`, so the pipeline
-            // crops the desktop capture instead
+            // window-mode + cursor-over-toplevel: grab the resolved window
+            // handles. monitor-fallback rects (cursor outside any toplevel)
+            // leave both `None`, so the pipeline crops the desktop capture
             let handles = if state.mode == PickerMode::Window {
                 state
                     .cursor_vd
@@ -90,26 +82,24 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             match state.current_corners() {
                 Some((a, b)) => {
                     // sub-pixel drag or no monitor intersect: keep the
-                    // picker open. explicit cancel is Escape or the close
-                    // button. handled here (before any size check) so a
-                    // click in an empty region doesn't bail with an error
+                    // picker open (cancel is Escape or the close button).
+                    // handled before the size check so a click in an empty
+                    // region doesn't bail with an error
                     let Some(out) = intended_output(&state.placements, a, b) else {
                         state.drag_start = None;
                         update_uniforms_and_redraw(state);
                         return PickerOutcome::Continue;
                     };
                     // size-check up front so the failure path skips wgpu
-                    // submission and the wayland teardown that Selected
-                    // triggers. gpu_stitch repeats the same check for the
-                    // non-picker entry points that don't pre-check
+                    // submission and the wayland teardown Selected triggers.
+                    // gpu_stitch repeats it for the non-picker entry points
                     let (w, h) = out.dims;
                     if let Err(e) = ensure_alloc_fits(w, h) {
                         return PickerOutcome::Error(e);
                     }
-                    // pass corners back to the backend so it can run
-                    // gpu_stitch after dismissing the overlay. doing the
-                    // stitch here would block the wayland event loop with
-                    // the overlay still on-screen
+                    // pass corners back so the backend runs gpu_stitch after
+                    // dismissing the overlay; stitching here would block the
+                    // event loop with the overlay still on-screen
                     PickerOutcome::Selected {
                         corner_a: a,
                         corner_b: b,
@@ -121,26 +111,20 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
         }
         PickerInput::PointerMoved { position } => {
             let prev = state.cursor_vd;
-            // skip Motion events that don't actually change cursor_vd.
-            // dominant case is the compositor echoing our own arrow-key
-            // warp at the predicted position (see `nudge` for how the
-            // wl_fixed snap makes the echo land bit-exact). without this,
-            // every warp re-runs uniforms for all windows
+            // skip Motion events that don't change cursor_vd, mainly the
+            // compositor echoing our own arrow-key warp at the predicted
+            // position (see `nudge` for the wl_fixed snap that makes the
+            // echo land bit-exact)
             if prev == Some(position) {
                 return PickerOutcome::Continue;
             }
             state.cursor_vd = Some(position);
-            // Window-mode -> Drag-mode handoff: if the user pressed while in
-            // window-mode (drag_start was captured at press time) and is
-            // actually dragging, treat that as the start of a drag -
-            // drag_start already points at the press position, so the drag
-            // rect grows from there as expected.
-            //
-            // The threshold rejects mouse jitter between mouse-down and
-            // mouse-up so a user pressing Space then clicking a window
-            // doesn't accidentally turn it into a one-pixel drag and lose
-            // the window-mode commit (which is the only path that carries
-            // the toplevel identifier through to capture_toplevel)
+            // window-mode -> drag-mode handoff: if the user pressed in
+            // window-mode and is now dragging past the threshold, switch to
+            // drag-mode. drag_start already holds the press position, so the
+            // rect grows from there. the threshold rejects click jitter so a
+            // window-mode commit (the only path carrying the toplevel
+            // identifier) isn't lost to a one-pixel drag
             if state.mode == PickerMode::Window
                 && let Some(start) = state.drag_start
             {
@@ -156,15 +140,14 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             {
                 translate_anchor(state, (position.0 - p.0, position.1 - p.1));
             }
-            // always redraw on motion now: even when not dragging, the
-            // tooltip needs to follow the cursor and (in window mode) the
-            // highlighted rect snaps to whatever's under the cursor
+            // always redraw on motion: the tooltip follows the cursor and,
+            // in window mode, the highlighted rect snaps under it
             update_uniforms_and_redraw(state);
             PickerOutcome::Continue
         }
         PickerInput::PointerScroll { delta_steps } => {
-            // wheel-up (delta>0) zooms in -> fewer source pixels.
-            // step of 2 keeps the viewport odd (center pixel is well-defined)
+            // wheel-up (delta>0) zooms in (fewer source pixels). step of 2
+            // keeps the viewport odd so the center pixel stays well-defined
             let step = -delta_steps * 2;
             let cur = state.magnifier_viewport_pixels as i32;
             let new_v = (cur + step)
@@ -177,8 +160,8 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             PickerOutcome::Continue
         }
         PickerInput::Modifiers { mods } => {
-            // only redraw when the bits actually changed AND a drag is
-            // active (the rect's shape and translate-mode depend on these)
+            // redraw only when the bits changed and a drag is active (the
+            // rect's shape and translate-mode depend on them)
             if mods != state.modifiers {
                 state.modifiers = mods;
                 if state.drag_start.is_some() {
@@ -190,17 +173,15 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
     }
 }
 
-/// project `state.current_corners()` through the rect-slide animator.
-/// in window / display mode this returns the eased-in-progress rect
-/// (and starts or rebases a tween as the target shifts); in drag mode
-/// it passes through unchanged and clears any leftover tween from a
-/// prior snap-mode session
+/// project `state.current_corners()` through the rect-slide animator. in
+/// window/display mode it returns the eased in-progress rect (starting or
+/// rebasing a tween as the target shifts); in drag mode it passes through
+/// unchanged and clears any leftover tween
 fn animated_corners(state: &mut PickerState) -> Option<Corners> {
     let target = state.current_corners();
     if state.mode == PickerMode::Drag {
-        // clear any in-flight tween; reset last-shown so re-entering
-        // a snap mode starts fresh on the first hovered rect instead of
-        // animating from wherever the drag rect happened to be
+        // clear any in-flight tween and reset last-shown, so re-entering a
+        // snap mode starts fresh on the first hovered rect
         state.tween = None;
         state.last_window_corners = None;
         return target;
@@ -225,8 +206,8 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
             }
         }
         Some(t) => {
-            // target moved mid-flight - rebase the tween from the
-            // currently-visible position so the rect doesn't jump
+            // target moved mid-flight; rebase from the currently-visible
+            // position so the rect doesn't jump
             let from = t.at(now);
             state.tween = Some(Tween {
                 start: from,
@@ -251,12 +232,11 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
     Some(display)
 }
 
-/// advance the picker's tween by one frame. called by the wayland
-/// backend's wl_surface.frame callback once per vsync while a tween
-/// is in flight; no-op when nothing is animating. ensures at least
-/// one window is dirty so the next commit attaches a buffer and the
-/// frame-callback chain keeps firing (a sub-pixel tick that doesn't
-/// change uniforms would otherwise stall the animation mid-flight)
+/// advance the picker's tween by one frame, called by the wayland
+/// backend's wl_surface.frame callback once per vsync while a tween is in
+/// flight. forces at least one window dirty so the next commit attaches a
+/// buffer and the frame-callback chain keeps firing; without it a
+/// sub-pixel tick that changes no uniforms would stall the animation
 pub(crate) fn tick_tween(state: &mut PickerState) {
     if !state.tween_active() {
         return;
@@ -303,15 +283,14 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
         state
             .queue
             .write_buffer(&win.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
-        // dedup so a 1000Hz mouse drag batched into one dispatch cycle
+        // dedup so a high-rate mouse drag batched into one dispatch cycle
         // doesn't render this window once per event
         mark_window_dirty(state, i);
     }
 }
 
-/// populate the tooltip fields on `uniforms`. Tooltip is shown on the
-/// monitor whose logical_rect contains the cursor; on other monitors it
-/// stays hidden (tooltip_visible left at 0)
+/// populate the tooltip fields on `uniforms`. shown on the monitor whose
+/// logical_rect contains the cursor; hidden elsewhere (tooltip_visible 0)
 fn fill_tooltip(
     uniforms: &mut Uniforms,
     cursor_vd: (f64, f64),
@@ -328,16 +307,12 @@ fn fill_tooltip(
         return;
     }
 
-    // tooltip text reports the cursor + selection in the coordinate
-    // space the user typed on the region flag: `-r` -> logical (slurp
-    // units), `-R` -> physical (max-scale pixels, what the PNG will
-    // contain). internal picker math stays in logical pixels; we
-    // multiply by scale for the physical case, leave bare for logical.
-    //
-    // Line 1: cursor position.
-    // Line 2 (drag only): selection size. for physical mode we use the
-    // actual intersection scale so the number matches what gpu_stitch
-    // will write to the PNG; logical mode reports the raw logical extent
+    // tooltip text reports cursor + selection in the user's chosen space:
+    // `-r` -> logical (slurp units), `-R` -> physical (max-scale, the
+    // PNG's pixels). internal math stays logical; physical multiplies by
+    // scale. line 1 is the cursor; line 2 (drag only) is the selection
+    // size, which in physical mode uses the actual intersection scale so
+    // it matches what gpu_stitch writes
     let global_scale = OutputCapture::global_scale(all_placements);
     let coord_scale = match tooltip_space {
         crate::cli::CoordinateSpace::Logical => 1.0,
@@ -374,16 +349,11 @@ fn fill_tooltip(
         return;
     }
 
-    // font scale = integer number of physical pixels per font-bitmap
-    // pixel. Snapping to integer is what makes the text actually crisp:
-    // each font pixel covers exactly N screen pixels with no fractional
-    // remainder, so nearest-neighbor sampling in the shader produces
-    // pixel-aligned edges.
-    //
-    // We still scale by the display's physical/logical ratio so apparent
-    // size doesn't collapse on HiDPI panels - we just round the result.
-    // On a 1.666× panel the effective scale lands at 3 (≈ base 2 phys
-    // px per font px × 1.666 rounded up); on 1×, scale=2
+    // font scale = integer physical pixels per font-bitmap pixel. snapping
+    // to integer makes each font pixel cover exactly N screen pixels, so
+    // the shader's nearest-neighbor sampling gives pixel-aligned edges. the
+    // raw value scales by the display's physical/logical ratio (then
+    // rounds) so apparent size holds across HiDPI panels
     const BASE_LOGICAL: f32 = 1.5;
     let display_scale = (placement.physical_size.0 as f32) / (placement.logical_size.0 as f32);
     let font_scale = (BASE_LOGICAL * display_scale).round().max(1.0);
@@ -402,14 +372,13 @@ fn fill_tooltip(
 
     let win_w_px = 1.0 / pixel_size[0];
     let win_h_px = 1.0 / pixel_size[1];
-    // Cursor in window physical pixels
     let cursor_px_x = (rel_x / lw) as f32 * win_w_px;
     let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
 
     let offset = 8.0 * display_scale;
     // snap origin to integer physical pixels so font cells align to the
-    // screen grid - without this, an origin at e.g. x=12.3 means every
-    // glyph's nominal pixel edges fall mid-screen-pixel and look soft
+    // screen grid; a fractional origin puts glyph edges mid-pixel and
+    // reads as soft
     let origin_x = (cursor_px_x + offset)
         .clamp(0.0, (win_w_px - tw_px).max(0.0))
         .round();
@@ -427,10 +396,9 @@ fn fill_tooltip(
     uniforms.tooltip_glyphs2 = glyphs2;
 }
 
-/// populate the magnifier fields on `uniforms`. only fills when the
-/// cursor is over this monitor; other monitors stay magnifier-hidden.
-/// the on-screen footprint stays roughly constant across viewport sizes
-/// so per-source-pixel cell size shrinks/grows with the source rect
+/// populate the magnifier fields on `uniforms`, only when the cursor is
+/// over this monitor. the on-screen footprint stays roughly constant
+/// across viewport sizes, so cell size shrinks/grows with the source rect
 fn fill_magnifier(
     uniforms: &mut Uniforms,
     cursor_vd: (f64, f64),
@@ -445,14 +413,13 @@ fn fill_magnifier(
         return;
     }
 
-    // Cursor in screenshot-texture (physical) pixel coords
+    // cursor in screenshot-texture (physical) pixel coords
     let (px_per_lx, py_per_ly) = placement.physical_per_logical();
     let cursor_phys_x = (rel_x * px_per_lx) as f32;
     let cursor_phys_y = (rel_y * py_per_ly) as f32;
 
-    // magnifier box size: target ~180 logical pixels per side, snapped so
-    // each source pixel maps to an integer number of screen pixels (so
-    // pixel boundaries inside the box land on clean fractional lines)
+    // box size: target ~180 logical pixels per side, snapped so each
+    // source pixel maps to an integer number of screen pixels
     let display_scale = (placement.physical_size.0 as f32) / (placement.logical_size.0 as f32);
     const TARGET_LOGICAL: f32 = 180.0;
     let cell_size = ((TARGET_LOGICAL * display_scale) / viewport_pixels as f32)
@@ -466,10 +433,9 @@ fn fill_magnifier(
     let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
 
     let offset = 8.0 * display_scale;
-    // prefer upper-right of the cursor; if there's no room above, flip
-    // below (covered by the tooltip -- but the tooltip clamps too, and a
-    // partially overlapping magnifier near the screen edge beats one that
-    // shoves itself off-screen)
+    // prefer upper-right of the cursor; flip below when there's no room
+    // above. a partially-overlapping magnifier near the edge beats one
+    // shoved off-screen
     let mut origin_y = cursor_px_y - offset - mag_size_px;
     if origin_y < 0.0 {
         origin_y = cursor_px_y + offset;
@@ -488,9 +454,9 @@ fn fill_magnifier(
     uniforms.magnifier_cursor_px = [cursor_phys_x, cursor_phys_y];
 }
 
-/// encode a short text string into 16 packed 8-bit glyph indices (4 per
-/// u32). Returns (packed_glyphs, count). Unknown chars become 0xff (the
-/// shader treats anything outside its FONT table as blank background)
+/// encode a short string into 16 packed 8-bit glyph indices (4 per u32),
+/// returning (packed_glyphs, count). unknown chars become 0xff, which the
+/// shader treats as blank background
 fn encode_text(text: &str) -> ([u32; 4], u32) {
     let mut glyphs = [0u32; 4];
     let mut count: u32 = 0;
@@ -518,12 +484,10 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
     match key {
         PickerKey::Escape => {
             // esc backs out one level:
-            //   Window mode      -> return to idle Drag mode.
-            //   Display mode     -> exit the picker. -D is its own entry
-            //                      point; there's no parent mode to back
-            //                      out to
-            //   active drag      -> drop the in-progress selection (try again).
-            //   idle Drag mode   -> exit the picker
+            //   Window mode    -> idle Drag mode
+            //   Display mode   -> exit (its own entry point, no parent)
+            //   active drag    -> drop the in-progress selection
+            //   idle Drag mode -> exit
             match state.mode {
                 PickerMode::Window => {
                     state.mode = PickerMode::Drag;
@@ -541,11 +505,9 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
             }
         }
         PickerKey::Space => {
-            // toggle window-mode. First entry on a backend without a
-            // toplevel source prints a one-line hint (silently degrades
-            // to per-monitor selection thereafter - still useful).
-            // Display mode (entered via -D) is single-purpose; Space is
-            // a no-op there
+            // toggle window-mode. first entry on a backend without a
+            // toplevel source prints a hint, then falls back to per-monitor
+            // selection. Space is a no-op in Display mode (-D)
             match state.mode {
                 PickerMode::Drag => {
                     if state.toplevels.is_empty() && !state.window_mode_hint_shown {
@@ -578,11 +540,10 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
                 PickerKey::ArrowLeft => (-1.0, 0.0),
                 _ => (1.0, 0.0),
             };
-            // shift bumps step from 1 to 10. note shift is also the
-            // square-shape modifier in selection_corners; both apply
-            // simultaneously and compose correctly. step is in *physical*
-            // pixels (what the magnifier and saved PNG use) so a press is
-            // always exactly 1 source pixel of motion regardless of scale
+            // shift bumps step from 1 to 10. shift is also the square-shape
+            // modifier in selection_corners; both compose. step is in
+            // physical pixels (the magnifier and PNG's units), so a press
+            // moves exactly 1 source pixel regardless of scale
             let step_physical = if state.modifiers.shift { 10.0 } else { 1.0 };
             nudge(state, (dir.0 * step_physical, dir.1 * step_physical));
             PickerOutcome::Continue
@@ -590,23 +551,20 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
     }
 }
 
-/// move the picker cursor by `delta_physical` physical pixels (clamped
-/// to monitor bounds), predictively updating `cursor_vd` and warping
-/// the OS pointer in lock-step. On HiDPI the step in logical pixels is
-/// fractional (1/scale per physical px); the wlr-virtual-pointer
-/// protocol carries that as wl_fixed (24.8), and snapping deltas to
-/// WL_FIXED_GRAIN ensures the compositor's Motion echo lands at exactly
-/// the predicted cursor_vd. PointerMoved at the top of file then deduplicates
-/// the echo against `cursor_vd` and skips the redundant redraw
+/// move the picker cursor by `delta_physical` physical pixels (clamped to
+/// monitor bounds), predictively updating `cursor_vd` and warping the OS
+/// pointer in lock-step. on HiDPI the logical step is fractional
+/// (1/scale per physical px); wlr-virtual-pointer carries that as wl_fixed
+/// (24.8), and snapping to WL_FIXED_GRAIN makes the compositor's Motion
+/// echo land at the predicted cursor_vd so PointerMoved dedups it
 fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
     let Some(cursor) = state.cursor_vd else {
         return;
     };
-    // convert physical -> logical using the scale of the monitor under
-    // the cursor (falls back to the bounding-rect global max scale if
-    // the cursor is between monitors mid-nudge). Round to the wl_fixed
-    // grain so the predicted cursor_vd matches the compositor's
-    // post-warp position bit-for-bit
+    // physical -> logical using the scale of the monitor under the cursor
+    // (falls back to the global max scale if the cursor is between
+    // monitors mid-nudge). round to the wl_fixed grain so the predicted
+    // cursor_vd matches the compositor's post-warp position bit-for-bit
     let scale = state
         .placements
         .iter()
@@ -658,9 +616,8 @@ fn translate_anchor(state: &mut PickerState, delta: (f64, f64)) {
     }
 }
 
-/// cap `delta` so applying it to every point in `points` keeps each one
-/// within `bounds`. Whichever point has the least headroom in a given
-/// direction sets the cap
+/// cap `delta` so applying it keeps every point in `points` within
+/// `bounds`; the point with the least headroom in a direction sets the cap
 fn clamp_delta(
     delta: (f64, f64),
     points: &[(f64, f64)],
@@ -675,14 +632,14 @@ fn clamp_delta(
     (dx, dy)
 }
 
-/// mark every window as needing a redraw. Called once after `create_picker_state`
-/// so the first frame paints without waiting for any input
+/// mark every window for redraw, called once after `create_picker_state`
+/// so the first frame paints without waiting for input
 pub(crate) fn mark_all_dirty(state: &mut PickerState) {
     state.dirty.clear();
     state.dirty.extend(0..state.windows.len());
 }
 
-/// mark just one window as dirty (after a Configure->size-change)
+/// mark one window dirty (after a Configure size-change)
 pub(crate) fn mark_window_dirty(state: &mut PickerState, window: usize) {
     if !state.dirty.contains(&window) {
         state.dirty.push(window);

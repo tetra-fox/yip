@@ -19,18 +19,16 @@ pub(crate) mod render;
 pub(crate) mod stitch;
 pub(crate) mod toplevels;
 
-// `cfg(target_os = "linux")` stands in for `cfg(wayland)` since Rust
-// has no Wayland cfg and X11 is out of scope. Future Windows lands as
-// a parallel `#[cfg(target_os = "windows")] mod windows;`.
+// `cfg(target_os = "linux")` stands in for `cfg(wayland)`; Rust has no
+// Wayland cfg and X11 is out of scope
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 
 /// what the picker hands back to the pipeline on a successful selection.
 /// `stitch` is the assembled desktop capture; `corner_a`/`corner_b` are
-/// the selection rect in logical coords. `handles` carries any window
-/// identifiers the picker resolved -- when at least one is set the
-/// pipeline tries `Capturer::capture_toplevel(handles)` first and falls
-/// back to stitching the rect on any failure
+/// the selection rect in logical coords. when `handles` has at least one
+/// id set, the pipeline tries `Capturer::capture_toplevel(handles)` first
+/// and falls back to stitching the rect on failure
 pub(crate) struct Picked {
     pub stitch: Stitch,
     pub corner_a: (f64, f64),
@@ -38,9 +36,8 @@ pub(crate) struct Picked {
     pub handles: WindowHandles,
 }
 
-/// which sub-mode the picker opens in. determined by which `-i / -I /
-/// -D` flag the cli got. drag is the default region-pick interaction;
-/// display starts in display-snap mode (Space is disabled there)
+/// which sub-mode the picker opens in, from the `-i / -I / -D` flag.
+/// drag is the default region-pick; display starts in display-snap mode
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum InitialMode {
     Region,
@@ -56,15 +53,12 @@ impl From<InitialMode> for PickerMode {
     }
 }
 
-/// interactive picker. returns the user's selection (rect plus the
-/// assembled stitch) on press-release, `Ok(None)` on cancel.
-/// `tooltip_space` controls which coordinate space the picker's
-/// cursor/size readout reports in -- logical (slurp-style) or physical
-/// (max-scale pixels). `initial_mode` picks the entry-point sub-mode.
-/// `toplevels` is the capturer's snapshot of currently-mapped wayland
-/// toplevels (empty when the compositor doesn't expose
-/// ext-foreign-toplevel-list-v1); used to attach an identifier to each
-/// window-mode rect, ignored in display mode
+/// interactive picker. returns the user's selection (rect plus assembled
+/// stitch) on press-release, `Ok(None)` on cancel. `tooltip_space` sets
+/// the cursor/size readout's space (logical or physical max-scale).
+/// `toplevels` is the capturer's snapshot of mapped wayland toplevels
+/// (empty without ext-foreign-toplevel-list-v1), used to attach an
+/// identifier to each window-mode rect and ignored in display mode
 pub(crate) fn pick(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,

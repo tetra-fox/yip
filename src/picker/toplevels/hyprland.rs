@@ -1,6 +1,6 @@
 //! Hyprland IPC backend for toplevel enumeration. talks to
-//! `$XDG_RUNTIME_DIR/hypr/$INSTANCE/.socket.sock` (the same socket
-//! `hyprctl` uses) and parses `j/clients` JSON
+//! `$XDG_RUNTIME_DIR/hypr/$INSTANCE/.socket.sock` (the socket `hyprctl`
+//! uses) and parses `j/clients` JSON
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -13,10 +13,9 @@ use serde::Deserialize;
 use super::{WindowRect, WindowSource};
 
 /// subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
-/// logical pixels (= our VD coords). `focusHistoryID == 0` is topmost.
-/// `address` is Hyprland's stable per-window pointer-as-hex-string,
-/// fed straight to `hyprland-toplevel-export-v1` for unambiguous
-/// capture
+/// logical pixels (our VD coords). `focusHistoryID == 0` is topmost.
+/// `address` is Hyprland's per-window pointer-as-hex-string, fed to
+/// `hyprland-toplevel-export-v1` for unambiguous capture
 #[derive(Deserialize)]
 struct HyprClient {
     address: String,
@@ -49,8 +48,8 @@ impl HyprlandSource {
         let mut stream = UnixStream::connect(&self.socket_path)
             .with_context(|| format!("connecting to {}", self.socket_path.display()))?;
         stream.write_all(cmd.as_bytes())?;
-        // half-close - some older Hyprland versions wait for EOF before
-        // parsing the command instead of consuming eagerly
+        // half-close: some older Hyprland versions wait for EOF before
+        // parsing the command
         let _ = stream.shutdown(Shutdown::Write);
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf)?;
@@ -84,8 +83,8 @@ impl WindowSource for HyprlandSource {
                 )
             })
             .collect();
-        // ascending focus-history id -> topmost-first. Cosmetic for tiled
-        // clients (no overlap); meaningful for floating + fullscreen
+        // ascending focus-history id -> topmost-first. cosmetic for tiled
+        // clients (no overlap), meaningful for floating + fullscreen
         paired.sort_by_key(|(id, _)| *id);
         Ok(paired.into_iter().map(|(_, r)| r).collect())
     }

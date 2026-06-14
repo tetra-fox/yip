@@ -1,33 +1,24 @@
-//! Zero-copy DMA-BUF capture support.
+//! zero-copy dmabuf capture: allocate dmabuf-backed buffers via gbm on
+//! the compositor's DRM render node ([`Allocator`], [`DmabufHandle`]) and
+//! import a captured dmabuf fd into wgpu as a sampleable `wgpu::Texture`
+//! without touching the pixels CPU-side ([`import_to_wgpu`]).
 //!
-//! Two responsibilities:
-//! 1. Allocate dmabuf-backed buffers via gbm on the DRM render node the
-//!    compositor advertised (see [`Allocator`] and [`DmabufHandle`]).
-//! 2. Import a captured dmabuf fd into wgpu as a sampleable `wgpu::Texture`
-//!    without any CPU touch of the pixels (see [`import_to_wgpu`]).
+//! supported:
+//! - LINEAR modifier via `vk::ImageTiling::LINEAR`, works on every driver
+//! - tiled modifiers (Intel X-tile, AMD DCC, NVIDIA Block-Linear) via
+//!   `vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT` with an explicit plane
+//!   layout. requires `VK_EXT_image_drm_format_modifier`, injected by
+//!   `try_open_device_with_dmabuf_modifier` at device creation
+//! - single-plane RGBA-style formats (XRGB/ARGB/XBGR/ABGR 8888)
 //!
-//! Supported:
-//! - LINEAR modifier: imports via `vk::ImageTiling::LINEAR`. Works on every
-//!   driver without extension support.
-//! - Tiled modifiers (Intel X-tile, AMD DCC, NVIDIA Block-Linear, etc.):
-//!   imports via `vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT` with an explicit
-//!   plane layout. Requires `VK_EXT_image_drm_format_modifier`, which
-//!   `try_open_device_with_dmabuf_modifier` injects at device-creation time
-//!   when the picker calls it during prewarm.
-//! - Single-plane RGBA-style formats (XRGB/ARGB/XBGR/ABGR 8888).
+//! not supported: multi-plane (YUV) formats, compositors that don't
+//! advertise dmabuf. either case returns `Ok(None)` and the caller falls
+//! back to shm.
 //!
-//! Not supported:
-//! - Multi-plane (YUV) formats - filtered out at modifier query time.
-//! - Compositors that don't advertise dmabuf (caller falls back to shm).
-//!
-//! Sync model: relies on implicit dma-resv synchronization. The compositor
-//! finishes writing before signaling `Ready` (wayland.rs awaits this); the
-//! kernel's per-dmabuf reservation fence makes that write visible to the
-//! next reader (Vulkan). Works on Mesa universally and on NVIDIA's
-//! proprietary driver from ~545+.
-//!
-//! Caller is responsible for whole-batch fallback to the shm path on any
-//! failure here; this module never silently degrades.
+//! sync relies on implicit dma-resv: the compositor finishes writing
+//! before signaling `Ready`, and the kernel's per-dmabuf reservation
+//! fence makes that write visible to Vulkan. works on Mesa and on
+//! NVIDIA's proprietary driver from ~545+
 
 use std::os::fd::{AsFd, AsRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
@@ -38,25 +29,20 @@ use ash::vk;
 use drm_fourcc::{DrmFourcc, DrmModifier};
 use gbm::{BufferObject, BufferObjectFlags, Device as GbmDevice};
 
-// `BufferObject` is used as a return type by `Allocator::allocate`; the
-// caller (wayland.rs) extracts fds from it and drops it before constructing
-// a `DmabufHandle`. See the note on `DmabufHandle` about kernel refcounts.
-
-/// `DRM_FORMAT_MOD_INVALID` -- "no explicit modifier, driver picks"
+/// `DRM_FORMAT_MOD_INVALID`: no explicit modifier, driver picks
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 /// `DRM_FORMAT_MOD_LINEAR == 0`
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
-/// owned, ready-to-import description of a dmabuf the compositor has written
-/// into. `fd` is consumed by `import_to_wgpu` (passed into `vkAllocateMemory`
-/// which takes ownership on success).
+/// owned, ready-to-import description of a dmabuf the compositor wrote
+/// into. `fd` is consumed by `import_to_wgpu`, which passes it to
+/// `vkAllocateMemory` (takes ownership on success).
 ///
-/// no gbm BufferObject is held here. dmabufs are kernel-refcounted via their
-/// fds. once we extract a fd from the BO at allocation time, the BO's
-/// userspace bookkeeping is irrelevant to memory liveness. the compositor's
-/// wl_buffer dup keeps the memory alive across the capture, then this `fd`
-/// keeps it alive until `vkAllocateMemory` consumes it, then Vulkan's
-/// internal fd keeps it alive until the wgpu texture is dropped
+/// no gbm BufferObject is held: dmabufs are kernel-refcounted via their
+/// fds, so once a fd is extracted from the BO the BO's bookkeeping is
+/// irrelevant to liveness. the memory stays alive through the chain of
+/// refs: compositor's wl_buffer dup -> this `fd` -> Vulkan's internal fd,
+/// freed when the wgpu texture drops
 pub struct DmabufHandle {
     pub fd: OwnedFd,
     pub width: u32,
@@ -83,18 +69,17 @@ impl std::fmt::Debug for DmabufHandle {
 type AllocAttempt<'a> =
     Box<dyn Fn(&GbmDevice<std::fs::File>) -> std::io::Result<BufferObject<()>> + 'a>;
 
-/// gbm allocator pinned to a specific DRM render node. built once per
-/// capturer. cheap to keep around across captures
+/// gbm allocator pinned to a specific DRM render node, built once per
+/// capturer
 pub struct Allocator {
     gbm: GbmDevice<std::fs::File>,
 }
 
 impl Allocator {
-    /// open the DRM node `dev` (a `dev_t` major/minor packed into a u64, as
-    /// emitted by ext-image-copy-capture's `DmabufDevice` event) and wrap it
-    /// in a gbm device. we scan /dev/dri and match by `st_rdev` instead of
-    /// decoding the dev_t with libc::major/minor. linux's encoding isn't the
-    /// obvious shift so this way we don't have to reimplement libc.
+    /// open the DRM node `dev` (a `dev_t` packed into a u64, from
+    /// ext-image-copy-capture's `DmabufDevice` event) and wrap it in a gbm
+    /// device. scans /dev/dri and matches by `st_rdev` rather than decoding
+    /// the dev_t, since linux's dev_t encoding isn't a simple shift
     pub fn from_dev_t(dev: u64) -> Result<Self> {
         let path = render_node_for_dev(dev)
             .with_context(|| format!("no /dev/dri node matches dev_t {dev:#x}"))?;
@@ -107,11 +92,10 @@ impl Allocator {
         Ok(Self { gbm })
     }
 
-    /// allocate a dmabuf of the given size + format, restricted to one of
-    /// the modifiers in `modifiers`. returns the gbm BufferObject. the
-    /// caller checks `bo.modifier()` to find out which one gbm/driver picked.
-    /// `modifiers` should be the intersection of (compositor-advertised) and
-    /// (vulkan-driver-supported) -- we don't filter further here
+    /// allocate a dmabuf of the given size + format, restricted to the
+    /// modifiers in `modifiers` (the caller's intersection of compositor-
+    /// advertised and driver-supported). the caller checks `bo.modifier()`
+    /// to learn which gbm/driver picked
     pub fn allocate(
         &self,
         width: u32,
@@ -125,8 +109,7 @@ impl Allocator {
             bail!("no modifiers in intersection of compositor + driver");
         }
         let mods_iter = || modifiers.iter().copied().map(DrmModifier::from);
-        // try the modifier-aware API first (with then without RENDERING flag).
-        // fall back to LINEAR-flag if both fail and LINEAR is in the list
+        // modifier-aware API first (with then without RENDERING flag)
         let attempts: Vec<(&str, AllocAttempt<'_>)> = vec![
             (
                 "with_modifiers2(modifiers, RENDERING)",
@@ -157,9 +140,8 @@ impl Allocator {
             match attempt(&self.gbm) {
                 Ok(bo) => {
                     let m: u64 = bo.modifier().into();
-                    // INVALID means "implicit, driver picked" - we can't
-                    // pass that to Vulkan's explicit-modifier import path,
-                    // so reject and try a stricter API.
+                    // INVALID (implicit) can't go through Vulkan's
+                    // explicit-modifier import; reject and try a stricter API
                     if m != DRM_FORMAT_MOD_INVALID && modifiers.contains(&m) {
                         return Ok(bo);
                     }
@@ -182,8 +164,8 @@ impl Allocator {
         )
     }
 
-    /// borrow the gbm device's fd, for callers that want to do their own
-    /// drm-side queries (we currently don't)
+    /// borrow the gbm device's fd, for callers doing their own drm-side
+    /// queries (none today)
     #[allow(dead_code)]
     pub fn drm_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.gbm.as_fd()
@@ -206,16 +188,15 @@ fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
     bail!("no /dev/dri entry has rdev {dev:#x}")
 }
 
-/// map a DRM fourcc to the wgpu + vulkan format pair that interprets the
-/// dmabuf's byte layout correctly. returns `(wgpu_format, vk_format)`.
+/// map a DRM fourcc to the `(wgpu_format, vk_format)` pair that reads the
+/// dmabuf's byte layout correctly.
 ///
-/// memory byte order for each DRM format (little-endian word, LSB first):
+/// memory byte order per DRM format (little-endian word, LSB first):
 /// - `XR24 / AR24` (XRGB8888 / ARGB8888): B, G, R, [X|A]
 /// - `XB24 / AB24` (XBGR8888 / ABGR8888): R, G, B, [X|A]
 ///
-/// we pick the `_UNORM_SRGB` variant so sampling does sRGB-decode-on-read,
-/// matching the existing shm pipeline (which reorders bytes on the CPU
-/// and uploads into `Rgba8UnormSrgb`)
+/// the `_UNORM_SRGB` variant makes sampling sRGB-decode on read, matching
+/// the shm pipeline's `Rgba8UnormSrgb` upload
 fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
     let f = DrmFourcc::try_from(fourcc)
         .map_err(|e| anyhow!("unrecognized DRM fourcc {fourcc:#x}: {e}"))?;
@@ -232,14 +213,14 @@ fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
     })
 }
 
-/// pick a (fourcc, modifier-intersection) pair from the compositor's offered
-/// list, given the vulkan driver's per-format supported-modifier table.
-/// returns `(fourcc, intersection_modifiers)`. the intersection is the actual
-/// list to pass to gbm. gbm/driver picks one when allocating.
+/// pick a `(fourcc, modifier-intersection)` pair from the compositor's
+/// offered list, given the driver's per-format supported-modifier table.
+/// the intersection is the list passed to gbm, which picks one when
+/// allocating.
 ///
-/// we prefer the same fourcc order as the shm path. INVALID is dropped from
-/// the intersection -- Vulkan's explicit-modifier import can't use it. LINEAR
-/// is kept (lets older drivers without modifier support still work)
+/// fourcc preference order matches the shm path. INVALID is dropped (can't
+/// go through Vulkan's explicit-modifier import); LINEAR is kept so older
+/// drivers without modifier support still work
 pub fn pick_dmabuf_format(
     compositor_offered: &[(u32, Vec<u64>)],
     driver_supported: &dyn Fn(u32) -> Vec<u64>,
@@ -255,7 +236,7 @@ pub fn pick_dmabuf_format(
             continue;
         };
         let drv = driver_supported(*fourcc);
-        // intersection (drop INVALID; it's a wildcard, not a real layout)
+        // drop INVALID; it's a wildcard, not a real layout
         let intersection: Vec<u64> = comp_mods
             .iter()
             .filter(|m| **m != DRM_FORMAT_MOD_INVALID)
@@ -265,9 +246,8 @@ pub fn pick_dmabuf_format(
         if !intersection.is_empty() {
             return Some((*fourcc, intersection));
         }
-        // last-ditch: if the compositor said INVALID (implicit), and the
-        // driver supports LINEAR for this format, try LINEAR. some
-        // compositor/driver combos write LINEAR when given INVALID.
+        // compositor said INVALID and the driver supports LINEAR: try
+        // LINEAR. some compositor/driver combos write LINEAR for INVALID
         if comp_mods.contains(&DRM_FORMAT_MOD_INVALID) && drv.contains(&DRM_FORMAT_MOD_LINEAR) {
             return Some((*fourcc, vec![DRM_FORMAT_MOD_LINEAR]));
         }
@@ -275,11 +255,11 @@ pub fn pick_dmabuf_format(
     None
 }
 
-/// open the wgpu device via wgpu-hal so we can push
-/// `VK_EXT_image_drm_format_modifier`. returns `None` (-> caller uses
-/// `adapter.request_device`) when the backend isn't vulkan or the extension
-/// isn't supported. the extension is the gate for importing tiled-modifier
-/// dmabufs (most compositors advertise only tiled)
+/// open the wgpu device via wgpu-hal to push
+/// `VK_EXT_image_drm_format_modifier`, the gate for importing tiled-
+/// modifier dmabufs (most compositors advertise only tiled). `None`
+/// (caller uses `adapter.request_device`) when the backend isn't vulkan
+/// or the extension isn't supported
 pub fn try_open_device_with_dmabuf_modifier(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
@@ -328,16 +308,13 @@ pub fn try_open_device_with_dmabuf_modifier(
     }
 }
 
-/// query the vulkan driver's list of supported DRM format modifiers for a
-/// given (fourcc) image format, on this wgpu device. requires
-/// `VK_EXT_image_drm_format_modifier` to be enabled -- without it, returns
-/// just `[LINEAR]` as the only safe assumption.
+/// query the driver's supported DRM format modifiers for a fourcc on this
+/// wgpu device. requires `VK_EXT_image_drm_format_modifier`; without it
+/// returns `[LINEAR]` as the only safe assumption.
 ///
-/// implementation: vkGetPhysicalDeviceFormatProperties2 with
-/// VkDrmFormatModifierPropertiesListEXT chained, called twice -- first to
-/// learn the count, then to actually fill the array. the driver populates
-/// modifier + plane_count + tiling_features per entry. we keep only the
-/// modifier value (we filter for single-plane elsewhere)
+/// calls vkGetPhysicalDeviceFormatProperties2 (with
+/// VkDrmFormatModifierPropertiesListEXT chained) twice: first to learn the
+/// count, then to fill the array
 pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64> {
     use wgpu::hal::api::Vulkan;
     let Ok((_, vk_format)) = formats_for(fourcc) else {
@@ -383,22 +360,21 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
     // so the driver writes at most `count` entries.
     unsafe { instance.get_physical_device_format_properties2(phys, vk_format, &mut props2) };
     buf.into_iter()
-        // require SAMPLED_IMAGE_BIT (we only sample these textures)
+        // we only sample these textures
         .filter(|p| {
             p.drm_format_modifier_tiling_features
                 .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
         })
-        // single-plane formats only (8888 RGBA-style - multi-plane would be
-        // YUV-style and we don't handle those yet anyway)
+        // single-plane only; multi-plane would be YUV, which we don't handle
         .filter(|p| p.drm_format_modifier_plane_count == 1)
         .map(|p| p.drm_format_modifier)
         .collect()
 }
 
-/// import a captured dmabuf fd into wgpu as a sampleable Texture. consumes
-/// `handle.fd`. the returned Texture's underlying VkImage is owned by
-/// wgpu-hal (destroyed when the Texture drops). the VkDeviceMemory is freed
-/// by our drop_callback
+/// import a captured dmabuf fd into wgpu as a sampleable Texture,
+/// consuming `handle.fd`. the Texture's VkImage is owned by wgpu-hal
+/// (destroyed on Texture drop); the VkDeviceMemory is freed by our
+/// drop_callback
 pub fn import_to_wgpu(
     device: &wgpu::Device,
     handle: DmabufHandle,
@@ -427,13 +403,11 @@ pub fn import_to_wgpu(
     let raw_instance: ash::Instance = hal_dev.shared_instance().raw_instance().clone();
     drop(hal_dev);
 
-    // 1. Create the VkImage. Two paths:
-    //    - LINEAR modifier: vk::ImageTiling::LINEAR. Works without the
-    //      VK_EXT_image_drm_format_modifier extension. Used as fallback.
-    //    - Anything else (tiled): vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT
-    //      with VkImageDrmFormatModifierExplicitCreateInfoEXT chained,
-    //      describing the per-plane layout gbm gave us. Requires the
-    //      extension (we inject it at device creation in prewarm()).
+    // 1. create the VkImage. LINEAR uses vk::ImageTiling::LINEAR (no
+    //    extension needed); tiled modifiers use
+    //    vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT with the per-plane layout
+    //    chained, which needs VK_EXT_image_drm_format_modifier (injected at
+    //    device creation in prewarm())
     let plane_layout = vk::SubresourceLayout {
         offset: offset as u64,
         size: 0,
@@ -660,9 +634,8 @@ fn find_memory_type(
     // SAFETY: `instance` and `phys` are valid (passed in from a live wgpu
     // hal vulkan device by the caller). The query writes a fixed-size struct.
     let props = unsafe { instance.get_physical_device_memory_properties(phys) };
-    // Any compatible type is acceptable for an imported dmabuf - we don't
-    // need HOST_VISIBLE etc.; the GPU samples it directly. Prefer
-    // DEVICE_LOCAL when offered, but accept whatever the driver gives us.
+    // any compatible type works for an imported dmabuf (the GPU samples it
+    // directly, no HOST_VISIBLE needed). prefer DEVICE_LOCAL, accept any
     let mut fallback = None;
     for i in 0..props.memory_type_count {
         if allowed_bits & (1 << i) == 0 {

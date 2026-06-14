@@ -176,8 +176,8 @@ Two top-level sections, both optional.
 
 ```toml
 [defaults]
-compression = "default"
-quality = 85
+compression = "fast"
+quality = 90
 include_cursor = true
 encoding = "png"
 output = ["~/Pictures/yip/%Y%m%d-%H%M%S.png", "@clipboard"]
@@ -199,6 +199,9 @@ later but punt for v1.
 Serde shape: `struct Config { defaults: Defaults, hotkeys: HashMap<String, String> }`
 with `#[serde(deny_unknown_fields)]` on `Defaults` so typos like
 `quailty = 85` surface as errors instead of silently doing nothing.
+The same attribute goes on the `Destination` table struct (see below),
+so a typo inside a `[[defaults.output]]` entry errors the same way
+rather than being dropped.
 
 ### Layered defaults (single source of truth)
 
@@ -228,30 +231,115 @@ a config file from defaults: `yip config defaults > "$(yip config path)"`.
 Explicit user action, no surprise, version-stamps the file at the
 moment the user chose to do so.
 
-### Destination list (`output`)
+### Destinations (`output` + CLI flags)
+
+The point of multiple destinations is multiple _formats_ from one
+capture - png to archive, webp for the web - not the same image written
+twice. So encoding (and the quality / compression that go with it) is
+**per-destination**, not a single global scalar. A single global scalar
+was a simplification that only held while there was one output.
 
 `output` is a list of destinations applied when no destination flag
-appears on the CLI. Each entry is either a file path (strftime and
-tilde expansion both apply) or a sigil:
+appears on the CLI. Each entry is a file path, a sigil, or a table:
 
-- `"~/Pictures/yip/%Y%m%d-%H%M%S.png"` - file, expanded
+- `"~/Pictures/yip/%Y%m%d-%H%M%S.png"` - file (strftime + tilde
+  expanded), encoding inferred from the extension
 - `"-"` - stdout (same sentinel `-o -` uses today)
 - `"@clipboard"` - clipboard (sigil prefix so a file named "clipboard"
   is still reachable as `./clipboard`)
+- a table, when a destination needs its own encoding / quality /
+  compression. The string-list form in the schema example above stays
+  valid; the array-of-tables form is what you reach for when one
+  destination wants different knobs:
 
-The CLI's `-o` flag becomes **repeatable**: `yip -o a.png -o b.png -o -`
-writes both files and pipes the PNG to stdout. `-c` stays as today and
-is a peer destination; it has no `@clipboard` form on the command line
-because `-c` is shorter and discoverable.
+```toml
+[[defaults.output]]
+path = "~/archive/%Y%m%d.png"
+compression = "high"
 
-Precedence: scalar `[defaults]` fields merge per-field with CLI
-overriding the configured value. `output` is the special case - it's
-a list, but it's _one logical field_, so any destination flag on the
-CLI (`-o`, `-c`, or piped/redirected stdout) replaces the entire
-config list rather than appending. Trying to append would produce the
-"I asked for one file but also got my four configured destinations"
-surprise. Bare `yip` with no destination flags + no config list + no
-pipe is still an error, same as today.
+[[defaults.output]]
+path = "~/web/shot.webp"
+quality = 70
+```
+
+#### One struct, one validator
+
+Both surfaces converge on one internal type. The single source of truth
+is that struct plus its validation, not a shared string parser - the CLI
+doesn't parse an inline string (see below):
+
+```rust
+struct Destination {
+    sink: Sink,                   // File(PathBuf) | Stdout | Clipboard
+    encoding: Option<Encoding>,   // None -> infer from extension, else global default
+    quality: Option<u8>,
+    compression: Option<Compression>,
+}
+```
+
+Config builds `Destination`s from TOML (string entries -> sink with
+everything inferred; table entries -> explicit fields). The CLI builds
+them from its flags. `effective_encoding` / `effective_quality`, today
+methods on `Cli` in [src/cli.rs](src/cli.rs), move onto per-`Destination`
+resolution; extension inference (`Encoding::from_extension`) stays.
+
+Effective value per knob, highest priority first: per-destination
+override, then the global CLI flag, then the `[defaults]` scalar, then
+the built-in default.
+
+#### CLI: positional-scoped flags
+
+`-o` and `-c` become **anchors**, and `-o` / `-q` / `-l` / `-e` all
+become repeatable (clap `Append`). A `-q` / `-l` / `-e` binds to the
+anchor it follows:
+
+- before the first anchor it sets the invocation-wide default (replaces
+  the `[defaults]` scalar for this run): `yip -q 90 -o a.jpeg -o b.jpeg`
+  -> both quality 90
+- after an anchor it scopes to that destination only:
+  `yip -o a.png -l high -o b.webp -q 70` -> a is high-compression png,
+  b is quality-70 webp
+
+The rule, stated for users: a flag modifies the destination it follows;
+put it before the first `-o`/`-c` to make it global. The footgun this
+creates is worth documenting - `yip -o a.png -o b.png -q 90` puts
+quality 90 on `b.png` only, because the flag follows `b`.
+
+Implementation: keep `#[derive(Parser)]`, parse through `ArgMatches`
+(`Cli::command().get_matches()` then `from_arg_matches`), then one merge
+pass with `ArgMatches::indices_of` - each modifier occurrence binds to
+the anchor with the greatest argv index below its own; occurrences
+before the first anchor are global. No hand-rolled argv walk.
+
+#### Validation: global tolerates, scoped errors
+
+`-q` is meaningful for lossy encoders (jpeg/webp/avif/jxl) and ignored
+by the lossless ones (png/pnm/qoi); `-l` is png compression. Today a
+global `-q` on a png output is silently skipped
+([src/cli.rs:208-213](src/cli.rs#L208-L213)), which is right for a global
+flag - "use it where it applies." A _scoped_ `-q` is the user
+deliberately attaching quality to one destination, so `-q` scoped to a
+png (or `-l` scoped to a jpeg, or any format knob scoped to `@clipboard`,
+which has no file format - arboard serves raw RGBA) is a hard error, not
+a silent skip. Global = tolerate-and-skip, scoped = reject.
+
+#### List replacement and the empty case
+
+Any destination flag on the CLI (`-o`, `-c`, or piped/redirected stdout)
+replaces the entire config `output` list rather than appending -
+otherwise "I asked for one file but also got my four configured
+destinations." Bare `yip` with no destination flag, no config list, and
+no pipe is an error, same as today.
+
+#### IPC wire change
+
+`Cli` is `Serialize`/`Deserialize` and is the payload the one-shot sends
+the daemon, so `output: Option<PathBuf>` becoming
+`output: Vec<Destination>` (with `Destination` deriving the same) changes
+the protocol. Pre-1.0 that is acceptable, but it is a client/daemon
+version-skew break - the same class the `picker_space`
+`#[serde(default)]` tolerance at [src/cli.rs:257-259](src/cli.rs#L257-L259)
+already handles.
 
 ### Hotkey values
 
@@ -894,8 +982,7 @@ socket at [src/daemon/transport/](src/daemon/transport/) responds.
 
 Rationale: the daemon is a long-lived process the user explicitly
 launched. Killing it from `yip update` would surprise users who had
-unsaved hint-cached captures (`DaemonApp::cached`) or active picker
-sessions. Telling them to restart is honest.
+active picker sessions. Telling them to restart is honest.
 
 ### Implementation
 

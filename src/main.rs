@@ -44,8 +44,8 @@ fn emit_completions(shell: CompletionShell) {
 }
 
 fn main() -> Result<()> {
-    // pre-clap detection so the daemon subcommand doesn't have to coexist with
-    // the top-level `-r` / `-d` / `-o` flag set in clap's grammar
+    // pre-clap detection so the daemon subcommand doesn't have to coexist
+    // with the top-level flag set in clap's grammar
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && argv[1] == "daemon" {
         return daemon::server::run();
@@ -61,10 +61,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
     log::init(cli.verbose);
-    // `--list-displays`: enumerate the backend's outputs and print
-    // them. exclusive flag, no other CLI args are honored. runs early
-    // so we don't pay for prewarm / region normalize / strftime
-    // expansion when the user just wants to see what's available
+    // `--list-displays`: enumerate the backend's outputs and print them.
+    // runs before prewarm / region normalize / strftime expansion
     if cli.list_displays {
         let mut capturer = capture::new_for_platform()?;
         let outputs = capturer.ready_outputs();
@@ -73,10 +71,9 @@ fn main() -> Result<()> {
         capture::write_display_list(&mut stdout.lock(), &outputs, aligned)?;
         return Ok(());
     }
-    // require an explicit destination. a pipe/redirect on stdout counts (it
-    // implies "send the bytes here"). a TTY does not. avoids both the
-    // surprise of `yip` dumping binary bytes into the user's prompt and
-    // the mess of magic-default file locations littering the filesystem
+    // require an explicit destination. a pipe/redirect on stdout counts,
+    // a TTY does not. avoids dumping binary bytes into the user's prompt
+    // and avoids magic-default file locations
     if cli.output.is_none()
         && !cli.clipboard
         && std::io::IsTerminal::is_terminal(&std::io::stdout())
@@ -87,10 +84,10 @@ fn main() -> Result<()> {
              -c to copy to the clipboard, or pipe stdout (e.g. `yip > foo.png`)."
         );
     }
-    // expand strftime in the output path (`snap-%Y%m%d-%H%M%S.png` etc) so
-    // hotkey users can produce timestamped filenames without wrapping in a
-    // shell. `%` not followed by a valid spec -> jiff returns Err, which we
-    // surface so the user gets a clear message instead of a corrupted path
+    // expand strftime in the output path (`snap-%Y%m%d-%H%M%S.png`) so
+    // hotkey users get timestamped filenames without a shell wrapper. `%`
+    // not followed by a valid spec -> jiff Err, surfaced instead of a
+    // corrupted path
     if let Some(p) = cli.output_file_path() {
         let p_str = p.to_string_lossy();
         if p_str.contains('%') {
@@ -118,9 +115,6 @@ fn main() -> Result<()> {
     #[cfg(yip_prof)]
     let t_outputs = std::time::Instant::now();
 
-    // resolve -r (logical) / -R (physical) into a single physical-space
-    // region on `cli.region`. `cli.picker_space` also gets set so the
-    // picker tooltip reports numbers in whichever space the user typed
     pipeline::normalize_region(&mut cli, &outputs)?;
 
     if tracing::enabled!(tracing::Level::DEBUG) {
@@ -136,18 +130,16 @@ fn main() -> Result<()> {
     }
 
     // start wgpu prewarm only when `produce_*` won't route to the shm
-    // fast path. covers `-d N`, bare-on-single-monitor, `-r`
-    // rectangles that exactly match one output, and `-r` rectangles
-    // fully inside one output (the cropped fast path).
+    // fast path (`-d N`, bare-on-single-monitor, `-r` matching or inside
+    // one output).
     //
-    // it's tempting to kick prewarm off earlier (parallel with the
-    // capture-backend connect, ~10-30ms win) and drop the handle on
-    // the fast path. don't: the prewarm thread initializes the gpu
-    // driver, and on NVIDIA the driver's process-exit cleanup blocks
-    // waiting for an in-flight init thread to finish, hanging the
-    // process indefinitely. observed empirically 2026-05-19
-    // single_output_path is fallible -- `-d <bad-name>` errors here.
-    // surface it before paying for prewarm or any further work
+    // don't kick prewarm off earlier (parallel with the capture-backend
+    // connect) and drop the handle on the fast path: the prewarm thread
+    // initializes the gpu driver, and on NVIDIA the driver's process-exit
+    // cleanup blocks waiting for an in-flight init thread to finish,
+    // hanging the process indefinitely. see [[nvidia-prewarm-hang]].
+    // single_output_path's only error source is `-d` resolution, which
+    // needs_wgpu() gates out, so the `?` can't fire here
     let prewarm = (cli.needs_wgpu() && pipeline::single_output_path(&cli, &outputs)?.is_none())
         .then(gpu::start_prewarm);
 
@@ -161,9 +153,8 @@ fn main() -> Result<()> {
     let encode_settings = EncodeSettings::from_cli(&cli);
 
     // streaming path: file or stdout, no clipboard, PNG-only. encodes
-    // one tile-row strip at a time via mtpng. non-PNG encoders in the
-    // `image` crate work on a single in-memory buffer, so they take the
-    // buffered path even without clipboard
+    // one tile-row strip at a time via mtpng. non-PNG encoders work on a
+    // single in-memory buffer, so they take the buffered path
     if !cli.clipboard
         && encode_settings.encoding == Encoding::Png
         && let Some(d) = dest.as_ref()
@@ -174,7 +165,6 @@ fn main() -> Result<()> {
             capturer.as_mut(),
             warmed.as_ref(),
             &outputs,
-            None,
             writer,
         )? {
             Some(dims) => dims,
@@ -192,26 +182,21 @@ fn main() -> Result<()> {
                 prof::ms(t_start, t_end),
             );
         }
-        // summary always goes to stderr -- keeps stdout clean for piping
+        // summary to stderr keeps stdout clean for piping
         eprintln!("{}", output_summary(w, h, Some(d), false));
         return Ok(());
     }
 
     // buffered path: clipboard needs raw rgba in memory
-    let picture = match pipeline::produce_picture(
-        &cli,
-        capturer.as_mut(),
-        warmed.as_ref(),
-        &outputs,
-        None,
-    )? {
-        Some(p) => p,
-        None => std::process::exit(1),
-    };
+    let picture =
+        match pipeline::produce_picture(&cli, capturer.as_mut(), warmed.as_ref(), &outputs)? {
+            Some(p) => p,
+            None => std::process::exit(1),
+        };
     #[cfg(yip_prof)]
     let t_capture = std::time::Instant::now();
     let stdout = std::io::stdout();
-    // 256 KiB matches Destination::open / save_png. mtpng's strip writes
+    // 256 KiB matches Destination::open / save_png; mtpng's strip writes
     // are larger than the std 8 KiB default
     write_outputs(
         &picture,

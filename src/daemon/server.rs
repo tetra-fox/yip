@@ -21,19 +21,18 @@ enum DaemonMsg {
         req: Request,
         respond: SyncSender<Response>,
     },
-    /// SIGINT / SIGTERM was caught by the signal-forwarder thread.
-    /// tells the main loop to break so `DaemonApp` and its wgpu state
-    /// drop in declared order before the process exits
+    /// SIGINT / SIGTERM caught by the forwarder thread. breaks the main
+    /// loop so `DaemonApp` and its wgpu state drop in order before exit
     Shutdown,
 }
 
 struct DaemonApp {
     capturer: Box<dyn Capturer>,
     warmed: Prewarmed,
-    /// warmed `arboard::Clipboard`. one-time wayland probe at daemon
-    /// startup so per-request clipboard sets skip the ~10-50 ms cost of
-    /// `Clipboard::new()`. `None` if startup probe failed; clipboard
-    /// requests then fall back to per-request init
+    /// warmed `arboard::Clipboard` from a one-time startup wayland probe,
+    /// so per-request clipboard sets skip the `Clipboard::new()` cost.
+    /// `None` if the startup probe failed (requests fall back to per-
+    /// request init)
     clipboard: Option<arboard::Clipboard>,
 }
 
@@ -44,8 +43,6 @@ impl DaemonApp {
         let outputs = self.capturer.ready_outputs();
         #[cfg(yip_prof)]
         let t1 = std::time::Instant::now();
-        // fold -r (logical) / -R (physical) into a single physical-space
-        // region on req.cli.region. mirrors what main() does for one-shot
         if let Err(e) = crate::pipeline::normalize_region(&mut req.cli, &outputs) {
             return Response::err(e.to_string());
         }
@@ -54,7 +51,6 @@ impl DaemonApp {
             self.capturer.as_mut(),
             Some(&self.warmed),
             &outputs,
-            None,
         );
         #[cfg(yip_prof)]
         let t2 = std::time::Instant::now();
@@ -65,7 +61,7 @@ impl DaemonApp {
                 EncodeSettings::from_cli(&req.cli),
                 req.cli.clipboard,
             ),
-            // picker cancellation -- exit code 1, matching the one-shot path
+            // picker cancellation: exit code 1, matching the one-shot path
             Ok(None) => Response {
                 exit_code: 1,
                 stdout: Vec::new(),
@@ -89,8 +85,7 @@ impl DaemonApp {
     }
 
     /// encode write + optional clipboard set, building the IPC response.
-    /// uses the warmed `arboard::Clipboard` when available so per-request
-    /// clipboard sets skip the wayland-probe cost of `Clipboard::new()`
+    /// uses the warmed clipboard handle when available
     fn write_picture(
         &mut self,
         picture: &Picture,
@@ -123,30 +118,23 @@ impl DaemonApp {
     }
 }
 
-/// raise the malloc->mmap cutoff so the daemon's repeating ~96 MB
-/// output buffer allocation lands in the sbrk heap instead of getting
-/// fresh-mmap'd every request. without this, glibc's default mmap
-/// threshold (~32 MB ceiling) forces every freed output Vec to
-/// munmap and the next one to mmap, costing ~12 ms per request that
-/// shows up as `<std::alloc::System as GlobalAlloc>::dealloc` -> munmap
-/// in the bare full-desktop profile. matching M_TRIM_THRESHOLD keeps
-/// glibc from giving the page range back to the OS via brk between
-/// requests. this is process-wide; the daemon's allocation shape
-/// (one big buffer alloc/free in lockstep, no concurrent giant
-/// allocations) doesn't fragment under the tuned thresholds.
-/// libc-musl exposes `mallopt` as a no-op stub, so this is safe to
-/// call unconditionally on linux
+/// raise the malloc->mmap cutoff so the daemon's repeating ~96 MB output
+/// buffer recycles through the sbrk heap. without this, glibc's default
+/// mmap threshold munmaps each freed output Vec and mmaps the next,
+/// costing ~12 ms per bare full-desktop request. raising M_TRIM_THRESHOLD
+/// too keeps glibc from returning the pages to the OS between requests.
+/// the daemon's one-big-buffer alloc/free shape doesn't fragment under
+/// the tuned thresholds. musl exposes `mallopt` as a no-op, so this is
+/// safe to call unconditionally on linux
 #[cfg(target_os = "linux")]
 fn tune_allocator_for_repeating_large_buffers() {
-    // glibc-specific tunables. M_MMAP_THRESHOLD = -3, M_TRIM_THRESHOLD = -1
     const M_TRIM_THRESHOLD: libc::c_int = -1;
     const M_MMAP_THRESHOLD: libc::c_int = -3;
     unsafe extern "C" {
         fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
     }
-    // 200 MiB ceiling: comfortably above our 96 MB output buffer and
-    // any plausible single allocation in mtpng / wgpu / arboard, but
-    // well below i32::MAX (mallopt's value arg is c_int)
+    // 200 MiB: above the 96 MB output buffer and any plausible single
+    // mtpng / wgpu / arboard alloc, below i32::MAX (mallopt takes c_int)
     unsafe {
         mallopt(M_MMAP_THRESHOLD, 200 * 1024 * 1024);
         mallopt(M_TRIM_THRESHOLD, 200 * 1024 * 1024);
@@ -155,15 +143,13 @@ fn tune_allocator_for_repeating_large_buffers() {
 #[cfg(not(target_os = "linux"))]
 fn tune_allocator_for_repeating_large_buffers() {}
 
-/// write fd of the self-pipe used by the signal handler. installed
-/// once in [`install_shutdown_signals`] and read by the forwarder
-/// thread that converts a signal write into a `Shutdown` message
+/// write fd of the signal handler's self-pipe, installed once in
+/// [`install_shutdown_signals`] and read by the forwarder thread
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
 /// async-signal-safe handler: writes one byte to the self-pipe. the
-/// forwarder thread reads it and posts `Shutdown` on the main loop's
-/// channel. doing the channel send here is *not* safe (mpsc takes
-/// locks); `write(2)` is async-signal-safe per POSIX
+/// forwarder thread reads it and posts `Shutdown`. sending on the channel
+/// here would not be safe (mpsc locks); `write(2)` is async-signal-safe
 #[cfg(unix)]
 extern "C" fn shutdown_signal_handler(_: libc::c_int) {
     let fd = SIGNAL_WRITE_FD.load(Ordering::Acquire);
@@ -178,12 +164,11 @@ extern "C" fn shutdown_signal_handler(_: libc::c_int) {
     }
 }
 
-/// install SIGINT/SIGTERM handlers that route through a self-pipe so the
-/// main loop's `rx.recv()` wakes via a normal `Shutdown` message and
-/// `DaemonApp` drops in declared order. without this, default `Term`
-/// disposition runs the gpu driver's atexit cleanup with rust drop
-/// chains skipped, which on NVIDIA deadlocks on the driver's worker
-/// pool
+/// install SIGINT/SIGTERM handlers routed through a self-pipe so the main
+/// loop wakes via a `Shutdown` message and `DaemonApp` drops in order.
+/// the default `Term` disposition would skip rust drops and run the gpu
+/// driver's atexit cleanup, which deadlocks on NVIDIA. see
+/// [[nvidia-prewarm-hang]]
 #[cfg(unix)]
 fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
     use anyhow::anyhow;
@@ -216,7 +201,7 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
             let n =
                 unsafe { libc::read(read_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n > 0 {
-                // one Shutdown is enough -- main loop breaks on first
+                // one Shutdown is enough; the main loop breaks on the first
                 let _ = tx.send(DaemonMsg::Shutdown);
                 return;
             }
@@ -227,7 +212,7 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
                 }
                 return;
             }
-            // n == 0 -> writer end closed, daemon is going down anyway
+            // n == 0: writer end closed, daemon is going down anyway
             return;
         }
     });
@@ -239,21 +224,16 @@ fn install_shutdown_signals(_tx: Sender<DaemonMsg>) -> Result<()> {
 }
 
 pub fn run() -> Result<()> {
-    // daemon has no -v on its own argv (clients pass -v on the request
-    // side and read their own client-local tracing). 0 keeps the daemon
-    // quiet by default; `RUST_LOG=yip=debug yip daemon` overrides for
-    // operators tailing the daemon's terminal
+    // the daemon has no -v on its own argv; clients pass -v per request.
+    // 0 keeps it quiet by default, `RUST_LOG=yip=debug yip daemon`
+    // overrides for operators tailing the terminal
     crate::log::init(0);
 
-    // tune glibc's mmap/trim thresholds so the repeating ~96 MB output
-    // buffer recycles through the sbrk heap instead of mmap/munmap
-    // (see comment on the helper)
     tune_allocator_for_repeating_large_buffers();
 
-    // bind the listener and start accepting connections BEFORE doing the
-    // slow startup work. clients that fire a hotkey during the daemon's
-    // first ~50-100ms of warmup queue up via mpsc and get served as soon
-    // as the main loop kicks off, instead of seeing "no daemon" and
+    // bind the listener and start accepting before the slow startup work,
+    // so clients firing a hotkey during warmup queue up via mpsc and get
+    // served once the main loop starts, instead of seeing "no daemon" and
     // falling back to the cold one-shot path
     let (tx, rx) = channel::<DaemonMsg>();
     install_shutdown_signals(tx.clone())?;
@@ -271,22 +251,20 @@ pub fn run() -> Result<()> {
         }
     });
 
-    // run the three slow startups in parallel: wgpu prewarm (~30-80 ms),
-    // wayland capture-backend connect (~10-30 ms), and arboard wayland
-    // probe (~10-50 ms). first request can be served as soon as the
-    // slowest finishes, not the sum
+    // run the three slow startups in parallel: wgpu prewarm, wayland
+    // capture-backend connect, and the arboard wayland probe. the first
+    // request waits on the slowest, not the sum
     let prewarm_h = start_prewarm();
     let clipboard_h = thread::spawn(arboard::Clipboard::new);
 
-    // the capture backend re-reads its output list on every request, so
-    // hot-plug events just work here without any extra wiring
+    // the capture backend re-reads its output list per request, so
+    // hot-plug just works without extra wiring
     let capturer = crate::capture::new_for_platform()?;
     let warmed = prewarm_h.wait()?;
 
-    // warmed clipboard handle lets per-request `-c` paths skip the
-    // ~10-50 ms wayland-probe in `Clipboard::new()`. failure here is
-    // non-fatal: the daemon still serves non-clipboard requests, and
-    // clipboard requests re-try `Clipboard::new()` per call
+    // a failed clipboard probe is non-fatal: the daemon still serves
+    // non-clipboard requests, and clipboard requests retry
+    // `Clipboard::new()` per call
     let clipboard = match clipboard_h.join() {
         Ok(Ok(cb)) => Some(cb),
         Ok(Err(e)) => {
@@ -305,12 +283,11 @@ pub fn run() -> Result<()> {
         clipboard,
     };
 
-    // main loop: serialize all capture/wgpu work on this thread. socket
-    // workers send requests via mpsc. the picker (when invoked) runs to
-    // completion before we service the next request. Shutdown breaks
-    // out so `app` drops (and with it the wgpu device + instance) in
-    // declared order BEFORE process exit, which keeps the gpu driver's
-    // atexit cleanup from deadlocking
+    // main loop: serialize all capture/wgpu work on this thread (socket
+    // workers send requests via mpsc; the picker runs to completion before
+    // the next request). Shutdown breaks out so `app` drops in order
+    // before exit, keeping the gpu driver's atexit cleanup from
+    // deadlocking. see [[nvidia-prewarm-hang]]
     while let Ok(msg) = rx.recv() {
         match msg {
             DaemonMsg::Request { req, respond } => {

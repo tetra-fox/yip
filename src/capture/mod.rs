@@ -26,23 +26,20 @@ pub struct OutputInfo {
     pub logical_y: i32,
     pub logical_width: i32,
     pub logical_height: i32,
-    /// panel mode dimensions in physical pixels. zero if the backend
-    /// didn't advertise a current mode for this output (rare; treat as
-    /// "scale unknown" and skip scale-dependent optimizations)
+    /// panel mode dimensions in physical pixels. zero when the backend
+    /// advertised no current mode; treat as scale-unknown and skip
+    /// scale-dependent optimizations
     pub physical_width: u32,
     pub physical_height: u32,
 }
 
-/// render `outputs` as a table to `writer`. backend-agnostic: takes
-/// the cross-platform [`OutputInfo`] struct, so the future Windows
-/// backend's enumeration flows through unchanged. used by
-/// `yip --list-displays`. columns: index, name, logical position,
-/// logical size, scale factor (physical/logical).
+/// render `outputs` as a table to `writer`, for `yip --list-displays`.
+/// columns: index, name, logical position, logical size, scale
+/// (physical/logical).
 ///
-/// when `aligned` is false, columns are tab-separated (cut/awk-
-/// friendly for pipes). when true, columns are space-padded to the
-/// widest cell per column (readable on a tty). the caller decides
-/// based on whether stdout is a terminal
+/// `aligned` false: tab-separated (cut/awk-friendly for pipes). true:
+/// space-padded to the widest cell per column (readable on a tty). the
+/// caller decides based on whether stdout is a terminal
 pub fn write_display_list<W: std::io::Write>(
     writer: &mut W,
     outputs: &[OutputInfo],
@@ -150,35 +147,34 @@ mod tests {
 }
 
 /// backend-neutral toplevel metadata. populated only when the platform
-/// has a way to capture individual windows (Wayland with
-/// ext-foreign-toplevel-list-v1 + ext-foreign-toplevel-image-capture-
-/// source-manager-v1; on other backends the list is always empty)
+/// can capture individual windows (Wayland with ext-foreign-toplevel-
+/// list-v1 + ext-foreign-toplevel-image-capture-source-manager-v1);
+/// empty otherwise
 #[derive(Clone, Debug)]
 pub struct ToplevelInfo {
-    /// compositor-assigned stable string. unique per mapped toplevel for
-    /// the toplevel's lifetime; two independent clients see the same
-    /// value (per ext-foreign-toplevel-list-v1). picker uses it as the
-    /// cross-connection key into [`Capturer::capture_toplevel`]
+    /// compositor-assigned stable string, unique per mapped toplevel for
+    /// its lifetime; two independent clients see the same value (per
+    /// ext-foreign-toplevel-list-v1). picker uses it as the cross-
+    /// connection key into [`Capturer::capture_toplevel`]
     pub identifier: String,
     pub title: String,
     pub app_id: String,
 }
 
-/// every way the picker knows to identify a window the user clicked.
-/// `hyprland_address` and `wayland_identifier` are alternatives: the
-/// capturer picks whichever it can use, preferring `hyprland_address`
-/// when both the field and the Hyprland-native protocol are present
-/// (no metadata-matching ambiguity). either being `None` is fine; both
-/// `None` is an error - the caller should fall back to a region capture
+/// the ways the picker can identify a clicked window. `hyprland_address`
+/// and `wayland_identifier` are alternatives; the capturer prefers
+/// `hyprland_address` when both it and the Hyprland-native protocol are
+/// present (no metadata-matching ambiguity). both `None` -> caller falls
+/// back to a region capture
 #[derive(Clone, Debug, Default)]
 pub struct WindowHandles {
     /// hyprctl `address` field, hex form (e.g. `"0x55cba2a0c0a0"`).
-    /// Hyprland's `hyprland-toplevel-export-v1` uses this directly so
-    /// there's no metadata matching needed
+    /// `hyprland-toplevel-export-v1` uses this directly, no metadata
+    /// matching needed
     pub hyprland_address: Option<String>,
-    /// ext-foreign-toplevel-list-v1 identifier. set only when the
-    /// picker was able to disambiguate this window by `(app_id, title)`;
-    /// portable across compositors that ship the ext protocol
+    /// ext-foreign-toplevel-list-v1 identifier. set only when the picker
+    /// disambiguated this window by `(app_id, title)`; portable across
+    /// compositors that ship the ext protocol
     pub wayland_identifier: Option<String>,
 }
 
@@ -189,26 +185,21 @@ impl WindowHandles {
 }
 
 /// enumerate + capture outputs. `&mut self` so the impl can own its
-/// event queue / capture session / etc. behind the trait
+/// event queue / capture session behind the trait
 pub trait Capturer {
     /// currently-ready outputs. re-read per request for hot-plug
     fn ready_outputs(&mut self) -> Vec<OutputInfo>;
 
-    /// whether [`Self::capture_all`] can take the zero-copy path. reserved
-    /// for callers that want to skip the dmabuf attempt (e.g. profiling)
-    #[allow(dead_code)]
-    fn dmabuf_available(&self) -> bool;
-
-    /// SHM-only capture path. slower than dmabuf but always available.
-    /// used by `-d X` (no GPU readback needed -- already CPU-side bytes).
+    /// SHM-only capture path. slower than dmabuf but always available;
+    /// used by `-d X`, where the bytes are already CPU-side.
     /// `include_cursor` -> protocol's `paint_cursors` option
     fn capture_shm(&mut self, outputs: &[OutputInfo], include_cursor: bool)
     -> Result<Vec<Picture>>;
 
     /// dmabuf-preferred with shm fallback. `modifier_query` returns the
-    /// driver's supported dmabuf modifiers for a given fourcc; the caller
-    /// builds it from whatever GPU state it owns (the trait stays decoupled
-    /// from wgpu). `include_cursor` -> protocol's `paint_cursors` option
+    /// driver's supported dmabuf modifiers for a fourcc; passed in so the
+    /// trait stays decoupled from wgpu. `include_cursor` -> protocol's
+    /// `paint_cursors` option
     fn capture_all(
         &mut self,
         outputs: &[OutputInfo],
@@ -221,13 +212,12 @@ pub trait Capturer {
     /// window-mode silently falls back to crop-from-desktop
     fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo>;
 
-    /// capture the named toplevel as a CPU-side Picture. the capturer
-    /// dispatches internally: Hyprland's native protocol when both the
-    /// `hyprland_address` and the protocol are available (preferred -
-    /// no metadata-matching ambiguity), else
+    /// capture the named toplevel as a CPU-side Picture. dispatches
+    /// internally: Hyprland's native protocol when both `hyprland_address`
+    /// and the protocol are available, else
     /// `ext-foreign-toplevel-image-capture-source-manager-v1` with the
-    /// `wayland_identifier`, else `Err`. caller falls back to a region
-    /// capture on `Err`
+    /// `wayland_identifier`, else `Err` (caller falls back to a region
+    /// capture)
     fn capture_toplevel(
         &mut self,
         handles: &WindowHandles,
@@ -240,9 +230,8 @@ pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
     Ok(Box::new(wayland::WaylandCapturer::new()?))
 }
 
-// stub so non-linux builds reach a clean runtime bail instead of an
-// unresolved-symbol compile error. when a windows / mac backend lands it
-// replaces this stub
+// stub so non-linux builds reach a clean runtime bail instead of a
+// link error. replaced when a windows / mac backend lands
 #[cfg(not(target_os = "linux"))]
 pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
     anyhow::bail!("no capture backend implemented for this platform yet")

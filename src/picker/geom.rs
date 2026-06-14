@@ -16,21 +16,17 @@ pub(crate) struct Modifiers {
     pub(crate) alt: bool,
 }
 
-/// resolve the two corners of the selection rect from `drag_start` (where the
-/// user pressed mouse-down) and `drag_raw_end` (the cursor's current position
-/// in VD coords) under the active modifiers:
+/// resolve the selection rect's two corners from `drag_start` (mouse-down)
+/// and `drag_raw_end` (current cursor, VD coords) under the modifiers:
 ///
-/// - default: `drag_start` is one corner, `drag_raw_end` is the other.
-/// - `shift`: 1:1 square - the longer axis sets the side length.
-/// - `alt`  : from center - `drag_start` is the rect's center; the cursor
-///   delta is the half-extent, so dragging out in one direction also expands
-///   the opposite direction.
-/// - `shift + alt`: centered square.
+/// - default: the two points are the corners
+/// - `shift`: 1:1 square, the longer axis sets the side length
+/// - `alt`: from center, `drag_start` is the center and the cursor delta
+///   is the half-extent
+/// - `shift + alt`: centered square
 ///
-/// `ctrl` (translate) is applied upstream before this is called.
-///
-/// Returned corners are arbitrary (caller takes min/max), so consumers like
-/// [`local_uv_for_selection`] don't need to know about modifiers
+/// `ctrl` (translate) is applied upstream. returned corners are unordered;
+/// the caller takes min/max
 pub(crate) fn selection_corners(
     drag_start: (f64, f64),
     drag_raw_end: (f64, f64),
@@ -40,10 +36,9 @@ pub(crate) fn selection_corners(
     let mut dy = drag_raw_end.1 - drag_start.1;
 
     if mods.shift {
-        // axis-of-larger-magnitude wins; the other axis matches its length.
-        // signum_or_one keeps a sensible direction when the user drags purely
-        // along one axis (zero on the other) - fall back to +1 instead of 0
-        // so the square has nonzero extent on both sides
+        // larger-magnitude axis wins; the other matches its length.
+        // signum_or_one falls back to +1 on a zero axis so a pure
+        // single-axis drag still gets a nonzero-extent square
         let signum_or_one = |v: f64| if v == 0.0 { 1.0 } else { v.signum() };
         let abs_dx = dx.abs();
         let abs_dy = dy.abs();
@@ -85,10 +80,10 @@ pub(super) fn local_uv_for_selection(
         return None;
     }
 
-    // a side is a "real" rect edge for this monitor only if the unclamped
-    // selection actually starts/ends within this monitor's bounds. otherwise
-    // it's clipped at the monitor boundary and would visually duplicate
-    // against the neighbouring monitor's matching side
+    // a side is a real rect edge for this monitor only if the unclamped
+    // selection starts/ends within the monitor's bounds; otherwise it's
+    // clipped at the boundary and would duplicate against the neighbour's
+    // matching side
     let mut edges = 0u32;
     if sel_min_x >= mon_x {
         edges |= 1;
