@@ -43,24 +43,36 @@ impl DaemonApp {
         let outputs = self.capturer.ready_outputs();
         #[cfg(yip_prof)]
         let t1 = std::time::Instant::now();
-        if let Err(e) = crate::pipeline::normalize_region(&mut req.cli, &outputs) {
+        if let Err(e) = crate::plan::normalize(&mut req.cli, &outputs) {
             return Response::err(e.to_string());
         }
-        let cap = crate::pipeline::produce_picture(
+        let plan = match crate::plan::plan(&req.cli, &outputs) {
+            Ok(p) => p,
+            Err(e) => return Response::err(e.to_string()),
+        };
+        // the daemon always buffers: it encodes into the IPC stdout payload
+        // (a Vec<u8>), so the streaming PNG sink would have nowhere to stream
+        let cap = crate::pipeline::produce(
             &req.cli,
             self.capturer.as_mut(),
             Some(&self.warmed),
             &outputs,
+            plan,
+            crate::pipeline::OutputSink::<std::io::Sink>::Buffer,
         );
         #[cfg(yip_prof)]
         let t2 = std::time::Instant::now();
         let resp = match cap {
-            Ok(Some(pic)) => self.write_picture(
+            Ok(Some(crate::pipeline::Produced::Picture(pic))) => self.write_picture(
                 &pic,
                 Destination::from_cli(&req.cli).as_ref(),
                 EncodeSettings::from_cli(&req.cli),
                 req.cli.clipboard,
             ),
+            // the Buffer sink only ever yields Produced::Picture
+            Ok(Some(crate::pipeline::Produced::Streamed { .. })) => {
+                Response::err("internal: buffer sink produced a streamed result")
+            }
             // picker cancellation: exit code 1, matching the one-shot path
             Ok(None) => Response {
                 exit_code: 1,
@@ -159,7 +171,7 @@ extern "C" fn shutdown_signal_handler(_: libc::c_int) {
         // are atomic; errors (EINTR, EPIPE) are ignored on purpose --
         // the worst case is the daemon ignores the signal
         unsafe {
-            libc::write(fd, &byte as *const u8 as *const libc::c_void, 1);
+            libc::write(fd, std::ptr::from_ref(&byte).cast::<libc::c_void>(), 1);
         }
     }
 }

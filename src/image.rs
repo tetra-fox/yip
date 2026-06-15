@@ -20,14 +20,16 @@ pub enum Destination {
     File(PathBuf),
 }
 
-impl Destination {
-    pub fn display(&self) -> String {
+impl std::fmt::Display for Destination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Destination::Stdout => "<stdout>".to_string(),
-            Destination::File(p) => p.display().to_string(),
+            Self::Stdout => f.write_str("<stdout>"),
+            Self::File(p) => write!(f, "{}", p.display()),
         }
     }
+}
 
+impl Destination {
     /// resolve the user's CLI flags into the effective output destination:
     /// - `yip`             -> stdout (default, pipes-friendly)
     /// - `yip -o -`        -> stdout (explicit)
@@ -38,12 +40,12 @@ impl Destination {
     ///
     /// file extension drives encoding inference -- see
     /// [`crate::cli::Encoding::from_extension`]
-    pub fn from_cli(cli: &Cli) -> Option<Destination> {
+    pub fn from_cli(cli: &Cli) -> Option<Self> {
         match (cli.output.as_deref(), cli.clipboard) {
-            (Some(p), _) if p.as_os_str() == STDOUT_SENTINEL => Some(Destination::Stdout),
-            (Some(p), _) => Some(Destination::File(p.to_path_buf())),
+            (Some(p), _) if p.as_os_str() == STDOUT_SENTINEL => Some(Self::Stdout),
+            (Some(p), _) => Some(Self::File(p.to_path_buf())),
             (None, true) => None,
-            (None, false) => Some(Destination::Stdout),
+            (None, false) => Some(Self::Stdout),
         }
     }
 
@@ -54,12 +56,12 @@ impl Destination {
     pub fn open(&self) -> Result<Box<dyn Write>> {
         let cap = 256 * 1024;
         match self {
-            Destination::File(path) => {
+            Self::File(path) => {
                 let file =
                     File::create(path).map_err(|e| anyhow!("creating {}: {e}", path.display()))?;
                 Ok(Box::new(BufWriter::with_capacity(cap, file)))
             }
-            Destination::Stdout => Ok(Box::new(BufWriter::with_capacity(
+            Self::Stdout => Ok(Box::new(BufWriter::with_capacity(
                 cap,
                 std::io::stdout().lock(),
             ))),
@@ -78,17 +80,17 @@ pub enum PngColor {
 }
 
 impl PngColor {
-    fn bytes_per_pixel(self) -> usize {
+    const fn bytes_per_pixel(self) -> usize {
         match self {
-            PngColor::Rgb => 3,
-            PngColor::Rgba => 4,
+            Self::Rgb => 3,
+            Self::Rgba => 4,
         }
     }
 
-    fn mtpng(self) -> ColorType {
+    const fn mtpng(self) -> ColorType {
         match self {
-            PngColor::Rgb => ColorType::Truecolor,
-            PngColor::Rgba => ColorType::TruecolorAlpha,
+            Self::Rgb => ColorType::Truecolor,
+            Self::Rgba => ColorType::TruecolorAlpha,
         }
     }
 }
@@ -106,7 +108,7 @@ fn png_header(width: u32, height: u32, color: PngColor) -> Result<Header> {
 
 /// project the cli's Compression onto mtpng's enum. isolated here so the
 /// cli module doesn't import mtpng
-fn map_compression(c: Compression) -> mtpng::CompressionLevel {
+const fn map_compression(c: Compression) -> mtpng::CompressionLevel {
     match c {
         Compression::Fast => mtpng::CompressionLevel::Fast,
         Compression::Default => mtpng::CompressionLevel::Default,
@@ -502,8 +504,8 @@ pub fn output_summary(
 ) -> String {
     let dims = format!("{width}x{height}");
     match (output, clipboard) {
-        (Some(d), true) => format!("wrote {} ({dims}) + clipboard", d.display()),
-        (Some(d), false) => format!("wrote {} ({dims})", d.display()),
+        (Some(d), true) => format!("wrote {d} ({dims}) + clipboard"),
+        (Some(d), false) => format!("wrote {d} ({dims})"),
         (None, true) => format!("copied to clipboard ({dims})"),
         // unreachable: Cli normalization guarantees a destination
         (None, false) => format!("captured {dims} (no destination)"),

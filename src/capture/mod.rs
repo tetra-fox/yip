@@ -33,6 +33,22 @@ pub struct OutputInfo {
     pub physical_height: u32,
 }
 
+impl OutputInfo {
+    /// this output's bounds projected into the physical max-scale space,
+    /// `(x, y, w, h)`. `scale` is the desktop's global physical/logical
+    /// ratio. the planner works in this space (`-R` units, the PNG's
+    /// pixels), so both the single-output fast-path check and the
+    /// region-intersection filter derive each output's footprint here
+    pub(crate) fn physical_bounds(&self, scale: f64) -> (f64, f64, f64, f64) {
+        (
+            self.logical_x as f64 * scale,
+            self.logical_y as f64 * scale,
+            self.logical_width as f64 * scale,
+            self.logical_height as f64 * scale,
+        )
+    }
+}
+
 /// render `outputs` as a table to `writer`, for `yip --list-displays`.
 /// columns: index, name, logical position, logical size, scale
 /// (physical/logical).
@@ -91,8 +107,10 @@ fn write_row<W: std::io::Write>(
     cells: &[&str; 5],
     widths: &[usize; 5],
 ) -> std::io::Result<()> {
-    for i in 0..4 {
-        write!(writer, "{:<w$}  ", cells[i], w = widths[i])?;
+    // pad every column but the last; the trailing cell stays flush so there's
+    // no rightward whitespace
+    for (cell, width) in cells[..4].iter().zip(&widths[..4]) {
+        write!(writer, "{cell:<width$}  ")?;
     }
     writeln!(writer, "{}", cells[4])
 }
@@ -179,33 +197,54 @@ pub struct WindowHandles {
 }
 
 impl WindowHandles {
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.hyprland_address.is_none() && self.wayland_identifier.is_none()
     }
 }
 
-/// enumerate + capture outputs. `&mut self` so the impl can own its
-/// event queue / capture session behind the trait
+/// query the driver's supported dmabuf modifiers for a DRM fourcc. the
+/// backend calls this while negotiating a GPU-import capture; it's passed
+/// in (rather than the trait depending on wgpu) so the capture layer stays
+/// free of GPU types. [`crate::gpu::dmabuf_modifier_query`] builds one from
+/// the warmed wgpu device
+pub type ModifierQuery<'a> = &'a dyn Fn(u32) -> Vec<u64>;
+
+/// how the caller wants an output capture's pixels delivered. the backend
+/// picks the protocol path to satisfy it; the caller picks the variant from
+/// whether it has a warmed gpu to import into
+pub enum OutputDelivery<'a> {
+    /// CPU-side RGBA via wl_shm. always available, no gpu needed. used by
+    /// the single-output fast path where the bytes go straight to the
+    /// encoder
+    Cpu,
+    /// prefer a zero-copy dmabuf the caller imports into wgpu, falling back
+    /// to shm when dmabuf can't be negotiated. `ModifierQuery` reports the
+    /// driver's supported modifiers during negotiation
+    GpuPreferred(ModifierQuery<'a>),
+}
+
+/// a capture request: which outputs, how the pixels should arrive, and
+/// whether to composite the OS cursor. the backend dispatches the best
+/// protocol path internally to satisfy `delivery`
+pub struct OutputRequest<'a> {
+    pub outputs: &'a [OutputInfo],
+    pub delivery: OutputDelivery<'a>,
+    pub include_cursor: bool,
+}
+
+/// enumerate + capture outputs and toplevels. `&mut self` so the impl can
+/// own its event queue / capture session behind the trait. the methods
+/// describe *what* the caller wants; each backend picks the best protocol
+/// path (dmabuf vs shm, hyprland-native vs ext-foreign-toplevel) internally
 pub trait Capturer {
     /// currently-ready outputs. re-read per request for hot-plug
     fn ready_outputs(&mut self) -> Vec<OutputInfo>;
 
-    /// SHM-only capture path. slower than dmabuf but always available;
-    /// used by `-d X`, where the bytes are already CPU-side.
-    /// `include_cursor` -> protocol's `paint_cursors` option
-    fn capture_shm(&mut self, outputs: &[OutputInfo], include_cursor: bool)
-    -> Result<Vec<Picture>>;
-
-    /// dmabuf-preferred with shm fallback. `modifier_query` returns the
-    /// driver's supported dmabuf modifiers for a fourcc; passed in so the
-    /// trait stays decoupled from wgpu. `include_cursor` -> protocol's
-    /// `paint_cursors` option
-    fn capture_all(
-        &mut self,
-        outputs: &[OutputInfo],
-        modifier_query: &dyn Fn(u32) -> Vec<u64>,
-        include_cursor: bool,
-    ) -> Result<Vec<OutputCapture>>;
+    /// capture the requested outputs. `OutputDelivery::Cpu` returns shm
+    /// `OutputCapture`s (CPU rgba); `GpuPreferred` returns dmabuf handles
+    /// where the compositor + driver allowed it and shm where they didn't,
+    /// so the caller imports or uploads uniformly through `OutputCapture`
+    fn capture_outputs(&mut self, request: OutputRequest<'_>) -> Result<Vec<OutputCapture>>;
 
     /// snapshot of currently-mapped toplevels. backends that have no
     /// per-window capture protocol return an empty list and the picker's

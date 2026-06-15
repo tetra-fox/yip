@@ -126,7 +126,7 @@ pub(crate) struct PickerState {
 impl PickerState {
     /// true while an animation is mid-flight; the wayland backend polls
     /// this to decide whether to schedule the next frame
-    pub(crate) fn tween_active(&self) -> bool {
+    pub(crate) const fn tween_active(&self) -> bool {
         self.tween.is_some()
     }
 }
@@ -297,7 +297,7 @@ pub(super) struct Uniforms {
 }
 
 impl Uniforms {
-    pub(super) fn empty(pixel_size: [f32; 2]) -> Self {
+    pub(super) const fn empty(pixel_size: [f32; 2]) -> Self {
         Self {
             selection_min: [0.0; 2],
             selection_max: [0.0; 2],
@@ -373,13 +373,13 @@ fn build_picker_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[],
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::REPLACE),
@@ -481,20 +481,17 @@ pub(crate) fn create_picker_state(
         // list means the surface is unusable (a wayland protocol error
         // killed the connection during setup), so error rather than index
         // into nothing
-        let format = match surface_format {
-            Some(f) => f,
-            None => {
-                let f = surface_caps
-                    .formats
-                    .iter()
-                    .copied()
-                    .find(|f| *f == PREWARMED_SURFACE_FORMAT)
-                    .or_else(|| surface_caps.formats.iter().copied().find(|f| f.is_srgb()))
-                    .or_else(|| surface_caps.formats.first().copied())
-                    .context("surface reports no supported formats")?;
-                surface_format = Some(f);
-                f
-            }
+        let format = if let Some(f) = surface_format { f } else {
+            let f = surface_caps
+                .formats
+                .iter()
+                .copied()
+                .find(|f| *f == PREWARMED_SURFACE_FORMAT)
+                .or_else(|| surface_caps.formats.iter().copied().find(wgpu::TextureFormat::is_srgb))
+                .or_else(|| surface_caps.formats.first().copied())
+                .context("surface reports no supported formats")?;
+            surface_format = Some(f);
+            f
         };
 
         // prefer Mailbox: vsynced (no tearing) but doesn't stall on vblank,
@@ -633,8 +630,8 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
             bail!("surface lost or invalid; recreate required");
         }
     };
-    let view = surface_texture.texture.create_view(&Default::default());
-    let mut encoder = state.device.create_command_encoder(&Default::default());
+    let view = surface_texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = state.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
 
     {
         let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

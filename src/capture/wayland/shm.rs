@@ -19,14 +19,14 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 use crate::NAME;
 use crate::image::Picture;
 
-use super::{Bindings, CaptureSession, SessionState, State, WaylandOutput, cursor_opts};
+use super::{Bindings, CaptureSession, State, WaylandOutput, cursor_opts};
 
 impl Bindings {
     /// capture every passed output in parallel: create all sessions up
     /// front, kick off all frames together, wait for every ready event
     /// before teardown. multi-monitor wall time is roughly
     /// `max(per-monitor)` rather than the sum
-    pub fn capture_outputs(
+    pub fn capture_outputs_shm(
         &self,
         outputs: &[WaylandOutput],
         event_queue: &mut EventQueue<State>,
@@ -34,14 +34,7 @@ impl Bindings {
         include_cursor: bool,
     ) -> Result<Vec<Picture>> {
         let opts = cursor_opts(include_cursor);
-        let mut sessions = Vec::with_capacity(outputs.len());
-        for info in outputs {
-            let id = info.global_name;
-            state.sessions.insert(id, SessionState::default());
-            let source = self.source_mgr.create_source(&info.output, &self.qh, ());
-            let session = self.capture_mgr.create_session(&source, opts, &self.qh, id);
-            sessions.push((id, source, session));
-        }
+        let sessions = self.open_output_sessions(outputs, opts, state);
         self.drive_shm_capture(sessions, event_queue, state)
     }
 

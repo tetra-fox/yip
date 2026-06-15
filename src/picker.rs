@@ -47,8 +47,8 @@ pub(crate) enum InitialMode {
 impl From<InitialMode> for PickerMode {
     fn from(m: InitialMode) -> Self {
         match m {
-            InitialMode::Region => PickerMode::Drag,
-            InitialMode::Display => PickerMode::Display,
+            InitialMode::Region => Self::Drag,
+            InitialMode::Display => Self::Display,
         }
     }
 }

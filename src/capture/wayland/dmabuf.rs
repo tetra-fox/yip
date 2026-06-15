@@ -20,7 +20,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1
 
 use crate::capture::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
 
-use super::{Bindings, CaptureSession, SessionState, State, WaylandOutput, cursor_opts};
+use super::{Bindings, CaptureSession, State, WaylandOutput, cursor_opts};
 
 /// per-output result of a successful dmabuf capture: the dmabuf handle
 /// plus the frame's transform, so the picker can flip y-inverted captures
@@ -33,7 +33,7 @@ pub struct DmabufCapture {
 impl Bindings {
     /// whether the compositor exposed linux-dmabuf-v1 at setup. callers
     /// check this before trying `capture_outputs_dmabuf`
-    pub fn dmabuf_available(&self) -> bool {
+    pub const fn dmabuf_available(&self) -> bool {
         self.linux_dmabuf.is_some()
     }
 
@@ -58,14 +58,7 @@ impl Bindings {
             return Ok(None);
         }
         let opts = cursor_opts(include_cursor);
-        let mut sessions = Vec::with_capacity(outputs.len());
-        for info in outputs {
-            let id = info.global_name;
-            state.sessions.insert(id, SessionState::default());
-            let source = self.source_mgr.create_source(&info.output, &self.qh, ());
-            let session = self.capture_mgr.create_session(&source, opts, &self.qh, id);
-            sessions.push((id, source, session));
-        }
+        let sessions = self.open_output_sessions(outputs, opts, state);
         self.drive_dmabuf_capture(sessions, event_queue, state, driver_modifiers)
     }
 

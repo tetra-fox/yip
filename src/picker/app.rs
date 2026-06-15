@@ -130,7 +130,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             {
                 let dx = position.0 - start.0;
                 let dy = position.1 - start.1;
-                if (dx * dx + dy * dy).sqrt() > WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX {
+                if dx.hypot(dy) > WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX {
                     state.mode = PickerMode::Drag;
                 }
             }
@@ -186,13 +186,10 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
         state.last_window_corners = None;
         return target;
     }
-    let target = match target {
-        Some(t) => t,
-        None => {
-            state.tween = None;
-            state.last_window_corners = None;
-            return None;
-        }
+    let Some(target) = target else {
+        state.tween = None;
+        state.last_window_corners = None;
+        return None;
     };
     let now = std::time::Instant::now();
     let display = match state.tween.take() {
@@ -571,9 +568,7 @@ fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
         .find(|p| {
             let (x, y, w, h) = p.logical_rect();
             cursor.0 >= x && cursor.0 < x + w && cursor.1 >= y && cursor.1 < y + h
-        })
-        .map(|p| p.physical_per_logical().0)
-        .unwrap_or_else(|| OutputCapture::global_scale(&state.placements));
+        }).map_or_else(|| OutputCapture::global_scale(&state.placements), |p| p.physical_per_logical().0);
     let snap = |v: f64| (v / WL_FIXED_GRAIN).round() * WL_FIXED_GRAIN;
     let delta = (
         snap(delta_physical.0 / scale),

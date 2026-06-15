@@ -272,26 +272,23 @@ pub(crate) fn run(
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.set_exclusive_zone(-1);
 
-        let scaling = match (&state.viewporter, &state.fractional_mgr) {
-            (Some(vp), Some(fsm)) => {
-                let fractional = fsm.get_fractional_scale(layer.wl_surface(), &qh, i);
-                let viewport = vp.get_viewport(layer.wl_surface(), &qh, ());
-                layer.wl_surface().set_buffer_scale(1);
-                Scaling::Fractional {
-                    viewport,
-                    _fractional: fractional,
-                    scale_120: None,
-                }
+        let scaling = if let (Some(vp), Some(fsm)) = (&state.viewporter, &state.fractional_mgr) {
+            let fractional = fsm.get_fractional_scale(layer.wl_surface(), &qh, i);
+            let viewport = vp.get_viewport(layer.wl_surface(), &qh, ());
+            layer.wl_surface().set_buffer_scale(1);
+            Scaling::Fractional {
+                viewport,
+                _fractional: fractional,
+                scale_120: None,
             }
-            _ => {
-                let scale = {
-                    let phys = capture.physical_size.0 as f64;
-                    let log = capture.logical_size.0.max(1) as f64;
-                    (phys / log).ceil().max(1.0) as u32
-                };
-                layer.wl_surface().set_buffer_scale(scale as i32);
-                Scaling::Integer { scale }
-            }
+        } else {
+            let scale = {
+                let phys = capture.physical_size.0 as f64;
+                let log = capture.logical_size.0.max(1) as f64;
+                (phys / log).ceil().max(1.0) as u32
+            };
+            layer.wl_surface().set_buffer_scale(scale as i32);
+            Scaling::Integer { scale }
         };
 
         layer.commit();
@@ -397,7 +394,7 @@ fn finish(
     // wgpu surfaces that ref wl_surfaces, so the picker must drop before
     // the wayland state. None when the early-setup bail returned before
     // the picker was built
-    let stitch = state.picker.take().map(|p| p.into_stitch_assets());
+    let stitch = state.picker.take().map(super::render::PickerState::into_stitch_assets);
     drop(state);
     // force-flush queued destroy requests; otherwise they sit in the send
     // buffer and Hyprland leaves the overlay on-screen until the socket
@@ -504,7 +501,7 @@ fn apply_scaling_change(state: &mut AppState, idx: usize) {
 
 /// map an xkb keysym to our picker key set. `None` for keys we ignore, so
 /// the repeat machinery doesn't arm a timer for them
-fn map_keysym(sym: Keysym) -> Option<PickerKey> {
+const fn map_keysym(sym: Keysym) -> Option<PickerKey> {
     match sym {
         Keysym::Escape => Some(PickerKey::Escape),
         Keysym::space => Some(PickerKey::Space),

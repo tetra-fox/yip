@@ -58,8 +58,27 @@ impl OutputCapture {
         }
     }
 
+    /// take the CPU-side rgba out of an shm capture as a [`Picture`]. only
+    /// valid on the shm path: the single-output fast path requests
+    /// [`super::OutputDelivery::Cpu`], so its captures are always `Shm`.
+    /// the dmabuf variant has no CPU pixels to hand back (they live on the
+    /// gpu until a stitch reads them), so it's a bug to call this there
+    pub(crate) fn into_shm_picture(self) -> Picture {
+        match self.source {
+            OutputSource::Shm(rgba) => Picture {
+                rgba,
+                width: self.physical_size.0,
+                height: self.physical_size.1,
+            },
+            #[cfg(target_os = "linux")]
+            OutputSource::Dmabuf(_) => {
+                unreachable!("into_shm_picture called on a dmabuf capture")
+            }
+        }
+    }
+
     /// (x, y, width, height) in compositor logical coords
-    pub(crate) fn logical_rect(&self) -> (f64, f64, f64, f64) {
+    pub(crate) const fn logical_rect(&self) -> (f64, f64, f64, f64) {
         (
             self.logical_origin.0 as f64,
             self.logical_origin.1 as f64,

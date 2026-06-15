@@ -49,7 +49,7 @@ pub(crate) struct StagingBufferPool {
 }
 
 impl StagingBufferPool {
-    pub(crate) fn new(device: wgpu::Device, capacity: usize) -> Self {
+    pub(crate) const fn new(device: wgpu::Device, capacity: usize) -> Self {
         Self {
             device,
             free: Mutex::new(Vec::new()),
@@ -172,9 +172,10 @@ pub fn start_prewarm() -> Prewarm {
     }
 }
 
-/// build the `Capturer::capture_all` modifier-query closure from the wgpu
-/// device. lives here so the capture trait stays free of wgpu types. on
-/// non-linux backends nobody calls it, so the closure returns an empty list
+/// build the modifier-query closure a `GpuPreferred` capture request
+/// carries, from the wgpu device. lives here so the capture trait stays
+/// free of wgpu types. on non-linux backends nobody calls it, so the
+/// closure returns an empty list
 pub(crate) fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u64> + use<> {
     #[cfg(target_os = "linux")]
     {

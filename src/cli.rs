@@ -47,8 +47,7 @@ pub fn print_version() {
     // wall-clock nanos as the entropy source, to avoid pulling in rand
     let idx = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as usize)
-        .unwrap_or(0)
+        .map_or(0, |d| d.subsec_nanos() as usize)
         % TAGLINES.len();
     let tagline = TAGLINES[idx];
     println!(
@@ -246,9 +245,9 @@ pub struct Cli {
     pub version: bool,
 
     /// coordinate space the user asked for on the picker flag. populated
-    /// by `pipeline::normalize_region` after outputs are known, so the
-    /// picker tooltip reports numbers in the user's chosen space. not a
-    /// clap arg; `#[serde(default)]` tolerates older daemon clients
+    /// by `plan::normalize` after outputs are known, so the picker tooltip
+    /// reports numbers in the user's chosen space. not a clap arg;
+    /// `#[serde(default)]` tolerates older daemon clients
     #[arg(skip)]
     #[serde(default)]
     pub picker_space: CoordinateSpace,
@@ -279,9 +278,9 @@ impl FromStr for DisplaySelector {
     type Err = String;
     fn from_str(s: &str) -> std::result::Result<Self, String> {
         if let Ok(n) = s.parse::<usize>() {
-            Ok(DisplaySelector::Index(n))
+            Ok(Self::Index(n))
         } else {
-            Ok(DisplaySelector::Name(s.to_string()))
+            Ok(Self::Name(s.to_string()))
         }
     }
 }
@@ -352,16 +351,9 @@ impl Cli {
             .filter(|p| p.as_os_str() != STDOUT_SENTINEL)
     }
 
-    /// true when the requested pipeline goes through `gpu_stitch` (picker,
-    /// full-desktop, explicit region). only `-d X` skips wgpu. used by the
-    /// one-shot to decide whether to spawn the wgpu prewarm thread
-    pub fn needs_wgpu(&self) -> bool {
-        self.is_interactive() || self.display.is_none()
-    }
-
     /// true when any interactive picker flag was passed (`-i`, `-I`,
-    /// or `-D`). picker entry points in pipeline.rs dispatch on this
-    pub fn is_interactive(&self) -> bool {
+    /// or `-D`). the planner dispatches on this
+    pub const fn is_interactive(&self) -> bool {
         self.interactive_logical || self.interactive_physical || self.interactive_display
     }
 
@@ -427,8 +419,8 @@ impl Cli {
 }
 
 /// explicit region. `-r` is logical (compositor units), `-R` is physical
-/// at max-scale. pipeline code works in physical-max-scale;
-/// `normalize_region` converts the logical case after outputs are known.
+/// at max-scale. the planner + pipeline work in physical-max-scale;
+/// `plan::normalize` converts the logical case after outputs are known.
 /// width and height are unsigned: a zero-or-negative-extent rect is not
 /// a valid capture target
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -488,7 +480,7 @@ impl FromStr for Region {
         if w == 0 || h == 0 {
             return Err(format!("width and height must be positive (got {w}x{h})"));
         }
-        Ok(Region { x, y, w, h })
+        Ok(Self { x, y, w, h })
     }
 }
 

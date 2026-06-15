@@ -164,13 +164,13 @@ pub(crate) fn build_stitch_resources(
         vertex: wgpu::VertexState {
             module: &stitch_shader,
             entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[],
         },
         fragment: Some(wgpu::FragmentState {
             module: &stitch_shader,
             entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
                 blend: Some(wgpu::BlendState::REPLACE),
@@ -275,7 +275,7 @@ pub(super) fn upload_screenshots(
                         depth_or_array_layers: 1,
                     },
                 );
-                texture.create_view(&Default::default())
+                texture.create_view(&wgpu::TextureViewDescriptor::default())
             }
             #[cfg(target_os = "linux")]
             OutputSource::Dmabuf(handle) => {
@@ -291,9 +291,9 @@ pub(super) fn upload_screenshots(
                         bind_group_layout,
                     );
                     placement.y_invert = false;
-                    flipped.create_view(&Default::default())
+                    flipped.create_view(&wgpu::TextureViewDescriptor::default())
                 } else {
-                    imported.create_view(&Default::default())
+                    imported.create_view(&wgpu::TextureViewDescriptor::default())
                 }
             }
         };
@@ -324,8 +324,8 @@ fn blit_y_flip(
         physical_size.1,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
     );
-    let source_view = source.create_view(&Default::default());
-    let dest_view = dest.create_view(&Default::default());
+    let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+    let dest_view = dest.create_view(&wgpu::TextureViewDescriptor::default());
     let uniforms = StitchUniforms {
         dst_clip: [-1.0, 1.0, 1.0, -1.0],
         src_uv: [0.0, 1.0, 1.0, 0.0],
@@ -663,12 +663,13 @@ fn submit_tile(
         tile_h,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let tile_view = tile_tex.create_view(&Default::default());
+    let tile_view = tile_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     // one quad per intersecting monitor that overlaps this tile; monitors
-    // entirely outside the tile's VD rect contribute nothing
+    // entirely outside the tile's VD rect contribute nothing. each bind group
+    // holds an Arc ref to its uniform buffer, so the buffers stay alive
+    // through the render pass without a separate owner
     let mut bind_groups: Vec<wgpu::BindGroup> = Vec::new();
-    let mut uniforms_holder: Vec<wgpu::Buffer> = Vec::new();
     for &i in intersecting {
         let p = &ctx.placements[i];
         let (cx, cy, cw, ch) = p.logical_rect();
@@ -735,10 +736,9 @@ fn submit_tile(
             ],
         });
         bind_groups.push(bg);
-        uniforms_holder.push(buf);
     }
 
-    let mut encoder = ctx.device.create_command_encoder(&Default::default());
+    let mut encoder = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("stitch-tile"),

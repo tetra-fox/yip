@@ -66,9 +66,6 @@ impl std::fmt::Debug for DmabufHandle {
     }
 }
 
-type AllocAttempt<'a> =
-    Box<dyn Fn(&GbmDevice<std::fs::File>) -> std::io::Result<BufferObject<()>> + 'a>;
-
 /// gbm allocator pinned to a specific DRM render node, built once per
 /// capturer
 pub struct Allocator {
@@ -109,59 +106,54 @@ impl Allocator {
             bail!("no modifiers in intersection of compositor + driver");
         }
         let mods_iter = || modifiers.iter().copied().map(DrmModifier::from);
-        // modifier-aware API first (with then without RENDERING flag)
-        let attempts: Vec<(&str, AllocAttempt<'_>)> = vec![
-            (
-                "with_modifiers2(modifiers, RENDERING)",
-                Box::new(|gbm| {
-                    gbm.create_buffer_object_with_modifiers2::<()>(
-                        width,
-                        height,
-                        format,
-                        mods_iter(),
-                        BufferObjectFlags::RENDERING,
-                    )
-                }),
-            ),
-            (
-                "with_modifiers(modifiers)",
-                Box::new(|gbm| {
-                    gbm.create_buffer_object_with_modifiers::<()>(
-                        width,
-                        height,
-                        format,
-                        mods_iter(),
-                    )
-                }),
-            ),
-        ];
-        let mut last_err = None;
-        for (name, attempt) in &attempts {
-            match attempt(&self.gbm) {
-                Ok(bo) => {
-                    let m: u64 = bo.modifier().into();
-                    // INVALID (implicit) can't go through Vulkan's
-                    // explicit-modifier import; reject and try a stricter API
-                    if m != DRM_FORMAT_MOD_INVALID && modifiers.contains(&m) {
-                        return Ok(bo);
-                    }
-                    last_err = Some(anyhow!(
+        // accept a successful allocation only if gbm picked an explicit
+        // modifier we asked for. INVALID (implicit) can't go through Vulkan's
+        // explicit-modifier import, so a stricter API attempt is tried next.
+        // turns one attempt's outcome into either an early return or the
+        // error to carry forward
+        let check = |name: &str, result: std::io::Result<BufferObject<()>>| match result {
+            Ok(bo) => {
+                let m: u64 = bo.modifier().into();
+                if m != DRM_FORMAT_MOD_INVALID && modifiers.contains(&m) {
+                    Ok(bo)
+                } else {
+                    Err(anyhow!(
                         "gbm `{name}` returned modifier {m:#x} not in requested list"
-                    ));
-                }
-                Err(e) => {
-                    last_err = Some(anyhow!("gbm `{name}` failed: {e}"));
+                    ))
                 }
             }
+            Err(e) => Err(anyhow!("gbm `{name}` failed: {e}")),
+        };
+
+        // modifier-aware API first, with then without the RENDERING flag.
+        // the first attempt to return a usable bo wins; otherwise the last
+        // attempt's error carries the failure detail
+        if let Ok(bo) = check(
+            "with_modifiers2(modifiers, RENDERING)",
+            self.gbm.create_buffer_object_with_modifiers2::<()>(
+                width,
+                height,
+                format,
+                mods_iter(),
+                BufferObjectFlags::RENDERING,
+            ),
+        ) {
+            return Ok(bo);
         }
-        Err(last_err.unwrap_or_else(|| anyhow!("no gbm allocation strategy worked"))).with_context(
-            || {
-                format!(
-                    "gbm could not allocate {width}x{height} {format:?} with any of {} modifiers",
-                    modifiers.len()
-                )
-            },
-        )
+        let last_err = match check(
+            "with_modifiers(modifiers)",
+            self.gbm
+                .create_buffer_object_with_modifiers::<()>(width, height, format, mods_iter()),
+        ) {
+            Ok(bo) => return Ok(bo),
+            Err(e) => e,
+        };
+        Err(last_err).with_context(|| {
+            format!(
+                "gbm could not allocate {width}x{height} {format:?} with any of {} modifiers",
+                modifiers.len()
+            )
+        })
     }
 
     /// borrow the gbm device's fd, for callers doing their own drm-side
@@ -177,9 +169,8 @@ fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
     let dir = Path::new("/dev/dri");
     for entry in std::fs::read_dir(dir).context("reading /dev/dri")? {
         let entry = entry?;
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
+        let Ok(meta) = entry.metadata() else {
+            continue;
         };
         if meta.rdev() == dev {
             return Ok(entry.path());
@@ -324,9 +315,10 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
     // around the returned hal handles. We only call read-only query methods
     // on the guard and never store the guard or borrowed handles past the
     // `drop(hal_dev)` below.
-    let hal_dev = match unsafe { device.as_hal::<Vulkan>() } {
-        Some(d) => d,
-        None => return vec![DRM_FORMAT_MOD_LINEAR],
+    // SAFETY documented above: only read-only queries on the guard, dropped
+    // before use of the cloned handles
+    let Some(hal_dev) = (unsafe { device.as_hal::<Vulkan>() }) else {
+        return vec![DRM_FORMAT_MOD_LINEAR];
     };
     let exts = hal_dev.enabled_device_extensions();
     if !exts.contains(&ash::ext::image_drm_format_modifier::NAME) {

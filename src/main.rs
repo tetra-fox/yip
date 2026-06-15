@@ -1,3 +1,73 @@
+// idiom baseline: pedantic + nursery clippy are on, so `cargo clippy` flags
+// non-idiomatic code crate-wide. the allows below are the lints whose advice
+// conflicts with this codebase's deliberate style, each kept narrow with the
+// reason it's off. anything not allowed here is expected to stay clean
+#![warn(clippy::pedantic, clippy::nursery)]
+// graphics + geometry code crosses numeric types constantly (pixel coords,
+// scales, dimensions, DRM/Vulkan widths). the conversions are intentional and
+// bounded; From-where-infallible and truncation/sign/precision warnings are
+// pure noise here
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::cast_lossless
+)]
+// protocol, format, and API names (wl_output, XRGB8888, vkAllocateMemory) are
+// written as plain prose in doc comments by choice; backtick-decorating every
+// one of them is churn that doesn't aid reading
+#![allow(clippy::doc_markdown)]
+// geometry uses short, conventional names (x, y, w, h, a, b) and paired
+// bindings (corner_a/corner_b, min_x/max_x). they're clearer than verbose
+// alternatives in the math they appear in
+#![allow(clippy::many_single_char_names, clippy::similar_names)]
+// the Cli is a flag bag and Modifiers is (shift, ctrl, alt); grouping their
+// bools into sub-structs would obscure, not clarify
+#![allow(clippy::struct_excessive_bools, clippy::struct_field_names)]
+// setup and FFI functions (wgpu prewarm, the dmabuf->Vulkan import) are long
+// because their SAFETY reasoning and resource ordering belong together;
+// splitting them would scatter the invariants
+#![allow(clippy::too_many_lines)]
+// raw-pointer const casts and borrow-as-ptr appear in the ash/Vulkan FFI where
+// they mirror the C API shape; rewriting them obscures the FFI correspondence
+#![allow(clippy::ptr_as_ptr, clippy::borrow_as_ptr)]
+// DmabufHandle's Debug deliberately formats fourcc/modifier as hex and omits
+// the raw fd; "include all fields" would defeat the point
+#![allow(clippy::missing_fields_in_debug)]
+// some match arms share a body but document distinct cases (e.g. the picker's
+// Escape handler, where Display-exit and idle-Drag-exit both cancel); keeping
+// them separate keeps the intent visible
+#![allow(clippy::match_same_arms)]
+// a few helpers and consts are defined after statements in the same scope,
+// next to their only use; hoisting them to the top would separate them from
+// context for no real gain
+#![allow(clippy::items_after_statements)]
+// passing small Copy/owned values (Cli, settings) by value to functions that
+// only read them matches the call sites' move semantics and the daemon's
+// owned-request flow; by-ref would force borrows that don't help
+#![allow(clippy::needless_pass_by_value)]
+// the float == compares here are identity checks on exact, constructed values
+// (tween target rects, test assertions against literal 0.0/1.0 UVs), not the
+// approximate-result comparisons float_cmp guards against
+#![allow(clippy::float_cmp)]
+// --- nursery lints allowed below this line, same rule: narrow + reasoned ---
+// the crate is all private modules, so every pub(crate) item is "inside a
+// private module" by construction. pub(crate) is still the correct, intentful
+// visibility marker (vs pub or bare), so this lint is pure noise here
+#![allow(clippy::redundant_pub_crate)]
+// mul_add is more accurate but shifts results by a ULP; the clip-space and UV
+// math here gets rounded to integer pixels at monitor/tile seams, where a ULP
+// shift could move a boundary pixel. the existing form is the tested one
+#![allow(clippy::suboptimal_flops)]
+// map_or_else over an if-let/else is often less readable when the else arm
+// does real work (compute-and-cache, diverging branches); kept as if-let here
+#![allow(clippy::option_if_let_else)]
+// reconfigure_surface / render_window take &mut PickerState to document that
+// they mutate GPU/surface state, even though wgpu's interior mutability means
+// the struct itself is only read; &mut matches the event loop's ownership
+#![allow(clippy::needless_pass_by_ref_mut)]
+
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 
@@ -9,6 +79,7 @@ mod image;
 mod log;
 mod picker;
 mod pipeline;
+mod plan;
 mod prof;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
@@ -115,7 +186,7 @@ fn main() -> Result<()> {
     #[cfg(yip_prof)]
     let t_outputs = std::time::Instant::now();
 
-    pipeline::normalize_region(&mut cli, &outputs)?;
+    plan::normalize(&mut cli, &outputs)?;
 
     if tracing::enabled!(tracing::Level::DEBUG) {
         for o in &outputs {
@@ -129,103 +200,89 @@ fn main() -> Result<()> {
         }
     }
 
-    // start wgpu prewarm only when `produce_*` won't route to the shm
-    // fast path (`-d N`, bare-on-single-monitor, `-r` matching or inside
-    // one output).
+    // resolve the whole routing decision once; the plan is the single
+    // source of truth for both the prewarm-skip below and produce()'s
+    // dispatch. the only error source is `-d` resolution
+    let plan = plan::plan(&cli, &outputs)?;
+
+    // start wgpu prewarm only when the plan needs the stitch pipeline
+    // (everything except the single-output shm fast path).
     //
     // don't kick prewarm off earlier (parallel with the capture-backend
     // connect) and drop the handle on the fast path: the prewarm thread
     // initializes the gpu driver, and on NVIDIA the driver's process-exit
     // cleanup blocks waiting for an in-flight init thread to finish,
-    // hanging the process indefinitely. see [[nvidia-prewarm-hang]].
-    // single_output_path's only error source is `-d` resolution, which
-    // needs_wgpu() gates out, so the `?` can't fire here
-    let prewarm = (cli.needs_wgpu() && pipeline::single_output_path(&cli, &outputs)?.is_none())
-        .then(gpu::start_prewarm);
-
-    let warmed = match prewarm {
-        Some(p) => Some(p.wait()?),
-        None => None,
-    };
+    // hanging the process indefinitely. see [[nvidia-prewarm-hang]]
+    let prewarm = plan.needs_wgpu().then(gpu::start_prewarm);
+    let warmed = prewarm.map(gpu::Prewarm::wait).transpose()?;
     #[cfg(yip_prof)]
     let t_prewarm = std::time::Instant::now();
     let dest = Destination::from_cli(&cli);
     let encode_settings = EncodeSettings::from_cli(&cli);
 
-    // streaming path: file or stdout, no clipboard, PNG-only. encodes
-    // one tile-row strip at a time via mtpng. non-PNG encoders work on a
-    // single in-memory buffer, so they take the buffered path
-    if !cli.clipboard
+    // streaming PNG sink when the destination is a file/stdout, no
+    // clipboard, PNG encoding: mtpng encodes one tile-row strip at a time
+    // off the gpu, skipping the full-rgba allocation. everything else
+    // (clipboard needs raw rgba; non-PNG encoders work on one buffer) takes
+    // the buffering sink and encodes afterward
+    let stream_png = !cli.clipboard
         && encode_settings.encoding == Encoding::Png
-        && let Some(d) = dest.as_ref()
-    {
-        let writer = d.open()?;
-        let (w, h) = match pipeline::produce_streamed(
-            &cli,
-            capturer.as_mut(),
-            warmed.as_ref(),
-            &outputs,
-            writer,
-        )? {
-            Some(dims) => dims,
-            None => std::process::exit(1),
-        };
-        #[cfg(yip_prof)]
-        {
-            let t_end = std::time::Instant::now();
-            eprintln!(
-                "[prof] path=oneshot/stream connect={:.2} outputs={:.2} prewarm={:.2} work={:.2} total={:.2}",
-                prof::ms(t_start, t_connect),
-                prof::ms(t_connect, t_outputs),
-                prof::ms(t_outputs, t_prewarm),
-                prof::ms(t_prewarm, t_end),
-                prof::ms(t_start, t_end),
-            );
+        && dest.is_some();
+    // both sinks share `Box<dyn Write>` as the writer type so the buffer
+    // path (which never touches the writer) still gives `produce` a concrete
+    // type to monomorphize against
+    let sink: pipeline::OutputSink<Box<dyn std::io::Write>> = if stream_png {
+        pipeline::OutputSink::StreamPng {
+            writer: dest
+                .as_ref()
+                .expect("stream_png implies a destination")
+                .open()?,
+            compression: cli.compression,
         }
-        // summary to stderr keeps stdout clean for piping
-        eprintln!("{}", output_summary(w, h, Some(d), false));
-        return Ok(());
-    }
-
-    // buffered path: clipboard needs raw rgba in memory
-    let picture =
-        match pipeline::produce_picture(&cli, capturer.as_mut(), warmed.as_ref(), &outputs)? {
-            Some(p) => p,
-            None => std::process::exit(1),
-        };
+    } else {
+        pipeline::OutputSink::Buffer
+    };
+    let produced =
+        pipeline::produce(&cli, capturer.as_mut(), warmed.as_ref(), &outputs, plan, sink)?;
+    // picker cancellation: exit 1, matching the daemon path
+    let Some(produced) = produced else {
+        std::process::exit(1);
+    };
     #[cfg(yip_prof)]
     let t_capture = std::time::Instant::now();
-    let stdout = std::io::stdout();
-    // 256 KiB matches Destination::open / save_png; mtpng's strip writes
-    // are larger than the std 8 KiB default
-    write_outputs(
-        &picture,
-        dest.as_ref(),
-        encode_settings,
-        std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
-    )?;
-    #[cfg(yip_prof)]
-    let t_encode = std::time::Instant::now();
-    if cli.clipboard {
-        copy_to_clipboard(&picture)?;
+
+    let (width, height) = produced.dims();
+    if let pipeline::Produced::Picture(picture) = &produced {
+        // buffered sink: encode now (the streaming sink already wrote PNG to
+        // its writer inside produce). 256 KiB matches Destination::open;
+        // mtpng's strip writes are larger than the std 8 KiB default
+        let stdout = std::io::stdout();
+        write_outputs(
+            picture,
+            dest.as_ref(),
+            encode_settings,
+            std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
+        )?;
+        if cli.clipboard {
+            copy_to_clipboard(picture)?;
+        }
     }
     #[cfg(yip_prof)]
     {
         let t_end = std::time::Instant::now();
         eprintln!(
-            "[prof] path=oneshot/buf connect={:.2} outputs={:.2} prewarm={:.2} capture={:.2} encode={:.2} clipboard={:.2} total={:.2}",
+            "[prof] path=oneshot connect={:.2} outputs={:.2} prewarm={:.2} capture={:.2} finish={:.2} total={:.2}",
             prof::ms(t_start, t_connect),
             prof::ms(t_connect, t_outputs),
             prof::ms(t_outputs, t_prewarm),
             prof::ms(t_prewarm, t_capture),
-            prof::ms(t_capture, t_encode),
-            prof::ms(t_encode, t_end),
+            prof::ms(t_capture, t_end),
             prof::ms(t_start, t_end),
         );
     }
     eprintln!(
         "{}",
-        output_summary(picture.width, picture.height, dest.as_ref(), cli.clipboard)
+        output_summary(width, height, dest.as_ref(), cli.clipboard)
     );
     Ok(())
 }

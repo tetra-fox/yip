@@ -71,7 +71,7 @@ pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
 /// can't distinguish same-(app_id, title) windows, so an arbitrary match
 /// could capture the wrong one
 pub(crate) fn merge_identifiers(
-    rects: Vec<WindowRect>,
+    mut rects: Vec<WindowRect>,
     toplevels: Vec<crate::capture::ToplevelInfo>,
 ) -> Vec<WindowRect> {
     tracing::debug!(
@@ -79,66 +79,28 @@ pub(crate) fn merge_identifiers(
         toplevels = toplevels.len(),
         "merge_identifiers",
     );
-    let mut rects = rects;
     // `Option` so take() removes consumed entries without resizing the vec
     let mut unconsumed: Vec<Option<crate::capture::ToplevelInfo>> =
         toplevels.into_iter().map(Some).collect();
 
-    // pass 1: exact (app_id, title), only when 1-to-1
-    for i in 0..rects.len() {
-        if rects[i].identifier.is_some() {
-            continue;
-        }
-        let rect_pair_count = rects
-            .iter()
-            .filter(|r| {
-                r.identifier.is_none() && r.app_id == rects[i].app_id && r.title == rects[i].title
-            })
-            .count();
-        if rect_pair_count != 1 {
-            continue;
-        }
-        let candidates: Vec<usize> = unconsumed
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                t.as_ref()
-                    .is_some_and(|t| t.app_id == rects[i].app_id && t.title == rects[i].title)
-            })
-            .map(|(idx, _)| idx)
-            .collect();
-        if candidates.len() != 1 {
-            continue;
-        }
-        rects[i].identifier = Some(unconsumed[candidates[0]].take().unwrap().identifier);
-    }
+    // pass 1: exact (app_id, title), only when the pair is 1-to-1 on both sides
+    match_unique_pass(
+        &mut rects,
+        &mut unconsumed,
+        |r, anchor| r.app_id == anchor.app_id && r.title == anchor.title,
+        |t, anchor| t.app_id == anchor.app_id && t.title == anchor.title,
+    );
 
     // pass 2: app_id alone, only when 1-to-1 among the still-unmatched
-    // entries. counts are recomputed per rect since earlier matches in
-    // this pass can drop a side's remaining count to 1
-    for i in 0..rects.len() {
-        if rects[i].identifier.is_some() {
-            continue;
-        }
-        let app = rects[i].app_id.clone();
-        let rect_count = rects
-            .iter()
-            .filter(|r| r.identifier.is_none() && r.app_id == app)
-            .count();
-        if rect_count != 1 {
-            continue;
-        }
-        let candidates: Vec<usize> = unconsumed
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.as_ref().is_some_and(|t| t.app_id == app))
-            .map(|(idx, _)| idx)
-            .collect();
-        if candidates.len() != 1 {
-            continue;
-        }
-        rects[i].identifier = Some(unconsumed[candidates[0]].take().unwrap().identifier);
-    }
+    // entries. covers hyprctl reporting a live page title while the ext
+    // Title is the bare window name. pass 1's matches already narrowed the
+    // field, so a previously-ambiguous app_id can now be unique
+    match_unique_pass(
+        &mut rects,
+        &mut unconsumed,
+        |r, anchor| r.app_id == anchor.app_id,
+        |t, anchor| t.app_id == anchor.app_id,
+    );
 
     if tracing::enabled!(tracing::Level::TRACE) {
         for r in &rects {
@@ -159,6 +121,44 @@ pub(crate) fn merge_identifiers(
         }
     }
     rects
+}
+
+/// one matching pass over the still-unmatched rects. `rect_matches` counts
+/// how many unmatched rects share an anchor rect's key, `toplevel_matches`
+/// finds the unconsumed toplevels with that key; a rect is paired only when
+/// both sides have exactly one candidate, so same-key windows never pair by
+/// arbitrary iteration order. matched toplevels are `take`n out of
+/// `unconsumed` so later rects (and the next pass) can't reuse them
+fn match_unique_pass(
+    rects: &mut [WindowRect],
+    unconsumed: &mut [Option<crate::capture::ToplevelInfo>],
+    rect_matches: impl Fn(&WindowRect, &WindowRect) -> bool,
+    toplevel_matches: impl Fn(&crate::capture::ToplevelInfo, &WindowRect) -> bool,
+) {
+    for i in 0..rects.len() {
+        if rects[i].identifier.is_some() {
+            continue;
+        }
+        // snapshot the anchor so the counting iteration below can borrow
+        // `rects` immutably without conflicting with the `rects[i]` read
+        let anchor = rects[i].clone();
+        let rect_count = rects
+            .iter()
+            .filter(|r| r.identifier.is_none() && rect_matches(r, &anchor))
+            .count();
+        if rect_count != 1 {
+            continue;
+        }
+        let mut candidates =
+            unconsumed.iter_mut().filter(|t| {
+                t.as_ref().is_some_and(|t| toplevel_matches(t, &anchor))
+            });
+        let (Some(slot), None) = (candidates.next(), candidates.next()) else {
+            // zero or more than one candidate toplevel: ambiguous, leave it
+            continue;
+        };
+        rects[i].identifier = Some(slot.take().unwrap().identifier);
+    }
 }
 
 #[cfg(test)]
