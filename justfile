@@ -58,11 +58,11 @@ run *ARGS:
 
 # Interactive picker -> clipboard (most common dev loop)
 pick:
-    cargo run --quiet -- -r -c
+    cargo run --quiet -- -i -c
 
-# same, with YIP_DEBUG=1 stderr diagnostics
+# same, with debug-level tracing on stderr
 pick-debug:
-    YIP_DEBUG=1 cargo run --quiet -- -r -c
+    cargo run --quiet -- -i -c -vv
 
 
 # ---- daemon ----
@@ -73,15 +73,15 @@ daemon:
 
 # kill any running daemon
 daemon-kill:
-    @pkill -f "[a]wrf daemon" && echo "killed stale daemon" || echo "no daemon running"
+    @pkill -f "[y]ip daemon" && echo "killed stale daemon" || echo "no daemon running"
 
 # restart the daemon (use after rebuilding - stale daemons serve old code)
 daemon-restart: daemon-kill daemon
 
 # check whether a daemon is running and where its socket lives
 daemon-status:
-    @pgrep -af "[a]wrf daemon" || echo "no daemon process"
-    @ls -la "${XDG_RUNTIME_DIR:-/tmp}/yip.sock" 2>/dev/null || echo "no daemon socket at ${XDG_RUNTIME_DIR:-/tmp}/yip.sock"
+    @pgrep -af "[y]ip daemon" || echo "no daemon process"
+    @ls -la "${XDG_RUNTIME_DIR:-/tmp}/yip.sock" 2>/dev/null || ls -la "/tmp/yip-$(id -u).sock" 2>/dev/null || echo "no daemon socket"
 
 
 # ---- profiling ----
@@ -92,7 +92,7 @@ profile *ARGS: profile-build
 
 # samply on the common dev path (picker -> clipboard)
 profile-pick: profile-build
-    samply record ./target/release-debug/yip -r -c
+    samply record ./target/release-debug/yip -i -c
 
 # samply on a no-flag full-desktop capture -> file
 profile-shoot: profile-build
