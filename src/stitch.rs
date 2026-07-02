@@ -23,10 +23,6 @@ use crate::image::{Picture, write_png_streaming};
 
 use crate::gpu::Prewarmed;
 
-/// drags smaller than this in either axis are a misclick; the picker
-/// keeps running rather than emit a near-zero-pixel region
-const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
-
 /// `pub(crate)` so [`crate::gpu::pipeline_cache_path`] can hash it
 /// alongside the picker shader; the on-disk cache must invalidate when
 /// either shader's source changes
@@ -409,8 +405,9 @@ fn rgba8_texture(
 
 /// what gpu_stitch will produce: physical dims, the contributing monitor
 /// indices, the max physical/logical scale, and the sorted logical
-/// bounds. `None` when the rect is sub-pixel or intersects no monitor.
-/// callers size-check with this before invoking gpu_stitch
+/// bounds. `None` when the rect intersects no monitor. callers
+/// size-check with this before invoking gpu_stitch; the picker rejects
+/// misclick-sized drags before it gets here
 pub(crate) struct IntendedOutput {
     pub(crate) dims: (u32, u32),
     pub(crate) intersecting: Vec<usize>,
@@ -428,9 +425,6 @@ pub(crate) fn intended_output(
     let min_y = corner_a.1.min(corner_b.1);
     let max_x = corner_a.0.max(corner_b.0);
     let max_y = corner_a.1.max(corner_b.1);
-    if max_x - min_x < MIN_DRAG_LOGICAL_PX || max_y - min_y < MIN_DRAG_LOGICAL_PX {
-        return None;
-    }
     let intersecting: Vec<usize> = placements
         .iter()
         .enumerate()

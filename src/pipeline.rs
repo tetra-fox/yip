@@ -9,7 +9,9 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::capture::{Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest};
+use crate::capture::{
+    Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, OutputSource,
+};
 use crate::cli::{Cli, Region};
 use crate::gpu::{Prewarmed, dmabuf_modifier_query};
 use crate::plan::CapturePlan;
@@ -95,8 +97,9 @@ impl<W: std::io::Write> OutputSink<W> {
 
 /// run a request to completion. matches the [`CapturePlan`] once and routes
 /// each branch's pixels through `sink`. `Ok(None)` means the picker was
-/// cancelled. `warmed` is required for every plan except the single-output
-/// shm fast path (which [`CapturePlan::needs_wgpu`] reports false for)
+/// cancelled. `warmed` is required for every plan except SingleOutput
+/// (which [`CapturePlan::needs_wgpu`] reports false for); SingleOutput
+/// still prefers a warmed device when one is present
 pub fn produce<W: std::io::Write>(
     cli: &Cli,
     capturer: &mut dyn Capturer,
@@ -107,12 +110,14 @@ pub fn produce<W: std::io::Write>(
 ) -> Result<Option<Produced>> {
     match plan {
         CapturePlan::SingleOutput { idx, crop } => {
+            // a warmed device (daemon) captures zerocopy and reads back
+            // only the selected pixels. the one-shot never has one here
+            // (needs_wgpu is false, so it skips the prewarm) and decodes
+            // the shm frame instead
+            if let Some(warmed) = warmed {
+                return produce_single_gpu(cli, capturer, warmed, outputs, idx, crop, sink);
+            }
             let mut picture = produce_single_display(idx, cli.include_cursor, capturer, outputs)?;
-            // always served over shm, even for daemon requests holding a
-            // warmed device. a warmed dmabuf capture reading back only the
-            // cropped pixels would likely beat shm's full-output copy here;
-            // unimplemented, see TODO.md's "Route daemon single-output
-            // captures through dmabuf"
             if let Some(crop) = crop {
                 picture = crop_picture(picture, &crop);
             }
@@ -204,6 +209,60 @@ fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64)
         );
     }
     Ok(((x0, y0), (x1, y1)))
+}
+
+/// single-output capture through a warmed device: dmabuf-preferred capture
+/// of just that output, then a gpu readback of only the selected pixels.
+/// beats the shm path's full-output compositor readback + cpu decode. when
+/// dmabuf negotiation fails the capture arrives as shm bytes, and a gpu
+/// roundtrip would only add work on top of the same decode, so that case
+/// takes the cpu crop
+fn produce_single_gpu<W: std::io::Write>(
+    cli: &Cli,
+    capturer: &mut dyn Capturer,
+    warmed: &Prewarmed,
+    outputs: &[OutputInfo],
+    idx: usize,
+    crop: Option<Region>,
+    sink: OutputSink<W>,
+) -> Result<Option<Produced>> {
+    let info = outputs.get(idx).with_context(|| {
+        format!(
+            "display index {idx} requested but only {} output(s) available",
+            outputs.len(),
+        )
+    })?;
+    let capture = capture_for_stitch(cli, capturer, warmed, std::slice::from_ref(info))?
+        .into_iter()
+        .next()
+        .expect("one capture per requested output");
+    if matches!(capture.source, OutputSource::Shm(_)) {
+        let mut picture = capture.into_shm_picture();
+        if let Some(crop) = crop {
+            picture = crop_picture(picture, &crop);
+        }
+        return sink.take_picture(picture).map(Some);
+    }
+    let (ox, oy, ow, oh) = capture.logical_rect();
+    let (sx, sy) = capture.physical_per_logical();
+    // crop is in the output's capture-buffer pixels; the stitch takes
+    // logical coords, so divide by the per-axis scale and offset by the
+    // monitor's origin. intended_output multiplies back by the same
+    // scale, so the readback dims land on the crop's exact pixel counts
+    let (a, b) = match &crop {
+        None => ((ox, oy), (ox + ow, oy + oh)),
+        Some(c) => (
+            (ox + c.x as f64 / sx, oy + c.y as f64 / sy),
+            (
+                ox + (c.x as f64 + c.w as f64) / sx,
+                oy + (c.y as f64 + c.h as f64) / sy,
+            ),
+        ),
+    };
+    let stitch = create_stitch(vec![capture], warmed)?;
+    sink.stitch(&stitch.stitch_ctx(), a, b)?
+        .ok_or_else(|| anyhow!("stitch returned no pixels"))
+        .map(Some)
 }
 
 /// single-display fast path. shm decode of just `idx`, no wgpu. the planner

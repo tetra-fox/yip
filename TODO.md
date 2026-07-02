@@ -35,32 +35,6 @@ help (modal switch mid-pick).
 
 ---
 
-## Route daemon single-output captures through dmabuf
-
-**Trigger:** the next daemon-latency pass.
-
-**Why:** `plan::plan` emits `CapturePlan::SingleOutput` for `-d N`,
-bare-single-monitor, and regions inside one output; the pipeline serves
-every such plan with `OutputDelivery::Cpu` (shm), even for daemon requests
-that arrive with a warmed wgpu device. shm makes the compositor read the
-full output back to CPU and yip decode all of it before cropping. A warmed
-dmabuf capture plus a GPU readback of only the selected pixels should beat
-that on both counts. Comments in plan.rs (`needs_wgpu`) and pipeline.rs
-(the `SingleOutput` arm) used to claim this reroute already existed; they
-were corrected 2026-07-01 to describe the actual all-shm behavior.
-
-**Shape:** keep the planner pure. The `SingleOutput` arm in
-[src/pipeline.rs](src/pipeline.rs) checks `warmed.is_some()`; when warm,
-route through `capture_for_stitch` + `create_stitch` + `sink.stitch` with
-the output's logical rect (or `cli.region` via `region_corners` for the
-cropped case) instead of `produce_single_display`.
-
-**Validation:** `just bench-table`. The daemon region rows (~15 ms) and
-the `-d 0` row (~54 ms) should drop; if they don't, shm stays and this
-entry closes as measured-no-win.
-
----
-
 ## User config file (`yip.toml`)
 
 **Trigger:** any time. Foundation for the global-hotkey TODO below,

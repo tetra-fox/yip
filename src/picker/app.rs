@@ -19,6 +19,11 @@ const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
 /// covers mouse jitter between down and up without swallowing real drags
 const WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX: f64 = 4.0;
 
+/// released drags smaller than this in either axis are a misclick; the
+/// picker keeps running rather than emit a near-zero-pixel region.
+/// explicit `-r`/`-R` regions this small are served, only drags reject
+const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
+
 /// result of one picker input tick. `Selected` carries the chosen rect
 /// (plus any window handles resolved in window-mode), not a Picture:
 /// gpu_stitch runs in the backend's teardown path so the wayland overlay
@@ -81,10 +86,18 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             };
             match state.current_corners() {
                 Some((a, b)) => {
-                    // sub-pixel drag or no monitor intersect: keep the
+                    // misclick-sized drag or no monitor intersect: keep the
                     // picker open (cancel is Escape or the close button).
                     // handled before the size check so a click in an empty
-                    // region doesn't bail with an error
+                    // region doesn't bail with an error. window/display
+                    // rects are never this small, so only drags reject
+                    if (a.0 - b.0).abs() < MIN_DRAG_LOGICAL_PX
+                        || (a.1 - b.1).abs() < MIN_DRAG_LOGICAL_PX
+                    {
+                        state.drag_start = None;
+                        update_uniforms_and_redraw(state);
+                        return PickerOutcome::Continue;
+                    }
                     let Some(out) = intended_output(&state.placements, a, b) else {
                         state.drag_start = None;
                         update_uniforms_and_redraw(state);
