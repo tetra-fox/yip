@@ -49,21 +49,21 @@ Replaces ~120 lines of hand-rolled `vkCreateImage` + `vkAllocateMemory` +
 `ImportMemoryFdInfoKHR` + `bind_image_memory` + `texture_from_raw` glue with
 one call. fd lifetime / cleanup-on-error is handled by wgpu-hal.
 
-**Impact:** [src/dmabuf.rs](src/dmabuf.rs) ~550 -> ~250 lines. Unsafe footprint
-~70 -> ~30 lines (only the driver modifier query stays - wgpu doesn't expose
+**Impact:** [src/capture/dmabuf.rs](src/capture/dmabuf.rs) ~650 -> ~300 lines.
+Unsafe footprint shrinks to the driver modifier query (wgpu doesn't expose
 `vkGetPhysicalDeviceFormatProperties2`).
 
 **Concrete deletions:**
 
-- [src/picker/render.rs:65-118](src/picker/render.rs#L65-L118)
+- [src/capture/dmabuf.rs](src/capture/dmabuf.rs)
   `try_open_device_with_dmabuf_modifier` - gone. Replace with
   `required_features: wgt::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF` in the
   `DeviceDescriptor` and let wgpu handle extension wiring.
-- [src/dmabuf.rs](src/dmabuf.rs) `import_to_wgpu` body - replace ~150 lines
-  with one `texture_from_dmabuf_fd` call wrapped by `as_hal` /
-  `create_texture_from_hal`.
-- [src/dmabuf.rs](src/dmabuf.rs) `formats_for` - drop the `vk::Format` half;
-  only need the wgpu format mapping.
+- [src/capture/dmabuf.rs](src/capture/dmabuf.rs) `import_to_wgpu` body -
+  replace ~150 lines with one `texture_from_dmabuf_fd` call wrapped by
+  `as_hal` / `create_texture_from_hal`.
+- [src/capture/dmabuf.rs](src/capture/dmabuf.rs) `formats_for` - drop the
+  `vk::Format` half; only need the wgpu format mapping.
 - The drop_callback dance for freeing `VkDeviceMemory` - gone, wgpu-hal
   manages it.
 
@@ -72,7 +72,8 @@ one call. fd lifetime / cleanup-on-error is handled by wgpu-hal.
 - gbm allocation half (~120 lines). Out of scope for wgpu by design.
 - `driver_supported_modifiers` (~30 lines unsafe). Could be done via
   `vkGetPhysicalDeviceFormatProperties2`; wgpu doesn't wrap it.
-- linux-dmabuf-v1 protocol bits in [src/wayland.rs](src/wayland.rs).
+- linux-dmabuf-v1 protocol bits in
+  [src/capture/wayland/dmabuf.rs](src/capture/wayland/dmabuf.rs).
 - gbm BO keepalive lifetime.
 - Modifier negotiation between compositor + driver.
 
@@ -80,8 +81,35 @@ one call. fd lifetime / cleanup-on-error is handled by wgpu-hal.
 bumps, raw-window-handle, surface API tweaks). Budget time for those, not
 just the dmabuf swap.
 
-**Validation:** `YIP_DEBUG=1 ./target/release/yip -r` should
-still report sub-10ms dmabuf capture on the 3× 4K Hyprland setup.
+**Validation:** `./target/release/yip -vv -o /tmp/snap.png` should still
+log a sub-10ms `dmabuf capture` line on the 3× 4K Hyprland setup.
+
+---
+
+## Route daemon single-output captures through dmabuf
+
+**Trigger:** the next daemon-latency pass, or opportunistically while the
+wgpu 30 migration (above) is touching the same code.
+
+**Why:** `plan::plan` emits `CapturePlan::SingleOutput` for `-d N`,
+bare-single-monitor, and regions inside one output; the pipeline serves
+every such plan with `OutputDelivery::Cpu` (shm), even for daemon requests
+that arrive with a warmed wgpu device. shm makes the compositor read the
+full output back to CPU and yip decode all of it before cropping. A warmed
+dmabuf capture plus a GPU readback of only the selected pixels should beat
+that on both counts. Comments in plan.rs (`needs_wgpu`) and pipeline.rs
+(the `SingleOutput` arm) used to claim this reroute already existed; they
+were corrected 2026-07-01 to describe the actual all-shm behavior.
+
+**Shape:** keep the planner pure. The `SingleOutput` arm in
+[src/pipeline.rs](src/pipeline.rs) checks `warmed.is_some()`; when warm,
+route through `capture_for_stitch` + `create_stitch` + `sink.stitch` with
+the output's logical rect (or `cli.region` via `region_corners` for the
+cropped case) instead of `produce_single_display`.
+
+**Validation:** `just bench-table`. The daemon region rows (~15 ms) and
+the `-d 0` row (~54 ms) should drop; if they don't, shm stays and this
+entry closes as measured-no-win.
 
 ---
 
@@ -726,8 +754,8 @@ after = save what's been written.
   - `wlr-screencopy capture_output_region` in a loop. Each frame: create
     capture frame, dmabuf-import via the existing
     `VK_EXT_image_drm_format_modifier` path
-    ([src/picker/render.rs:65-118](src/picker/render.rs#L65-L118),
-    [src/dmabuf.rs](src/dmabuf.rs)), hand the resulting wgpu texture
+    ([src/capture/dmabuf.rs](src/capture/dmabuf.rs)), hand the resulting
+    wgpu texture
     (or raw dmabuf) to the encoder, destroy the frame. Repeat until
     stop.
   - Cursor is rendered into captured frames via screencopy's
