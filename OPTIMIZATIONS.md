@@ -22,6 +22,7 @@ things yip does to keep screenshot latency low.
 - **output-set filtering by region.** `-r "X,Y WxH"` only captures the displays the rect intersects; skips two of three monitors when the region's on one.
 - **wgpu-skipping fast paths**: `-d N`, single-monitor bare invocation, region rects that match or fit inside one output (one-shot only). single shm decode plus optional memcpy crop; no stitch, no GPU readback.
 - **daemon single-output requests go dmabuf.** with the warmed device already in hand, `-d N` and one-monitor regions capture zerocopy and read back only the selected pixels instead of shm's full-output copy + decode. one-monitor region requests 37-41 ms -> ~15 ms, `-d 0` 51 -> 30 ms.
+- **window-mode captures go dmabuf too.** both toplevel protocols (hyprland-native and ext) write the window into a dmabuf the stitch samples directly. a monitor-sized window's capture step drops from ~60 ms (shm copy + full decode) to ~2 ms, leaving only the readback of the window's own pixels.
 - **parallel multi-monitor capture.** every output's compositor copy happens concurrently; wall time is `max(per-monitor)`, not `sum`.
 
 ## startup

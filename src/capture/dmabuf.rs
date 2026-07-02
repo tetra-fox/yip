@@ -206,6 +206,14 @@ fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
     })
 }
 
+/// whether [`import_to_wgpu`] can handle this fourcc. capture paths that
+/// negotiate without a compositor format list (hyprland toplevel export)
+/// gate on this before allocating, so an unimportable format falls back
+/// to shm at negotiation time instead of erroring at import time
+pub fn fourcc_importable(fourcc: u32) -> bool {
+    formats_for(fourcc).is_ok()
+}
+
 /// pick a `(fourcc, modifier-intersection)` pair from the compositor's
 /// offered list, given the driver's per-format supported-modifier table.
 /// the intersection is the list passed to gbm, which picks one when

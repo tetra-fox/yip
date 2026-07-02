@@ -5,7 +5,8 @@
 //!   the best protocol path
 //! - `setup.rs`: connection bootstrap + global binding
 //! - `dispatch.rs`: the protocol `Dispatch` event handlers
-//! - `toplevel.rs`: per-window capture (hyprland-native + ext)
+//! - `toplevel.rs` / `hyprland.rs`: per-window capture (ext-portable and
+//!   hyprland-native respectively)
 //! - `shm.rs` / `dmabuf.rs`: the two output capture paths
 
 use std::collections::HashMap;
@@ -37,6 +38,7 @@ use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_e
 
 mod dispatch;
 mod dmabuf;
+mod hyprland;
 mod setup;
 mod shm;
 mod toplevel;
@@ -104,6 +106,11 @@ pub(super) struct State {
     /// in-flight Hyprland-native capture session. captures run
     /// sequentially, so one slot suffices instead of a session id map
     pub(super) hypr_session: Option<HyprSessionState>,
+    /// dev_t from the most recent session's DmabufDevice event.
+    /// hyprland-toplevel-export-v1 never names a DRM device, so its
+    /// dmabuf path allocates on the device the preceding output capture
+    /// negotiated (the picker always captures outputs first)
+    pub(super) last_dmabuf_dev: Option<u64>,
 }
 
 /// state accumulated while a Hyprland-native capture is in flight,
@@ -114,6 +121,9 @@ pub(super) struct HyprSessionState {
     pub(super) height: u32,
     pub(super) stride: u32,
     pub(super) format: Option<wl_shm::Format>,
+    /// `(fourcc, width, height)` from the frame's LinuxDmabuf event.
+    /// `None` when the compositor offered no dmabuf layout
+    pub(super) dmabuf: Option<(u32, u32, u32)>,
     pub(super) buffer_done: bool,
     pub(super) y_invert: bool,
     pub(super) ready: bool,
@@ -384,16 +394,24 @@ impl crate::capture::Capturer for WaylandCapturer {
     fn capture_toplevel(
         &mut self,
         handles: &crate::capture::WindowHandles,
+        delivery: crate::capture::OutputDelivery<'_>,
         include_cursor: bool,
-    ) -> Result<Picture> {
+    ) -> Result<OutputCapture> {
+        use crate::capture::OutputDelivery;
+        let modifier_query = match delivery {
+            OutputDelivery::Cpu => None,
+            OutputDelivery::GpuPreferred(query) => Some(query),
+        };
         // hyprland-native path first: no metadata matching, no ambiguity
         // between same-app duplicate windows
         if let (Some(addr_str), Some(_)) = (
             handles.hyprland_address.as_deref(),
             self.bindings.hypr_export_mgr.as_ref(),
         ) {
-            match toplevel::parse_hyprland_address(addr_str) {
-                Ok(handle) => return self.capture_hyprland_toplevel(handle, include_cursor),
+            match hyprland::parse_hyprland_address(addr_str) {
+                Ok(handle) => {
+                    return self.capture_hyprland_toplevel(handle, modifier_query, include_cursor);
+                }
                 Err(e) => tracing::warn!(
                     "hyprland address {addr_str:?} unparseable ({e}); trying ext path",
                 ),
@@ -402,7 +420,7 @@ impl crate::capture::Capturer for WaylandCapturer {
         // ext path: portable, but the picker's (app_id, title) matcher
         // only yields an identifier when the pair is unambiguous both sides
         if let Some(identifier) = handles.wayland_identifier.as_deref() {
-            return self.capture_ext_toplevel(identifier, include_cursor);
+            return self.capture_ext_toplevel(identifier, modifier_query, include_cursor);
         }
         anyhow::bail!("no usable toplevel handle (compositor lacks native + ext protocols)");
     }
