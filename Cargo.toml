@@ -75,6 +75,9 @@ jxl = ["dep:jpegxl-rs"]
 
 [patch.crates-io]
 mtpng = { git = "https://github.com/tetra-fox/mtpng.git" }
+# pin arboard's wl-clipboard-rs to "Ignore EPIPE from paste destination closing the pipe early"
+# fixes flaky clipboard copy.
+wl-clipboard-rs = { git = "https://github.com/YaLTeR/wl-clipboard-rs", rev = "55d20c092928fed42a80b91e753f6e2fbf6041c7" }
 
 [profile.release]
 lto = true
