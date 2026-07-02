@@ -127,7 +127,7 @@ pub fn produce<W: std::io::Write>(
             let warmed = warmed.context("internal: wgpu prewarm required for picker")?;
             match run_picker(cli, capturer, warmed, outputs, initial_mode)? {
                 None => Ok(None),
-                Some(PickerCapture::Toplevel(pic)) => sink.take_picture(pic).map(Some),
+                Some(PickerCapture::Toplevel(cap)) => produce_toplevel(cap, warmed, sink),
                 Some(PickerCapture::Stitch {
                     stitch,
                     corner_a,
@@ -321,16 +321,40 @@ fn crop_picture(picture: crate::image::Picture, crop: &Region) -> crate::image::
     }
 }
 
-/// what `run_picker` produces. `Toplevel` carries a CPU-side Picture the
-/// compositor wrote into our shm buffer; `Stitch` carries the assembled
-/// desktop capture plus the rect, for the sink to render
+/// what `run_picker` produces. `Toplevel` carries the window's own buffer
+/// (dmabuf where the compositor + driver allowed it, shm otherwise);
+/// `Stitch` carries the assembled desktop capture plus the rect, for the
+/// sink to render
 enum PickerCapture {
-    Toplevel(crate::image::Picture),
+    Toplevel(OutputCapture),
     Stitch {
         stitch: Stitch,
         corner_a: (f64, f64),
         corner_b: (f64, f64),
     },
+}
+
+/// land a toplevel capture: shm frames go straight to the sink, dmabuf
+/// frames import + read back through a single-placement stitch. the
+/// capture sits at the origin with logical == physical, so full-rect
+/// corners read back exactly the buffer pixels
+fn produce_toplevel<W: std::io::Write>(
+    capture: OutputCapture,
+    warmed: &Prewarmed,
+    sink: OutputSink<W>,
+) -> Result<Option<Produced>> {
+    if matches!(capture.source, OutputSource::Shm(_)) {
+        return sink.take_picture(capture.into_shm_picture()).map(Some);
+    }
+    let (w, h) = capture.physical_size;
+    let stitch = create_stitch(vec![capture], warmed)?;
+    sink.stitch(
+        &stitch.stitch_ctx(),
+        (0.0, 0.0),
+        (f64::from(w), f64::from(h)),
+    )?
+    .ok_or_else(|| anyhow!("stitch returned no pixels"))
+    .map(Some)
 }
 
 /// the picker branch. enumerates toplevels first so the picker can match
@@ -360,14 +384,20 @@ fn run_picker(
         "picker returned",
     );
     if !picked.handles.is_empty() {
-        match capturer.capture_toplevel(&picked.handles, cli.include_cursor) {
-            Ok(pic) => {
+        let modifier_query = dmabuf_modifier_query(warmed);
+        match capturer.capture_toplevel(
+            &picked.handles,
+            OutputDelivery::GpuPreferred(&modifier_query),
+            cli.include_cursor,
+        ) {
+            Ok(cap) => {
                 tracing::debug!(
-                    width = pic.width,
-                    height = pic.height,
+                    width = cap.physical_size.0,
+                    height = cap.physical_size.1,
+                    dmabuf = !matches!(cap.source, OutputSource::Shm(_)),
                     "toplevel capture succeeded",
                 );
-                return Ok(Some(PickerCapture::Toplevel(pic)));
+                return Ok(Some(PickerCapture::Toplevel(cap)));
             }
             Err(e) => {
                 tracing::warn!(

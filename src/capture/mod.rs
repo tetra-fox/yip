@@ -3,8 +3,6 @@
 
 use anyhow::Result;
 
-use crate::image::Picture;
-
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
 
@@ -251,17 +249,20 @@ pub trait Capturer {
     /// window-mode silently falls back to crop-from-desktop
     fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo>;
 
-    /// capture the named toplevel as a CPU-side Picture. dispatches
-    /// internally: Hyprland's native protocol when both `hyprland_address`
-    /// and the protocol are available, else
-    /// `ext-foreign-toplevel-image-capture-source-manager-v1` with the
-    /// `wayland_identifier`, else `Err` (caller falls back to a region
-    /// capture)
+    /// capture the named toplevel. dispatches internally: Hyprland's
+    /// native protocol when both `hyprland_address` and the protocol are
+    /// available, else `ext-foreign-toplevel-image-capture-source-manager-v1`
+    /// with the `wayland_identifier`, else `Err` (caller falls back to a
+    /// region capture). `GpuPreferred` yields a zero-copy dmabuf where the
+    /// compositor + driver allow it and shm otherwise. the returned
+    /// capture is placed at the origin with logical == physical size,
+    /// since toplevel frames carry no compositor geometry
     fn capture_toplevel(
         &mut self,
         handles: &WindowHandles,
+        delivery: OutputDelivery<'_>,
         include_cursor: bool,
-    ) -> Result<Picture>;
+    ) -> Result<OutputCapture>;
 }
 
 #[cfg(target_os = "linux")]

@@ -58,6 +58,35 @@ impl OutputCapture {
         }
     }
 
+    /// toplevel frames carry no compositor logical geometry; place them
+    /// at the origin with logical == physical so a stitch over
+    /// (0,0)..(w,h) reads the buffer back pixel for pixel
+    pub(crate) fn from_toplevel_frame(frame: Picture) -> Self {
+        Self {
+            physical_size: (frame.width, frame.height),
+            logical_origin: (0, 0),
+            logical_size: (frame.width, frame.height),
+            name: None,
+            source: OutputSource::Shm(frame.rgba),
+            y_invert: false,
+        }
+    }
+
+    /// like [`Self::from_toplevel_frame`] for the dmabuf path. `y_invert`
+    /// comes from the frame's flags/transform and is undone by the gpu
+    /// blit at upload
+    #[cfg(target_os = "linux")]
+    pub(crate) const fn from_toplevel_dmabuf(handle: DmabufHandle, y_invert: bool) -> Self {
+        Self {
+            physical_size: (handle.width, handle.height),
+            logical_origin: (0, 0),
+            logical_size: (handle.width, handle.height),
+            name: None,
+            source: OutputSource::Dmabuf(handle),
+            y_invert,
+        }
+    }
+
     /// take the CPU-side rgba out of an shm capture as a [`Picture`]. only
     /// valid on the shm path: the single-output fast path requests
     /// [`super::OutputDelivery::Cpu`], so its captures are always `Shm`.

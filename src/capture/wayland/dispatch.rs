@@ -201,7 +201,9 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
             ext_image_copy_capture_session_v1::Event::DmabufDevice { device } => {
                 // device is a packed dev_t; accept only the 8-byte form
                 if let Ok(arr) = <[u8; 8]>::try_from(device.as_slice()) {
-                    s.dmabuf_device = Some(u64::from_ne_bytes(arr));
+                    let dev = u64::from_ne_bytes(arr);
+                    s.dmabuf_device = Some(dev);
+                    state.last_dmabuf_dev = Some(dev);
                 }
             }
             ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers } => {
@@ -341,6 +343,13 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
                 s.width = width;
                 s.height = height;
                 s.stride = stride;
+            }
+            hyprland_toplevel_export_frame_v1::Event::LinuxDmabuf {
+                format,
+                width,
+                height,
+            } => {
+                s.dmabuf = Some((format, width, height));
             }
             hyprland_toplevel_export_frame_v1::Event::BufferDone => {
                 s.buffer_done = true;
