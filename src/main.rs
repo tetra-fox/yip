@@ -81,6 +81,7 @@ mod picker;
 mod pipeline;
 mod plan;
 mod prof;
+mod stitch;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
@@ -225,9 +226,7 @@ fn main() -> Result<()> {
     // off the gpu, skipping the full-rgba allocation. everything else
     // (clipboard needs raw rgba; non-PNG encoders work on one buffer) takes
     // the buffering sink and encodes afterward
-    let stream_png = !cli.clipboard
-        && encode_settings.encoding == Encoding::Png
-        && dest.is_some();
+    let stream_png = !cli.clipboard && encode_settings.encoding == Encoding::Png && dest.is_some();
     // both sinks share `Box<dyn Write>` as the writer type so the buffer
     // path (which never touches the writer) still gives `produce` a concrete
     // type to monomorphize against
@@ -242,8 +241,14 @@ fn main() -> Result<()> {
     } else {
         pipeline::OutputSink::Buffer
     };
-    let produced =
-        pipeline::produce(&cli, capturer.as_mut(), warmed.as_ref(), &outputs, plan, sink)?;
+    let produced = pipeline::produce(
+        &cli,
+        capturer.as_mut(),
+        warmed.as_ref(),
+        &outputs,
+        plan,
+        sink,
+    )?;
     // picker cancellation: exit 1, matching the daemon path
     let Some(produced) = produced else {
         std::process::exit(1);

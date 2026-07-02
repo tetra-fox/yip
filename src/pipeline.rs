@@ -13,7 +13,7 @@ use crate::capture::{Capturer, OutputCapture, OutputDelivery, OutputInfo, Output
 use crate::cli::{Cli, Region};
 use crate::gpu::{Prewarmed, dmabuf_modifier_query};
 use crate::plan::CapturePlan;
-use crate::picker::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_png};
+use crate::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_png};
 
 /// where a request's pixels go, and the only thing that differs between the
 /// clipboard path (buffer rgba in memory) and the file/stdout path (stream
@@ -81,8 +81,7 @@ impl<W: std::io::Write> OutputSink<W> {
         corner_b: (f64, f64),
     ) -> Result<Option<Produced>> {
         match self {
-            Self::Buffer => Ok(gpu_stitch(ctx, corner_a, corner_b)?
-                .map(Produced::Picture)),
+            Self::Buffer => Ok(gpu_stitch(ctx, corner_a, corner_b)?.map(Produced::Picture)),
             Self::StreamPng {
                 writer,
                 compression,
@@ -109,12 +108,11 @@ pub fn produce<W: std::io::Write>(
     match plan {
         CapturePlan::SingleOutput { idx, crop } => {
             let mut picture = produce_single_display(idx, cli.include_cursor, capturer, outputs)?;
-            // shm-capture-then-CPU-crop only wins when wgpu isn't already
-            // warm. with a warmed device (daemon) the dmabuf path captures
-            // zerocopy and reads back only the cropped pixels, beating shm's
-            // full-output memcpy -- but `produce` is only ever handed a
-            // SingleOutput plan when no warmed device routed it through the
-            // stitch path, so the crop here is always the cheaper choice
+            // always served over shm, even for daemon requests holding a
+            // warmed device. a warmed dmabuf capture reading back only the
+            // cropped pixels would likely beat shm's full-output copy here;
+            // unimplemented, see TODO.md's "Route daemon single-output
+            // captures through dmabuf"
             if let Some(crop) = crop {
                 picture = crop_picture(picture, &crop);
             }
@@ -185,11 +183,7 @@ fn capture_for_stitch(
 /// translate a physical-max-scale region into the logical-coord corners
 /// `gpu_stitch` consumes, bailing if the rect misses every placement.
 /// `scale` is the physical/logical ratio from the unfiltered output set
-fn region_corners(
-    stitch: &Stitch,
-    r: &Region,
-    scale: f64,
-) -> Result<((f64, f64), (f64, f64))> {
+fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64), (f64, f64))> {
     let x0 = r.x as f64 / scale;
     let y0 = r.y as f64 / scale;
     let x1 = x0 + r.w as f64 / scale;

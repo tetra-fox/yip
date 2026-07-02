@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use anyhow::{Context, Result, anyhow};
 
 use crate::picker::render::{PICKER_SHADER, PickerResources, build_picker_resources};
-use crate::picker::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
+use crate::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
 
 /// windowless wgpu state. the inner handles are cheap to clone (wgpu is
 /// Arc-backed); the daemon keeps one for the process lifetime so picker

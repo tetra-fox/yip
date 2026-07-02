@@ -6,8 +6,8 @@
 //! and explicit-region capture (`-r` / `-R`, may span monitors).
 //!
 //! picker-only state (windows, surfaces, render pipeline) lives in
-//! [`super::render`]; this file is the stitch logic plus the shared
-//! resources both paths need
+//! [`crate::picker::render`]; this file is the stitch logic plus the
+//! shared resources both paths need
 
 use std::io::Write;
 
@@ -30,7 +30,7 @@ const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
 /// `pub(crate)` so [`crate::gpu::pipeline_cache_path`] can hash it
 /// alongside the picker shader; the on-disk cache must invalidate when
 /// either shader's source changes
-pub(crate) const STITCH_SHADER: &str = include_str!("../shaders/stitch.wgsl");
+pub(crate) const STITCH_SHADER: &str = include_str!("shaders/stitch.wgsl");
 
 /// borrowed view of the fields [`gpu_stitch`] needs. [`Stitch`] produces
 /// one via `stitch_ctx()` so the stitch + readback code is shared by all
@@ -48,17 +48,17 @@ pub(crate) struct StitchCtx<'a> {
 
 /// owned bundle of stitch-relevant GPU + capture state. built by
 /// [`create_stitch`] for the full-desktop/explicit-region paths, or moved
-/// out of a [`super::render::PickerState`] via `into_stitch_assets` after
-/// the picker UI drops
+/// out of a [`crate::picker::render::PickerState`] via `into_stitch_assets`
+/// after the picker UI drops
 pub(crate) struct Stitch {
-    pub(super) device: wgpu::Device,
-    pub(super) queue: wgpu::Queue,
-    pub(super) placements: Vec<OutputCapture>,
-    pub(super) screenshot_views: Vec<wgpu::TextureView>,
-    pub(super) stitch_pipeline: wgpu::RenderPipeline,
-    pub(super) stitch_sampler: wgpu::Sampler,
-    pub(super) bind_group_layout: wgpu::BindGroupLayout,
-    pub(super) staging_pool: std::sync::Arc<crate::gpu::StagingBufferPool>,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) placements: Vec<OutputCapture>,
+    pub(crate) screenshot_views: Vec<wgpu::TextureView>,
+    pub(crate) stitch_pipeline: wgpu::RenderPipeline,
+    pub(crate) stitch_sampler: wgpu::Sampler,
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) staging_pool: std::sync::Arc<crate::gpu::StagingBufferPool>,
 }
 
 impl Stitch {
@@ -235,7 +235,7 @@ pub(crate) fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) ->
 /// returns the views (each Arc-holds its texture) plus the placements,
 /// with Shm sources emptied so the original bytes drop and `y_invert`
 /// cleared
-pub(super) fn upload_screenshots(
+pub(crate) fn upload_screenshots(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     placements: Vec<OutputCapture>,
@@ -738,7 +738,9 @@ fn submit_tile(
         bind_groups.push(bg);
     }
 
-    let mut encoder = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder = ctx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("stitch-tile"),
