@@ -517,6 +517,9 @@ pub(crate) fn create_picker_state(
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
+            // Auto reproduces the pre-wgpu-30 behavior (sRGB for these
+            // formats); the picker has no HDR/wide-gamut ambitions
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width: initial_size.0.max(1),
             height: initial_size.1.max(1),
             present_mode,
@@ -668,6 +671,6 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
     }
 
     state.queue.submit(std::iter::once(encoder.finish()));
-    surface_texture.present();
+    state.queue.present(surface_texture);
     Ok(())
 }
