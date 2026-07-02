@@ -6,9 +6,7 @@ use anyhow::Result;
 
 use crate::capture::Capturer;
 use crate::gpu::{Prewarmed, start_prewarm};
-use crate::image::{
-    Destination, EncodeSettings, Picture, copy_to_clipboard, output_summary, write_outputs,
-};
+use crate::image::{Destination, EncodeSettings, Picture, output_summary, write_outputs};
 
 use super::transport;
 
@@ -102,7 +100,7 @@ fn write_picture(
     if let Err(e) = write_outputs(picture, dest, settings, &mut stdout_bytes) {
         return Response::err(e.to_string());
     }
-    if clipboard && let Err(e) = copy_to_clipboard(picture) {
+    if clipboard && let Err(e) = crate::clipboard::copy(picture) {
         return Response::err(e.to_string());
     }
     Response {
