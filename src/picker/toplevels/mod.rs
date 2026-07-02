@@ -149,10 +149,9 @@ fn match_unique_pass(
         if rect_count != 1 {
             continue;
         }
-        let mut candidates =
-            unconsumed.iter_mut().filter(|t| {
-                t.as_ref().is_some_and(|t| toplevel_matches(t, &anchor))
-            });
+        let mut candidates = unconsumed
+            .iter_mut()
+            .filter(|t| t.as_ref().is_some_and(|t| toplevel_matches(t, &anchor)));
         let (Some(slot), None) = (candidates.next(), candidates.next()) else {
             // zero or more than one candidate toplevel: ambiguous, leave it
             continue;

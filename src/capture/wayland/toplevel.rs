@@ -17,7 +17,9 @@ use wayland_client::protocol::{wl_buffer, wl_shm, wl_shm_pool};
 
 use crate::image::Picture;
 
-use super::{HyprSessionState, SessionState, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts, shm};
+use super::{
+    HyprSessionState, SessionState, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts, shm,
+};
 
 impl WaylandCapturer {
     /// shm-only capture against
@@ -79,12 +81,7 @@ impl WaylandCapturer {
             anyhow::bail!("hyprland-toplevel-export-v1 not bound");
         };
         self.state.hypr_session = Some(HyprSessionState::default());
-        let frame = mgr.capture_toplevel(
-            i32::from(include_cursor),
-            handle,
-            &self.bindings.qh,
-            (),
-        );
+        let frame = mgr.capture_toplevel(i32::from(include_cursor), handle, &self.bindings.qh, ());
         // fallible flow in a closure so every error path shares the proxy
         // teardown + session-slot reset below. the daemon keeps this
         // connection alive, so a leaked frame would persist for its lifetime

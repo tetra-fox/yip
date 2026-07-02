@@ -394,7 +394,10 @@ fn finish(
     // wgpu surfaces that ref wl_surfaces, so the picker must drop before
     // the wayland state. None when the early-setup bail returned before
     // the picker was built
-    let stitch = state.picker.take().map(super::render::PickerState::into_stitch_assets);
+    let stitch = state
+        .picker
+        .take()
+        .map(super::render::PickerState::into_stitch_assets);
     drop(state);
     // force-flush queued destroy requests; otherwise they sit in the send
     // buffer and Hyprland leaves the overlay on-screen until the socket

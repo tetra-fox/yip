@@ -406,7 +406,6 @@ impl crate::capture::Capturer for WaylandCapturer {
         }
         anyhow::bail!("no usable toplevel handle (compositor lacks native + ext protocols)");
     }
-
 }
 
 impl WaylandCapturer {
@@ -471,4 +470,3 @@ fn shm_frames_to_captures(outputs: &[OutputInfo], frames: Vec<Picture>) -> Vec<O
         .map(|(info, frame)| OutputCapture::from_shm_frame(info, frame))
         .collect()
 }
-
