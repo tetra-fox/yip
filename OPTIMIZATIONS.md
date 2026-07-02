@@ -6,7 +6,7 @@ things yip does to keep screenshot latency low.
 
 - **glibc mmap threshold raised to 200 MB at daemon startup** so the per-request 96 MB output `Vec` recycles through the sbrk heap instead of mmap+munmap every time. ~70 ms / request.
 - **wgpu staging buffer pool** in `Prewarmed` -- per-tile GPU-readback buffer acquired and returned from a sized pool keyed by exact byte size. ~24 ms / request.
-- **clipboard set is a handoff.** `-c` pipes raw RGBA to the detached serve helper and returns; the wayland connect and PNG encode happen in the helper, off the path the caller waits on.
+- **clipboard PNG rides mtpng.** the `-c` serve helper encodes with mtpng's parallel fast level instead of a clipboard crate's single-threaded encoder, an order of magnitude less time between the capture and the clipboard actually being served.
 
 ## PNG encoding
 
