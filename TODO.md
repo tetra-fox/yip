@@ -61,57 +61,6 @@ entry closes as measured-no-win.
 
 ---
 
-## Let the daemon own clipboard contents past `yip -c`'s exit
-
-**Trigger:** when the wl-clip-persist dependency feels worth shedding,
-or when a user reports clipboard data dying despite `wl-clip-persist`
-not running. Today we lean on a separately-installed wl-clip-persist
-daemon to re-offer clipboard contents after the original owner dies;
-self-contained screenshot-to-clipboard would be nicer.
-
-**Why this isn't a one-line fix (verified empirically 2026-05-18):**
-arboard's default wayland write spawns a detached wl-clipboard-rs thread
-inside the calling process. That thread serves clipboard requests until
-either (a) the process exits, (b) the data source receives
-`Event::Cancelled`, or (c) `io::copy` to a requester's pipe fails.
-
-For long-lived processes with **text** data, the thread persists fine
-for the process's lifetime, confirmed via a 30-second standalone test.
-For **image** data inside the yip daemon, persistence is fragile:
-common `wl-paste --type image/png --watch` consumers (clipse,
-similar history managers) read the 5.4 MB PNG, close the pipe early,
-and `io::copy` errors out. arboard's thread then destroys its data
-source and the clipboard appears empty within milliseconds of the set
-([wl-clipboard-rs copy.rs:299-349](https://github.com/YaLTeR/wl-clipboard-rs/blob/master/src/copy.rs#L299-L349)).
-Net result: even with a long-lived daemon, the detached-thread model
-doesn't actually persist images on a typical user setup.
-
-**What would work:** the pattern arboard's
-[`examples/daemonize.rs`](https://github.com/1Password/arboard/blob/master/examples/daemonize.rs)
-uses: fork+exec a separate child process per clipboard set that
-blocks in `Clipboard::new()?.set().wait().image(...)` until another app
-overwrites. Each set spawns a fresh child; the child outlives both the
-daemon request and the dispatching `yip` client. The child probably
-wants to be a hidden `yip clipboard-serve` subcommand the daemon
-execs, so the binary set stays one file.
-
-**Open: fork+exec semantics under the multi-threaded daemon.** Plain
-`fork()` from a process with rayon, calloop, wayland-client threads is
-unsafe (mutexes in undefined state across the fork). `std::process::Command::spawn`
-is fork+exec under the hood, which is safe. Use that, not raw fork.
-
-**Files involved:** [src/daemon/server.rs](src/daemon/server.rs) (DaemonApp
-owns the spawn dispatch), [src/image.rs](src/image.rs) (the existing
-`set_clipboard_image` + `copy_to_clipboard` helpers stay for the
-in-process path), new hidden subcommand for the serving child.
-
-**Pre-warm is already done.** [src/daemon/server.rs](src/daemon/server.rs)
-holds `clipboard: Option<arboard::Clipboard>` and reuses it across
-requests, saving ~10-50 ms per `-c` request. The daemon-owned-clipboard
-work above replaces that path, not extends it.
-
----
-
 ## User config file (`yip.toml`)
 
 **Trigger:** any time. Foundation for the global-hotkey TODO below,

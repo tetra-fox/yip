@@ -6,7 +6,7 @@ things yip does to keep screenshot latency low.
 
 - **glibc mmap threshold raised to 200 MB at daemon startup** so the per-request 96 MB output `Vec` recycles through the sbrk heap instead of mmap+munmap every time. ~70 ms / request.
 - **wgpu staging buffer pool** in `Prewarmed` -- per-tile GPU-readback buffer acquired and returned from a sized pool keyed by exact byte size. ~24 ms / request.
-- **arboard clipboard pre-warmed at daemon startup.** the wayland clipboard probe (10-50 ms) happens once, not per `-c` request.
+- **clipboard set is a handoff.** `-c` pipes raw RGBA to the detached serve helper and returns; the wayland connect and PNG encode happen in the helper, off the path the caller waits on.
 
 ## PNG encoding
 
@@ -26,7 +26,7 @@ things yip does to keep screenshot latency low.
 ## startup
 
 - **daemon listener binds before prewarm.** clients hitting the daemon during its ~50-100 ms startup queue via mpsc instead of seeing "no daemon" and falling back to a cold one-shot.
-- **wgpu prewarm + capture backend connect + arboard init run in parallel.** total daemon startup is `max`, not `sum`.
+- **wgpu prewarm + capture backend connect run in parallel.** total daemon startup is `max`, not `sum`.
 - **wgpu pipeline cache persisted to disk** at `$XDG_CACHE_HOME/yip/pipeline-cache-*.bin`. stitch and picker pipelines compile once.
 - **picker pipeline pre-built** against `Bgra8UnormSrgb` in `Prewarmed`; falls back to a per-session build for exotic surface formats.
 - **prewarm only when wgpu will actually be needed** -- the wgpu-skipping fast paths don't start the prewarm thread (NVIDIA's driver atexit cleanup needs it drained, so dangling parallelism is a bad trade).

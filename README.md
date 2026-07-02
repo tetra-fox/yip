@@ -97,7 +97,7 @@ window mode has two halves. **Pointing** (which window is under the cursor) need
 
 ## wayland notes
 
-- arboard is used for copy to clipboard functionality. on wayland, the clipboard owner serves the data, so when yip exits, the clipboard is emptied. either using daemon mode or [`wl-clip-persist`](https://github.com/Linus789/wl-clip-persist) is recommended to work around this.
+- on wayland the clipboard owner serves the data, so a process that copies and exits takes the clipboard with it. yip handles this the way wl-copy does: `-c` hands the image to a small detached helper process that serves the clipboard until you copy something else, then exits. no clipboard manager or [`wl-clip-persist`](https://github.com/Linus789/wl-clip-persist) required (they coexist fine).
 - window-mode capture prefers `hyprland-toplevel-export-v1` on hyprland (identifies the window by its hyprctl address, never ambiguous), falls back to `ext-foreign-toplevel-image-capture-source-manager-v1` on other compositors (1-to-1 `(app_id, title)` matching only), and falls back to cropping the window's rect from the desktop capture when neither protocol can pin the window. crop will include any overlapping window. occluded windows may also return a stale buffer: the compositor suppresses frame callbacks while a window is fully covered, so animated apps freeze on the last visible frame; static apps are unaffected.
 
 ## motivation
