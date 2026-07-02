@@ -55,11 +55,10 @@ impl CapturePlan {
     /// prewarm thread; gating on the plan rather than re-deriving the
     /// condition keeps the prewarm-skip in sync with the actual routing.
     ///
-    /// SingleOutput returns false even for daemon requests, whose warmed
-    /// device could capture zerocopy and read back only the cropped pixels.
-    /// [`crate::pipeline`] currently serves every SingleOutput plan over
-    /// shm regardless of warmed state; see TODO.md's "Route daemon
-    /// single-output captures through dmabuf"
+    /// SingleOutput returns false so the one-shot skips the prewarm and
+    /// serves the frame straight off shm. daemon requests already hold a
+    /// warmed device, and [`crate::pipeline`] reroutes them through the
+    /// dmabuf capture + cropped gpu readback when it sees one
     pub const fn needs_wgpu(&self) -> bool {
         !matches!(self, Self::SingleOutput { .. })
     }
