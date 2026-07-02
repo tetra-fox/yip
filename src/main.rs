@@ -73,6 +73,7 @@ use clap::Parser;
 
 mod capture;
 mod cli;
+mod clipboard;
 mod daemon;
 mod gpu;
 mod image;
@@ -86,7 +87,7 @@ mod stitch;
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
 use cli::{Cli, CompletionShell, Encoding};
-use image::{Destination, EncodeSettings, copy_to_clipboard, output_summary, write_outputs};
+use image::{Destination, EncodeSettings, output_summary, write_outputs};
 
 fn emit_completions(shell: CompletionShell) {
     use clap::CommandFactory;
@@ -127,7 +128,7 @@ fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         if argv.len() == 2 && argv[1] == "clipboard-serve" {
-            return image::clipboard_serve();
+            return clipboard::serve();
         }
     }
 
@@ -277,7 +278,7 @@ fn main() -> Result<()> {
             std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
         )?;
         if cli.clipboard {
-            copy_to_clipboard(picture)?;
+            clipboard::copy(picture)?;
         }
     }
     #[cfg(yip_prof)]
