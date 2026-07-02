@@ -183,7 +183,6 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "windows-sys 0.60.2",
- "wl-clipboard-rs",
  "x11rb",
 ]
 
@@ -4066,6 +4065,7 @@ dependencies = [
  "webp",
  "wgpu",
  "winit",
+ "wl-clipboard-rs",
 ]
 
 [[package]]
