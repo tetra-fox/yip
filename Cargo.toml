@@ -23,7 +23,7 @@ ravif = { version = "0.13", default-features = false, features = [
 ], optional = true }
 rgb = { version = "0.8", optional = true, features = ["bytemuck"] }
 jpegxl-rs = { version = "0.14", optional = true }
-wgpu = "29"
+wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rayon = "1"

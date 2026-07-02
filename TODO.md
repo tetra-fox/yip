@@ -35,61 +35,9 @@ help (modal switch mid-pick).
 
 ---
 
-## Migrate dmabuf import to wgpu 30's `texture_from_dmabuf_fd`
-
-**Trigger:** wgpu 30 stable release. As of 2026-05-15 it's in trunk only;
-latest released is 29.0.3. Check <https://github.com/gfx-rs/wgpu/releases>.
-
-**Why:** [PR #9366](https://github.com/gfx-rs/wgpu/pull/9366) (merged
-2026-04-09) added `wgpu_hal::vulkan::Device::texture_from_dmabuf_fd(fd, desc,
-modifier, stride, offset)` plus a `VULKAN_EXTERNAL_MEMORY_DMA_BUF` feature
-flag that auto-enables `VK_KHR_external_memory_fd` +
-`VK_EXT_external_memory_dma_buf` + `VK_EXT_image_drm_format_modifier`.
-Replaces ~120 lines of hand-rolled `vkCreateImage` + `vkAllocateMemory` +
-`ImportMemoryFdInfoKHR` + `bind_image_memory` + `texture_from_raw` glue with
-one call. fd lifetime / cleanup-on-error is handled by wgpu-hal.
-
-**Impact:** [src/capture/dmabuf.rs](src/capture/dmabuf.rs) ~650 -> ~300 lines.
-Unsafe footprint shrinks to the driver modifier query (wgpu doesn't expose
-`vkGetPhysicalDeviceFormatProperties2`).
-
-**Concrete deletions:**
-
-- [src/capture/dmabuf.rs](src/capture/dmabuf.rs)
-  `try_open_device_with_dmabuf_modifier` - gone. Replace with
-  `required_features: wgt::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF` in the
-  `DeviceDescriptor` and let wgpu handle extension wiring.
-- [src/capture/dmabuf.rs](src/capture/dmabuf.rs) `import_to_wgpu` body -
-  replace ~150 lines with one `texture_from_dmabuf_fd` call wrapped by
-  `as_hal` / `create_texture_from_hal`.
-- [src/capture/dmabuf.rs](src/capture/dmabuf.rs) `formats_for` - drop the
-  `vk::Format` half; only need the wgpu format mapping.
-- The drop_callback dance for freeing `VkDeviceMemory` - gone, wgpu-hal
-  manages it.
-
-**What stays our problem:**
-
-- gbm allocation half (~120 lines). Out of scope for wgpu by design.
-- `driver_supported_modifiers` (~30 lines unsafe). Could be done via
-  `vkGetPhysicalDeviceFormatProperties2`; wgpu doesn't wrap it.
-- linux-dmabuf-v1 protocol bits in
-  [src/capture/wayland/dmabuf.rs](src/capture/wayland/dmabuf.rs).
-- gbm BO keepalive lifetime.
-- Modifier negotiation between compositor + driver.
-
-**Risk:** wgpu 30 will likely have unrelated breaking changes (winit
-bumps, raw-window-handle, surface API tweaks). Budget time for those, not
-just the dmabuf swap.
-
-**Validation:** `./target/release/yip -vv -o /tmp/snap.png` should still
-log a sub-10ms `dmabuf capture` line on the 3× 4K Hyprland setup.
-
----
-
 ## Route daemon single-output captures through dmabuf
 
-**Trigger:** the next daemon-latency pass, or opportunistically while the
-wgpu 30 migration (above) is touching the same code.
+**Trigger:** the next daemon-latency pass.
 
 **Why:** `plan::plan` emits `CapturePlan::SingleOutput` for `-d N`,
 bare-single-monitor, and regions inside one output; the pipeline serves

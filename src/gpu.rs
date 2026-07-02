@@ -94,15 +94,21 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: None,
                 force_fallback_adapter: false,
+                // limit bucketing is a browser fingerprinting mitigation;
+                // big stitch outputs want the adapter's real limits
+                apply_limit_buckets: false,
             })
             .await
             .context("no compatible gpu adapter found")?;
 
-        // PIPELINE_CACHE persists driver-compiled pipelines across runs
-        let mut required_features = wgpu::Features::empty();
-        if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
-            required_features |= wgpu::Features::PIPELINE_CACHE;
-        }
+        // keep the optional features the adapter actually has: PIPELINE_CACHE
+        // persists driver-compiled pipelines across runs,
+        // VULKAN_EXTERNAL_MEMORY_DMA_BUF gates zero-copy dmabuf import (wgpu
+        // wires up the vulkan external-memory + drm-format-modifier
+        // extensions). adapters without them don't advertise the feature and
+        // capture falls back to shm
+        let required_features = adapter.features()
+            & (wgpu::Features::PIPELINE_CACHE | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
         // full adapter limits: big stitch outputs need
         // max_texture_dimension_2d above wgpu's downlevel default
         let device_desc = wgpu::DeviceDescriptor {
@@ -110,21 +116,10 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
             required_limits: adapter.limits(),
             ..Default::default()
         };
-
-        // linux: open via wgpu-hal to push VK_EXT_image_drm_format_modifier
-        // for tiled-dmabuf import
-        #[cfg(target_os = "linux")]
-        let extended =
-            crate::capture::dmabuf::try_open_device_with_dmabuf_modifier(&adapter, &device_desc);
-        #[cfg(not(target_os = "linux"))]
-        let extended: Option<(wgpu::Device, wgpu::Queue)> = None;
-        let (device, queue) = match extended {
-            Some(pair) => pair,
-            None => adapter
-                .request_device(&device_desc)
-                .await
-                .map_err(|e| anyhow!("request_device: {e}"))?,
-        };
+        let (device, queue) = adapter
+            .request_device(&device_desc)
+            .await
+            .map_err(|e| anyhow!("request_device: {e}"))?;
         let pipeline_cache = load_pipeline_cache(&device, &adapter);
         let stitch_resources = build_stitch_resources(&device, pipeline_cache.as_ref());
         let picker_resources = build_picker_resources(

@@ -828,7 +828,11 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
         .map_err(|e| anyhow!("map channel: {e}"))?
         .map_err(|e| anyhow!("buffer map: {e}"))?;
 
-    let mapped = t.staging.slice(..).get_mapped_range();
+    let mapped = t
+        .staging
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| anyhow!("get_mapped_range: {e}"))?;
     let row_bytes = (t.tile_w as usize) * 4;
     let src_stride = t.bpr as usize;
     let tile_h_usize = t.tile_h as usize;
