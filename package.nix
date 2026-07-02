@@ -22,6 +22,8 @@ rustPlatform.buildRustPackage {
     outputHashes = {
       # tetra-fox/mtpng
       "mtpng-0.4.1" = "sha256-Bgty5Ul4T/3eDgqpsaQSZP/B15RWPObts0yeYTQoS3w=";
+      # upstream EPIPE fix ahead of the next release, see Cargo.toml
+      "wl-clipboard-rs-0.9.3" = "sha256-wnGIv2wzeGs1L19xxTrQnNhrbDC5FgtPWjk1HgfRQm8=";
     };
   };
 
