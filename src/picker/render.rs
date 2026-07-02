@@ -9,7 +9,7 @@ use crate::capture::OutputCapture;
 use crate::gpu::Prewarmed;
 
 use super::geom::{Modifiers, selection_corners};
-use super::stitch::{StitchResources, upload_screenshots};
+use crate::stitch::{StitchResources, upload_screenshots};
 
 /// pair of corners describing a selection rect in VD coords
 pub(super) type Corners = ((f64, f64), (f64, f64));
@@ -220,8 +220,8 @@ impl PickerState {
     /// drop the picker UI state (surfaces, pipelines, per-window bindings)
     /// and keep only what gpu_stitch needs, so the caller can dismiss the
     /// overlay before the slow stitch
-    pub(crate) fn into_stitch_assets(self) -> super::stitch::Stitch {
-        super::stitch::Stitch {
+    pub(crate) fn into_stitch_assets(self) -> crate::stitch::Stitch {
+        crate::stitch::Stitch {
             device: self.device,
             queue: self.queue,
             placements: self.placements,
@@ -481,13 +481,21 @@ pub(crate) fn create_picker_state(
         // list means the surface is unusable (a wayland protocol error
         // killed the connection during setup), so error rather than index
         // into nothing
-        let format = if let Some(f) = surface_format { f } else {
+        let format = if let Some(f) = surface_format {
+            f
+        } else {
             let f = surface_caps
                 .formats
                 .iter()
                 .copied()
                 .find(|f| *f == PREWARMED_SURFACE_FORMAT)
-                .or_else(|| surface_caps.formats.iter().copied().find(wgpu::TextureFormat::is_srgb))
+                .or_else(|| {
+                    surface_caps
+                        .formats
+                        .iter()
+                        .copied()
+                        .find(wgpu::TextureFormat::is_srgb)
+                })
                 .or_else(|| surface_caps.formats.first().copied())
                 .context("surface reports no supported formats")?;
             surface_format = Some(f);
@@ -630,8 +638,12 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
             bail!("surface lost or invalid; recreate required");
         }
     };
-    let view = surface_texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut encoder = state.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let view = surface_texture
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = state
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
 
     {
         let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

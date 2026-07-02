@@ -6,7 +6,7 @@ use super::render::{
     Corners, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState, Tween,
     Uniforms,
 };
-use super::stitch::{ensure_alloc_fits, intended_output};
+use crate::stitch::{ensure_alloc_fits, intended_output};
 
 /// wl_fixed_t precision (24.8) -> ~1/256 logical pixel. rounding nudge
 /// deltas to this grain makes the predicted `cursor_vd` match the
@@ -568,7 +568,11 @@ fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
         .find(|p| {
             let (x, y, w, h) = p.logical_rect();
             cursor.0 >= x && cursor.0 < x + w && cursor.1 >= y && cursor.1 < y + h
-        }).map_or_else(|| OutputCapture::global_scale(&state.placements), |p| p.physical_per_logical().0);
+        })
+        .map_or_else(
+            || OutputCapture::global_scale(&state.placements),
+            |p| p.physical_per_logical().0,
+        );
     let snap = |v: f64| (v / WL_FIXED_GRAIN).round() * WL_FIXED_GRAIN;
     let delta = (
         snap(delta_physical.0 / scale),

@@ -1,8 +1,8 @@
 //! interactive region picker. backend-neutral state and input handling
 //! live in `app`/`geom`/`input`/`toplevels`; per-platform glue (windowing,
 //! event loop, native input) lives in `wayland` (today) or a future
-//! `windows` sibling. `stitch` and `render` host shared GPU work used by
-//! the picker and by the non-picker stitch paths in [`crate::pipeline`]
+//! `windows` sibling. the GPU stitch the picker hands its selection to
+//! lives in [`crate::stitch`], shared with the non-picker capture paths
 
 use anyhow::{Result, bail};
 
@@ -10,13 +10,12 @@ use crate::capture::{OutputCapture, ToplevelInfo, WindowHandles};
 use crate::cli::CoordinateSpace;
 use crate::gpu::Prewarmed;
 use crate::picker::render::PickerMode;
-use crate::picker::stitch::Stitch;
+use crate::stitch::Stitch;
 
 pub(crate) mod app;
 pub(crate) mod geom;
 pub(crate) mod input;
 pub(crate) mod render;
-pub(crate) mod stitch;
 pub(crate) mod toplevels;
 
 // `cfg(target_os = "linux")` stands in for `cfg(wayland)`; Rust has no
