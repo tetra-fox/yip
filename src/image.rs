@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use mtpng::{ColorType, Header, encoder::Options};
 use rayon::prelude::*;
 
@@ -454,25 +454,119 @@ pub fn save_image(picture: &Picture, settings: EncodeSettings, path: &Path) -> R
     )
 }
 
-/// hand `picture`'s raw RGBA bytes to the system clipboard via arboard,
-/// building a fresh `Clipboard`. the daemon holds a warmed handle across
-/// requests, so it uses [`set_clipboard_image`] directly
+/// hand `picture` to the system clipboard. on linux this spawns a
+/// detached `yip clipboard-serve` helper that owns the clipboard until
+/// the next copy replaces it: wayland and x11 selections die with their
+/// owner, so an in-process set would be cleared the moment yip exits.
+/// elsewhere the OS stores clipboard contents and a plain set suffices
 pub fn copy_to_clipboard(picture: &Picture) -> Result<()> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| anyhow!("clipboard init: {e}"))?;
-    set_clipboard_image(&mut clipboard, picture)
+    #[cfg(target_os = "linux")]
+    {
+        spawn_clipboard_server(picture)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut clipboard =
+            arboard::Clipboard::new().map_err(|e| anyhow!("clipboard init: {e}"))?;
+        clipboard
+            .set_image(arboard::ImageData {
+                width: picture.width as usize,
+                height: picture.height as usize,
+                bytes: picture.rgba.as_slice().into(),
+            })
+            .map_err(|e| anyhow!("clipboard set_image: {e}"))?;
+        Ok(())
+    }
 }
 
-/// set `picture` on a pre-built clipboard handle, so the daemon reuses
-/// one `arboard::Clipboard` across requests instead of paying the
-/// `Clipboard::new()` wayland-probe cost per invocation
-pub fn set_clipboard_image(clipboard: &mut arboard::Clipboard, picture: &Picture) -> Result<()> {
-    clipboard
-        .set_image(arboard::ImageData {
+/// clipboard-serve stdin payload: width and height as LE u32, then
+/// width*height*4 rgba bytes. private to the parent/helper pair; both
+/// ends are always the same binary
+#[cfg(target_os = "linux")]
+fn write_clipboard_payload<W: Write>(writer: &mut W, picture: &Picture) -> Result<()> {
+    writer.write_all(&picture.width.to_le_bytes())?;
+    writer.write_all(&picture.height.to_le_bytes())?;
+    writer.write_all(&picture.rgba)?;
+    writer.flush()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn read_clipboard_payload<R: std::io::Read>(reader: &mut R) -> Result<Picture> {
+    let mut header = [0u8; 4];
+    reader.read_exact(&mut header)?;
+    let width = u32::from_le_bytes(header);
+    reader.read_exact(&mut header)?;
+    let height = u32::from_le_bytes(header);
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| anyhow!("clipboard payload dimensions overflow: {width}x{height}"))?;
+    let mut rgba = vec![0u8; len];
+    reader.read_exact(&mut rgba)?;
+    Ok(Picture {
+        rgba,
+        width,
+        height,
+    })
+}
+
+/// spawn the detached `yip clipboard-serve` helper and pipe `picture` to
+/// it. returns once the helper has read the whole payload; the helper
+/// then owns the clipboard until another process takes the selection,
+/// the same lifecycle as wl-copy's forked server. a write error here
+/// means the helper died before adopting the image, the only failure
+/// this process can still observe
+#[cfg(target_os = "linux")]
+fn spawn_clipboard_server(picture: &Picture) -> Result<()> {
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().context("resolving own binary for clipboard-serve")?;
+    let mut child = Command::new(exe)
+        .arg("clipboard-serve")
+        .stdin(Stdio::piped())
+        // the helper outlives this process; there is nowhere for its
+        // output to go once the launching terminal is gone
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("spawning clipboard-serve helper")?;
+    let mut stdin = child.stdin.take().expect("stdin was piped");
+    write_clipboard_payload(&mut stdin, picture).context("handing image to clipboard-serve")?;
+    drop(stdin);
+    // reap from a parked thread. the one-shot exits before the helper and
+    // init adopts it, but the daemon lives on, and an unreaped helper
+    // would sit as a zombie in its process table after every copy
+    std::thread::spawn(move || {
+        // exit status intentionally unobserved: once the helper owns the
+        // payload there is no channel left to report its failures on
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// body of the hidden `yip clipboard-serve` subcommand: read the payload
+/// from stdin, take the clipboard selection, serve paste requests until
+/// another process replaces the selection, then exit. this is the
+/// pattern arboard's SetExtLinux::wait documents for short-lived
+/// programs, and what wl-copy does by default via fork
+#[cfg(target_os = "linux")]
+pub fn clipboard_serve() -> Result<()> {
+    use arboard::SetExtLinux;
+    // detach from the launching session so signals aimed at that
+    // terminal's jobs can't kill the clipboard later. a freshly spawned
+    // child is never a process-group leader, so this can't fail
+    unsafe { libc::setsid() };
+    let picture = read_clipboard_payload(&mut std::io::stdin().lock())?;
+    arboard::Clipboard::new()
+        .map_err(|e| anyhow!("clipboard init: {e}"))?
+        .set()
+        .wait()
+        .image(arboard::ImageData {
             width: picture.width as usize,
             height: picture.height as usize,
-            bytes: picture.rgba.as_slice().into(),
+            bytes: picture.rgba.into(),
         })
-        .map_err(|e| anyhow!("clipboard set_image: {e}"))?;
+        .map_err(|e| anyhow!("clipboard serve: {e}"))?;
     Ok(())
 }
 
@@ -563,6 +657,19 @@ mod tests {
         )
         .expect_err("expected error with feature off");
         assert!(err.to_string().contains("not compiled in"), "got: {err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clipboard_payload_roundtrip() {
+        // the parent/helper stdin protocol: a corrupted header or short
+        // read would silently truncate the served image
+        let pic = tiny_picture();
+        let mut buf = Vec::new();
+        write_clipboard_payload(&mut buf, &pic).unwrap();
+        let out = read_clipboard_payload(&mut std::io::Cursor::new(buf)).unwrap();
+        assert_eq!((out.width, out.height), (pic.width, pic.height));
+        assert_eq!(out.rgba, pic.rgba);
     }
 
     #[test]

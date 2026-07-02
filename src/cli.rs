@@ -163,10 +163,9 @@ pub struct Cli {
 
     /// copy the captured image to the system clipboard
     ///
-    /// when this is the only destination, the PNG encode is skipped
-    /// entirely -- arboard serves the raw RGBA from memory until yip
-    /// exits. combine with -o (or `-o -`) to also write a file or pipe
-    /// to stdout
+    /// a small detached helper process serves the image until the next
+    /// copy replaces it, so the clipboard survives yip exiting. combine
+    /// with -o (or `-o -`) to also write a file or pipe to stdout
     #[arg(short, long)]
     pub clipboard: bool,
 

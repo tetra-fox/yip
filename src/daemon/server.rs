@@ -7,8 +7,7 @@ use anyhow::Result;
 use crate::capture::Capturer;
 use crate::gpu::{Prewarmed, start_prewarm};
 use crate::image::{
-    Destination, EncodeSettings, Picture, copy_to_clipboard, output_summary, set_clipboard_image,
-    write_outputs,
+    Destination, EncodeSettings, Picture, copy_to_clipboard, output_summary, write_outputs,
 };
 
 use super::transport;
@@ -29,11 +28,6 @@ enum DaemonMsg {
 struct DaemonApp {
     capturer: Box<dyn Capturer>,
     warmed: Prewarmed,
-    /// warmed `arboard::Clipboard` from a one-time startup wayland probe,
-    /// so per-request clipboard sets skip the `Clipboard::new()` cost.
-    /// `None` if the startup probe failed (requests fall back to per-
-    /// request init)
-    clipboard: Option<arboard::Clipboard>,
 }
 
 impl DaemonApp {
@@ -63,7 +57,7 @@ impl DaemonApp {
         #[cfg(yip_prof)]
         let t2 = std::time::Instant::now();
         let resp = match cap {
-            Ok(Some(crate::pipeline::Produced::Picture(pic))) => self.write_picture(
+            Ok(Some(crate::pipeline::Produced::Picture(pic))) => write_picture(
                 &pic,
                 Destination::from_cli(&req.cli).as_ref(),
                 EncodeSettings::from_cli(&req.cli),
@@ -95,38 +89,29 @@ impl DaemonApp {
         }
         resp
     }
+}
 
-    /// encode write + optional clipboard set, building the IPC response.
-    /// uses the warmed clipboard handle when available
-    fn write_picture(
-        &mut self,
-        picture: &Picture,
-        dest: Option<&Destination>,
-        settings: EncodeSettings,
-        clipboard: bool,
-    ) -> Response {
-        let mut stdout_bytes: Vec<u8> = Vec::new();
-        if let Err(e) = write_outputs(picture, dest, settings, &mut stdout_bytes) {
-            return Response::err(e.to_string());
-        }
-        if clipboard && let Err(e) = self.set_clipboard(picture) {
-            return Response::err(e.to_string());
-        }
-        Response {
-            exit_code: 0,
-            stdout: stdout_bytes,
-            stderr: format!(
-                "{}\n",
-                output_summary(picture.width, picture.height, dest, clipboard)
-            ),
-        }
+/// encode write + optional clipboard handoff, building the IPC response
+fn write_picture(
+    picture: &Picture,
+    dest: Option<&Destination>,
+    settings: EncodeSettings,
+    clipboard: bool,
+) -> Response {
+    let mut stdout_bytes: Vec<u8> = Vec::new();
+    if let Err(e) = write_outputs(picture, dest, settings, &mut stdout_bytes) {
+        return Response::err(e.to_string());
     }
-
-    fn set_clipboard(&mut self, picture: &Picture) -> Result<()> {
-        match self.clipboard.as_mut() {
-            Some(cb) => set_clipboard_image(cb, picture),
-            None => copy_to_clipboard(picture),
-        }
+    if clipboard && let Err(e) = copy_to_clipboard(picture) {
+        return Response::err(e.to_string());
+    }
+    Response {
+        exit_code: 0,
+        stdout: stdout_bytes,
+        stderr: format!(
+            "{}\n",
+            output_summary(picture.width, picture.height, dest, clipboard)
+        ),
     }
 }
 
@@ -263,37 +248,17 @@ pub fn run() -> Result<()> {
         }
     });
 
-    // run the three slow startups in parallel: wgpu prewarm, wayland
-    // capture-backend connect, and the arboard wayland probe. the first
-    // request waits on the slowest, not the sum
+    // run the two slow startups in parallel: wgpu prewarm and the wayland
+    // capture-backend connect. the first request waits on the slower one,
+    // not the sum
     let prewarm_h = start_prewarm();
-    let clipboard_h = thread::spawn(arboard::Clipboard::new);
 
     // the capture backend re-reads its output list per request, so
     // hot-plug just works without extra wiring
     let capturer = crate::capture::new_for_platform()?;
     let warmed = prewarm_h.wait()?;
 
-    // a failed clipboard probe is non-fatal: the daemon still serves
-    // non-clipboard requests, and clipboard requests retry
-    // `Clipboard::new()` per call
-    let clipboard = match clipboard_h.join() {
-        Ok(Ok(cb)) => Some(cb),
-        Ok(Err(e)) => {
-            tracing::warn!("clipboard prewarm failed: {e}; will retry per-request");
-            None
-        }
-        Err(_) => {
-            tracing::warn!("clipboard prewarm thread panicked; will retry per-request");
-            None
-        }
-    };
-
-    let mut app = DaemonApp {
-        capturer,
-        warmed,
-        clipboard,
-    };
+    let mut app = DaemonApp { capturer, warmed };
 
     // main loop: serialize all capture/wgpu work on this thread (socket
     // workers send requests via mpsc; the picker runs to completion before

@@ -122,6 +122,14 @@ fn main() -> Result<()> {
     if argv.len() == 2 && argv[1] == "daemon" {
         return daemon::server::run();
     }
+    // hidden helper `-c` spawns to keep the clipboard alive past exit;
+    // reads its payload from stdin and serves until replaced
+    #[cfg(target_os = "linux")]
+    {
+        if argv.len() == 2 && argv[1] == "clipboard-serve" {
+            return image::clipboard_serve();
+        }
+    }
 
     let mut cli = Cli::parse_from(argv);
     if cli.version {
