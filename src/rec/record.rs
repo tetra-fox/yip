@@ -102,7 +102,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     }
 
     let handles = stream.take_handles();
-    let mut conv = FrameConverter::new(&warmed, handles, width, height)?;
+    let mut conv = FrameConverter::new(&warmed, handles, width, height);
     let mut enc = encoder::open(rec.encoder, &rec.output, width, height, rec.fps)?;
 
     let frame_dur = Duration::from_secs_f64(1.0 / f64::from(rec.fps));
