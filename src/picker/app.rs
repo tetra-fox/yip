@@ -71,13 +71,13 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
                         vd.0 >= x && vd.0 < x + w && vd.1 >= y && vd.1 < y + h
                     })
                     .map(|p| {
-                        // inset one logical px per side: the border chrome
-                        // lives just outside the region, so a region flush
-                        // with a monitor edge would lose that side's border
-                        // off-screen
+                        // inset per side for the border chrome: 1px border
+                        // plus 1px gap live just outside the region, and a
+                        // region flush with a monitor edge would push that
+                        // side's border off-screen
                         let (x, y, w, h) = p.logical_rect();
                         DragClamp {
-                            rect: (x + 1.0, y + 1.0, (w - 2.0).max(1.0), (h - 2.0).max(1.0)),
+                            rect: (x + 2.0, y + 2.0, (w - 4.0).max(1.0), (h - 4.0).max(1.0)),
                             rx: p.physical_per_logical().0,
                             ry: p.physical_per_logical().1,
                         }
