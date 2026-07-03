@@ -1,0 +1,358 @@
+//! H.265 encoder + MP4 muxer behind a three-call surface: [`open`],
+//! [`Encoder::push_rgba`], [`Encoder::finish`]. the vendor variance
+//! (vaapi / nvenc / software x265) lives inside one probe table; each
+//! row names the codec and the pixel format its frames arrive in.
+//! adding a vendor (amf, qsv) is a new row + open arm, callers never
+//! change. a non-ffmpeg pipeline is the point where this would become a
+//! trait, per TODO.md's recording design
+//!
+//! v1 feeds every encoder cpu frames (RGBA in, sws-converted to the
+//! codec's format); nvenc and vaapi upload internally or via hw frames
+//! later. zero-copy dmabuf handoff is a later milestone on this table
+
+use std::path::Path;
+use std::sync::Once;
+
+use anyhow::{Context, Result, anyhow, bail};
+use ffmpeg_the_third as ff;
+
+use super::EncoderChoice;
+
+/// one probe row. order in [`CANDIDATES`] is the auto-probe preference:
+/// vaapi is the cross-vendor linux standard, nvenc the nvidia-only
+/// path, x265 the always-available software fallback
+struct Candidate {
+    choice: EncoderChoice,
+    codec: &'static str,
+    /// the format frames must arrive in for this codec's cpu-frame input
+    pix_fmt: ff::format::Pixel,
+}
+
+const CANDIDATES: &[Candidate] = &[
+    Candidate {
+        choice: EncoderChoice::Vaapi,
+        codec: "hevc_vaapi",
+        pix_fmt: ff::format::Pixel::NV12,
+    },
+    Candidate {
+        choice: EncoderChoice::Nvenc,
+        codec: "hevc_nvenc",
+        pix_fmt: ff::format::Pixel::NV12,
+    },
+    Candidate {
+        choice: EncoderChoice::Software,
+        codec: "libx265",
+        pix_fmt: ff::format::Pixel::YUV420P,
+    },
+];
+
+/// codec-specific open options. x265 gets the fast preset (screen
+/// content, latency over size, same reasoning as PNG's fast level) and
+/// its logger silenced; the hardware encoders keep their defaults
+fn codec_options(codec: &'static str) -> ff::Dictionary {
+    let mut opts = ff::Dictionary::new();
+    if codec == "libx265" {
+        opts.set("preset", "fast");
+        opts.set("x265-params", "log-level=error");
+    }
+    opts
+}
+
+fn init_ffmpeg() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        ff::init().expect("ffmpeg init");
+        // route ffmpeg's own logging below the noise floor; codec errors
+        // still surface through Result values
+        ff::log::set_level(ff::log::Level::Error);
+    });
+}
+
+/// open a codec standalone and encode one black frame, without touching
+/// the real muxer. "codec is listed" alone is insufficient (vaapi on an
+/// nvidia-only box lists but fails), and a probe frame catches codecs
+/// that open but reject the first encode
+fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
+    let codec = ff::encoder::find_by_name(c.codec)
+        .ok_or_else(|| anyhow!("codec {} not present in this ffmpeg build", c.codec))?;
+    let mut enc = ff::codec::Context::new_with_codec(codec)
+        .encoder()
+        .video()?;
+    enc.set_width(width);
+    enc.set_height(height);
+    enc.set_format(c.pix_fmt);
+    enc.set_time_base(ff::Rational(1, fps as i32));
+    enc.set_frame_rate(Some(ff::Rational(fps as i32, 1)));
+    let mut opened = enc
+        .open_with(codec_options(c.codec))
+        .with_context(|| format!("{} failed to open", c.codec))?;
+    let mut frame = ff::frame::Video::new(c.pix_fmt, width, height);
+    frame.set_pts(Some(0));
+    opened
+        .send_frame(&frame)
+        .with_context(|| format!("{} rejected a probe frame", c.codec))?;
+    // don't drain: the throwaway context drops here; the real encoder is
+    // opened fresh so the probe frame never reaches the output
+    Ok(())
+}
+
+/// run the probe over the candidate rows and return the first that
+/// works. auto walks the whole table; an explicit choice probes only
+/// its own row, so its real failure reason surfaces instead of a
+/// silent substitute
+fn select(choice: EncoderChoice, width: u32, height: u32, fps: u32) -> Result<&'static Candidate> {
+    init_ffmpeg();
+    let candidates: Vec<&'static Candidate> = match choice {
+        EncoderChoice::Auto => CANDIDATES.iter().collect(),
+        _ => CANDIDATES.iter().filter(|c| c.choice == choice).collect(),
+    };
+    let mut failures: Vec<String> = Vec::new();
+    for c in candidates {
+        match probe(c, width, height, fps) {
+            Ok(()) => {
+                if !failures.is_empty() {
+                    tracing::debug!(skipped = failures.join("; "), "encoder probe");
+                }
+                if choice == EncoderChoice::Auto && c.choice == EncoderChoice::Software {
+                    // a machine with a working hardware encoder shouldn't
+                    // silently burn cpu; make misconfiguration visible
+                    eprintln!("yip: hardware encoders unavailable, using software x265");
+                }
+                return Ok(c);
+            }
+            Err(e) => failures.push(format!("{}: {e:#}", c.codec)),
+        }
+    }
+    bail!("no encoder available: {}", failures.join("; "));
+}
+
+/// probe-only entry for callers that want to know what would be used
+/// before any capture exists (dimensions are a nominal 1080p; the real
+/// open re-probes at the true size)
+pub fn pick(choice: EncoderChoice, fps: u32) -> Result<&'static str> {
+    select(choice, 1920, 1080, fps).map(|c| c.codec)
+}
+
+/// the opened encoder + muxer. one video stream, CFR, synthetic PTS
+/// from the frame counter
+pub struct Encoder {
+    octx: ff::format::context::Output,
+    enc: ff::encoder::Video,
+    /// reused conversion target in the codec's pixel format
+    dst_frame: ff::frame::Video,
+    /// reused RGBA source frame the converter reads from
+    src_frame: ff::frame::Video,
+    sws: ff::software::scaling::Context,
+    /// encoder time base (1/fps); packets rescale from this to the
+    /// stream's own base
+    in_time_base: ff::Rational,
+    frame_index: i64,
+    finished: bool,
+    /// resolved codec name, for the caller's messaging
+    pub codec: &'static str,
+}
+
+/// pick and open an encoder for `choice`, wire the MP4 muxer at `path`
+/// (`-` streams a fragmented MP4 to stdout), and write the header.
+/// auto probes the table in order and reports every failure if nothing
+/// opens; an explicit choice that fails is a hard error, never a
+/// silent substitute
+pub fn open(
+    choice: EncoderChoice,
+    path: &Path,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> Result<Encoder> {
+    if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        // 4:2:0 chroma halves both axes; odd dims are the caller's bug
+        // (the picker and region validation force even sizes)
+        bail!("encoder dimensions must be even, got {width}x{height}");
+    }
+
+    let c = select(choice, width, height, fps)?;
+
+    let stdout_sentinel = path.as_os_str() == crate::cli::STDOUT_SENTINEL;
+    let mut octx = if stdout_sentinel {
+        ff::format::output_as("pipe:1", "mp4").context("opening stdout as mp4")?
+    } else {
+        ff::format::output(path).with_context(|| format!("creating {}", path.display()))?
+    };
+
+    let codec = ff::encoder::find_by_name(c.codec).expect("probe found this codec");
+    let mut enc = ff::codec::Context::new_with_codec(codec)
+        .encoder()
+        .video()?;
+    enc.set_width(width);
+    enc.set_height(height);
+    enc.set_format(c.pix_fmt);
+    let in_time_base = ff::Rational(1, fps as i32);
+    enc.set_time_base(in_time_base);
+    enc.set_frame_rate(Some(ff::Rational(fps as i32, 1)));
+    // a keyframe every 2 seconds keeps seeking usable without hurting
+    // screen-content bitrate much
+    enc.set_gop(fps * 2);
+    if octx
+        .format()
+        .flags()
+        .contains(ff::format::Flags::GLOBAL_HEADER)
+    {
+        enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+    }
+    let opened = enc
+        .open_with(codec_options(c.codec))
+        .with_context(|| format!("{} failed to open", c.codec))?;
+
+    let mut stream = octx.add_stream(codec)?;
+    stream.set_parameters(ff::codec::Parameters::from(&opened));
+    stream.set_time_base(in_time_base);
+
+    if stdout_sentinel {
+        // stdout isn't seekable, so mp4's normal end-written moov can't
+        // work; fragmented mp4 keeps the pipe playable
+        let mut mux_opts = ff::Dictionary::new();
+        mux_opts.set("movflags", "+frag_keyframe+empty_moov");
+        octx.write_header_with(mux_opts)
+            .context("writing mp4 header to stdout")?;
+    } else {
+        octx.write_header().context("writing mp4 header")?;
+    }
+
+    let sws = ff::software::scaling::Context::get(
+        ff::format::Pixel::RGBA,
+        width,
+        height,
+        c.pix_fmt,
+        width,
+        height,
+        // same-size conversion: the flag only picks the colorspace path
+        ff::software::scaling::Flags::BILINEAR,
+    )
+    .context("creating RGBA color converter")?;
+
+    Ok(Encoder {
+        octx,
+        enc: opened,
+        dst_frame: ff::frame::Video::new(c.pix_fmt, width, height),
+        src_frame: ff::frame::Video::new(ff::format::Pixel::RGBA, width, height),
+        sws,
+        in_time_base,
+        frame_index: 0,
+        finished: false,
+        codec: c.codec,
+    })
+}
+
+impl Encoder {
+    pub const fn frames_pushed(&self) -> i64 {
+        self.frame_index
+    }
+
+    /// encode one RGBA frame (tightly packed, width*height*4). PTS is
+    /// synthetic from the frame counter, so pacing decisions (repeat a
+    /// frame, skip nothing) belong to the caller
+    pub fn push_rgba(&mut self, rgba: &[u8]) -> Result<()> {
+        let width = self.src_frame.width() as usize;
+        let height = self.src_frame.height() as usize;
+        let expected = width * height * 4;
+        if rgba.len() != expected {
+            bail!(
+                "frame byte count {} doesn't match {}x{} rgba ({expected})",
+                rgba.len(),
+                width,
+                height,
+            );
+        }
+        // avframe rows are padded to the frame's stride; copy row by row
+        // when they differ, in one shot when they don't
+        let stride = self.src_frame.stride(0);
+        let row = width * 4;
+        let data = self.src_frame.data_mut(0);
+        if stride == row {
+            data[..expected].copy_from_slice(rgba);
+        } else {
+            for (src_row, dst_row) in rgba.chunks_exact(row).zip(data.chunks_exact_mut(stride)) {
+                dst_row[..row].copy_from_slice(src_row);
+            }
+        }
+        self.sws
+            .run(&self.src_frame, &mut self.dst_frame)
+            .context("rgba conversion")?;
+        self.dst_frame.set_pts(Some(self.frame_index));
+        self.frame_index += 1;
+        self.enc.send_frame(&self.dst_frame).context("send_frame")?;
+        self.drain()
+    }
+
+    /// pull every packet the encoder has ready and mux it. EAGAIN means
+    /// the encoder wants more input; EOF only appears after send_eof
+    fn drain(&mut self) -> Result<()> {
+        let out_time_base = self.octx.stream(0).expect("stream 0 exists").time_base();
+        let mut packet = ff::Packet::empty();
+        loop {
+            match self.enc.receive_packet(&mut packet) {
+                Ok(()) => {
+                    packet.set_stream(0);
+                    packet.rescale_ts(self.in_time_base, out_time_base);
+                    packet
+                        .write_interleaved(&mut self.octx)
+                        .context("writing packet")?;
+                }
+                Err(ff::Error::Eof) => return Ok(()),
+                Err(ff::Error::Other {
+                    errno: libc::EAGAIN,
+                }) => return Ok(()),
+                Err(e) => return Err(anyhow!("receive_packet: {e}")),
+            }
+        }
+    }
+
+    /// flush the encoder and write the trailer. call exactly once; the
+    /// mid-stream failure policy (finalize what's muxed, exit non-zero)
+    /// runs through here too so partial files stay playable
+    pub fn finish(mut self) -> Result<()> {
+        self.finished = true;
+        self.enc.send_eof().context("send_eof")?;
+        self.drain()?;
+        self.octx.write_trailer().context("write_trailer")?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// software-encode a short synthetic clip and check the container
+    /// took shape. pins the whole open -> convert -> encode -> mux ->
+    /// trailer chain against the system ffmpeg, which is exactly the
+    /// integration that silently breaks across ffmpeg majors
+    #[test]
+    fn synthetic_clip_encodes_to_mp4() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("yip-rec-encoder-test.mp4");
+        let (w, h, fps) = (320u32, 240u32, 30u32);
+        let mut enc = open(EncoderChoice::Software, &path, w, h, fps).expect("open");
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for i in 0..(fps as usize) {
+            // moving gradient so the encoder sees real motion
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let px = (y * w as usize + x) * 4;
+                    rgba[px] = ((x + i * 4) % 256) as u8;
+                    rgba[px + 1] = ((y + i * 2) % 256) as u8;
+                    rgba[px + 2] = 64;
+                    rgba[px + 3] = 255;
+                }
+            }
+            enc.push_rgba(&rgba).expect("push");
+        }
+        assert_eq!(enc.frames_pushed(), fps as i64);
+        enc.finish().expect("finish");
+        let bytes = std::fs::read(&path).expect("read output");
+        // ISOBMFF: size box then "ftyp"
+        assert_eq!(&bytes[4..8], b"ftyp", "not an mp4");
+        assert!(bytes.len() > 4096, "suspiciously small: {}", bytes.len());
+        let _ = std::fs::remove_file(&path);
+    }
+}
