@@ -206,18 +206,17 @@ impl FrameConverter {
                 .map_err(|e| anyhow!("get_mapped_range: {e}"))?;
             let row = (self.width * 4) as usize;
             let src_stride = self.bpr as usize;
-            if src_stride == row {
-                let len = self.rgba.len();
-                self.rgba.copy_from_slice(&mapped[..len]);
-            } else {
-                for (dst, src) in self
-                    .rgba
-                    .chunks_exact_mut(row)
-                    .zip(mapped.chunks_exact(src_stride))
-                {
+            // parallel rows: the mapped staging buffer is often
+            // write-combined/uncached on the cpu, and splitting the read
+            // across cores lifts the bandwidth, same as the stitch's
+            // collect_tile
+            use rayon::prelude::*;
+            self.rgba
+                .par_chunks_exact_mut(row)
+                .zip(mapped.par_chunks_exact(src_stride))
+                .for_each(|(dst, src)| {
                     dst.copy_from_slice(&src[..row]);
-                }
-            }
+                });
         }
         self.staging.unmap();
         Ok(())

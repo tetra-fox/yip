@@ -36,8 +36,11 @@ const CANDIDATES: &[Candidate] = &[
     },
     Candidate {
         choice: EncoderChoice::Nvenc,
+        // nvenc accepts packed RGBA and converts on the gpu, which
+        // removes the single-threaded 4k swscale (~19 ms/frame) from the
+        // path entirely
         codec: "hevc_nvenc",
-        pix_fmt: ff::format::Pixel::NV12,
+        pix_fmt: ff::format::Pixel::RGBA,
     },
     Candidate {
         choice: EncoderChoice::Software,
@@ -152,11 +155,15 @@ pub fn pick(choice: EncoderChoice, fps: u32) -> Result<&'static str> {
 pub struct Encoder {
     octx: ff::format::context::Output,
     enc: ff::encoder::Video,
-    /// reused conversion target in the codec's pixel format
+    /// reused conversion target in the codec's pixel format. when the
+    /// codec takes RGBA directly this is also the frame rgba lands in
     dst_frame: ff::frame::Video,
-    /// reused RGBA source frame the converter reads from
+    /// reused RGBA source frame the converter reads from; unused when
+    /// the codec takes RGBA directly
     src_frame: ff::frame::Video,
-    sws: ff::software::scaling::Context,
+    /// `None` when the codec's input format is RGBA and no conversion
+    /// is needed
+    sws: Option<ff::software::scaling::Context>,
     /// encoder time base (1/fps); packets rescale from this to the
     /// stream's own base
     in_time_base: ff::Rational,
@@ -232,17 +239,24 @@ pub fn open(
         octx.write_header().context("writing mp4 header")?;
     }
 
-    let sws = ff::software::scaling::Context::get(
-        ff::format::Pixel::RGBA,
-        width,
-        height,
-        c.pix_fmt,
-        width,
-        height,
-        // same-size conversion: the flag only picks the colorspace path
-        ff::software::scaling::Flags::BILINEAR,
-    )
-    .context("creating RGBA color converter")?;
+    let sws = if c.pix_fmt == ff::format::Pixel::RGBA {
+        None
+    } else {
+        Some(
+            ff::software::scaling::Context::get(
+                ff::format::Pixel::RGBA,
+                width,
+                height,
+                c.pix_fmt,
+                width,
+                height,
+                // same-size conversion: the flag only picks the
+                // colorspace path
+                ff::software::scaling::Flags::BILINEAR,
+            )
+            .context("creating RGBA color converter")?,
+        )
+    };
 
     Ok(Encoder {
         octx,
@@ -277,21 +291,29 @@ impl Encoder {
                 height,
             );
         }
-        // avframe rows are padded to the frame's stride; copy row by row
-        // when they differ, in one shot when they don't
-        let stride = self.src_frame.stride(0);
-        let row = width * 4;
-        let data = self.src_frame.data_mut(0);
-        if stride == row {
-            data[..expected].copy_from_slice(rgba);
+        // rgba lands directly in dst_frame when the codec eats RGBA;
+        // otherwise in src_frame for the swscale conversion
+        let into = if self.sws.is_some() {
+            &mut self.src_frame
         } else {
-            for (src_row, dst_row) in rgba.chunks_exact(row).zip(data.chunks_exact_mut(stride)) {
+            &mut self.dst_frame
+        };
+        // avframe rows are padded to the frame's stride. parallel rows:
+        // 33 MB per 4k frame lands here every tick, and a single core
+        // doesn't keep up at 60fps
+        let stride = into.stride(0);
+        let row = width * 4;
+        let data = into.data_mut(0);
+        use rayon::prelude::*;
+        rgba.par_chunks_exact(row)
+            .zip(data.par_chunks_exact_mut(stride))
+            .for_each(|(src_row, dst_row)| {
                 dst_row[..row].copy_from_slice(src_row);
-            }
+            });
+        if let Some(sws) = self.sws.as_mut() {
+            sws.run(&self.src_frame, &mut self.dst_frame)
+                .context("rgba conversion")?;
         }
-        self.sws
-            .run(&self.src_frame, &mut self.dst_frame)
-            .context("rgba conversion")?;
         self.dst_frame.set_pts(Some(self.frame_index));
         self.frame_index += 1;
         self.enc.send_frame(&self.dst_frame).context("send_frame")?;
