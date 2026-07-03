@@ -168,6 +168,7 @@ pub(crate) fn run(
     tooltip_space: crate::cli::CoordinateSpace,
     initial_mode: PickerMode,
     capturer_toplevels: Vec<ToplevelInfo>,
+    presentation: crate::picker::PresentationMode,
 ) -> Result<Option<crate::picker::Picked>> {
     // enumerate toplevels on a worker thread so it overlaps the picker's
     // wayland connect / globals bind / configure roundtrips. joined just
@@ -347,6 +348,7 @@ pub(crate) fn run(
         toplevels,
         tooltip_space,
         initial_mode,
+        presentation,
     )
     .context("create_picker_state")?;
     if let Some(vp) = state.virtual_pointer.clone() {

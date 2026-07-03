@@ -3,8 +3,8 @@ use crate::capture::OutputCapture;
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-    Corners, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState, Tween,
-    Uniforms,
+    Corners, DragClamp, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState,
+    PresentationMode, Tween, Uniforms,
 };
 use crate::stitch::{ensure_alloc_fits, intended_output};
 
@@ -59,6 +59,23 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
                 return PickerOutcome::Continue;
             };
             state.drag_start = Some(vd);
+            if state.presentation == PresentationMode::Recording {
+                // the drag clamps to the mouse-down monitor: a recording
+                // region can't cross seams (one encoder, one coordinate
+                // system), so the constraint is visible from the start
+                state.drag_clamp = state
+                    .placements
+                    .iter()
+                    .find(|p| {
+                        let (x, y, w, h) = p.logical_rect();
+                        vd.0 >= x && vd.0 < x + w && vd.1 >= y && vd.1 < y + h
+                    })
+                    .map(|p| DragClamp {
+                        rect: p.logical_rect(),
+                        rx: p.physical_per_logical().0,
+                        ry: p.physical_per_logical().1,
+                    });
+            }
             update_uniforms_and_redraw(state);
             PickerOutcome::Continue
         }
@@ -97,6 +114,17 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
                         state.drag_start = None;
                         update_uniforms_and_redraw(state);
                         return PickerOutcome::Continue;
+                    }
+                    // encoder minimum: treat a sub-16px-physical drag
+                    // like a misclick, keeping the picker open
+                    if let Some(c) = state.drag_clamp {
+                        let w = ((b.0 - a.0).abs() * c.rx).round();
+                        let h = ((b.1 - a.1).abs() * c.ry).round();
+                        if w < 16.0 || h < 16.0 {
+                            state.drag_start = None;
+                            update_uniforms_and_redraw(state);
+                            return PickerOutcome::Continue;
+                        }
                     }
                     let Some(out) = intended_output(&state.placements, a, b) else {
                         state.drag_start = None;
@@ -159,6 +187,10 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             PickerOutcome::Continue
         }
         PickerInput::PointerScroll { delta_steps } => {
+            // no magnifier in the recording presentation, nothing to zoom
+            if state.presentation == PresentationMode::Recording {
+                return PickerOutcome::Continue;
+            }
             // wheel-up (delta>0) zooms in (fewer source pixels). step of 2
             // keeps the viewport odd so the center pixel stays well-defined
             let step = -delta_steps * 2;
@@ -267,7 +299,7 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
         let placement = &state.placements[win.placement_index];
         let sel = corners.and_then(|(a, b)| local_uv_for_selection(a, b, placement));
 
-        let mut uniforms = Uniforms::empty(pixel_size);
+        let mut uniforms = Uniforms::empty(pixel_size, state.presentation);
         if let Some(sel) = sel {
             uniforms.selection_min = [sel.min_uv.0, sel.min_uv.1];
             uniforms.selection_max = [sel.max_uv.0, sel.max_uv.1];
@@ -284,7 +316,9 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
                 &state.placements,
                 state.tooltip_space,
             );
-            fill_magnifier(&mut uniforms, cv, placement, pixel_size, magnifier_viewport);
+            if state.presentation == PresentationMode::Screenshot {
+                fill_magnifier(&mut uniforms, cv, placement, pixel_size, magnifier_viewport);
+            }
         }
         if win.last_uniforms == Some(uniforms) {
             continue;
@@ -515,6 +549,12 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
             }
         }
         PickerKey::Space => {
+            // recording is region-only in v1: window rects move and
+            // resize mid-recording, which a fixed-size encoder can't
+            // follow
+            if state.presentation == PresentationMode::Recording {
+                return PickerOutcome::Continue;
+            }
             // toggle window-mode. first entry on a backend without a
             // toplevel source prints a hint, then falls back to per-monitor
             // selection. Space is a no-op in Display mode (-D)

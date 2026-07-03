@@ -10,6 +10,7 @@ use crate::capture::{OutputCapture, ToplevelInfo, WindowHandles};
 use crate::cli::CoordinateSpace;
 use crate::gpu::Prewarmed;
 use crate::picker::render::PickerMode;
+pub(crate) use crate::picker::render::PresentationMode;
 use crate::stitch::Stitch;
 
 pub(crate) mod app;
@@ -64,6 +65,7 @@ pub(crate) fn pick(
     tooltip_space: CoordinateSpace,
     initial_mode: InitialMode,
     toplevels: Vec<ToplevelInfo>,
+    presentation: PresentationMode,
 ) -> Result<Option<Picked>> {
     if captures.is_empty() {
         bail!("no captures supplied to picker");
@@ -76,11 +78,19 @@ pub(crate) fn pick(
             tooltip_space,
             initial_mode.into(),
             toplevels,
+            presentation,
         )
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (captures, warmed, tooltip_space, initial_mode, toplevels);
+        let _ = (
+            captures,
+            warmed,
+            tooltip_space,
+            initial_mode,
+            toplevels,
+            presentation,
+        );
         bail!("picker not yet implemented on this platform");
     }
 }

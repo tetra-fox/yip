@@ -245,6 +245,41 @@ pub(crate) fn upload_screenshots(
         let source = std::mem::replace(&mut placement.source, OutputSource::Shm(Vec::new()));
         let view = match source {
             OutputSource::Shm(rgba) => {
+                // the recording picker supplies placements with no pixels
+                // (there is no capture; the overlay is transparent). bind
+                // a 1x1 transparent texture so the shared bind-group
+                // layout is satisfied; the shader never shows it
+                if rgba.is_empty() {
+                    let texture = rgba8_texture(
+                        device,
+                        "screenshot-dummy",
+                        1,
+                        1,
+                        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    );
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &[0u8; 4],
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(4),
+                            rows_per_image: Some(1),
+                        },
+                        wgpu::Extent3d {
+                            width: 1,
+                            height: 1,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
+                    placements_out.push(placement);
+                    continue;
+                }
                 let texture = rgba8_texture(
                     device,
                     "screenshot",

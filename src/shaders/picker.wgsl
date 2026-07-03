@@ -42,6 +42,12 @@ struct Uniforms {
     // cursor in screenshot-texture pixel coords. floor() of this is the
     // center texel. we offset out from there per magnifier cell
     magnifier_cursor_px: vec2<f32>,
+    // 0 = screenshot picker (frozen capture background, dim outside the
+    // selection), 1 = recording picker (transparent glass, no magnifier)
+    presentation_mode: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0) var t: texture_2d<f32>;
@@ -294,8 +300,13 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let color = textureSample(t, s, in.uv);
-    let dim = vec4<f32>(color.rgb * DIM_FACTOR, 1.0);
+    let sampled = textureSample(t, s, in.uv);
+    // recording presentation renders transparent glass instead of the
+    // frozen capture, with nothing dimmed. the sample still runs so
+    // control flow stays uniform; recording binds a 1x1 dummy texture
+    let rec = u.presentation_mode == 1u;
+    let color = select(sampled, vec4<f32>(0.0), rec);
+    let dim = select(vec4<f32>(sampled.rgb * DIM_FACTOR, 1.0), vec4<f32>(0.0), rec);
     var base: vec4<f32>;
     if u.has_selection == 0u {
         base = dim;
@@ -338,6 +349,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if tt.a != 0.0 {
         // straight over composite (TEXT_COLOR is opaque, TOOLTIP_BG is 0.85)
         over = vec4<f32>(mix(base.rgb, tt.rgb, tt.a), 1.0);
+    }
+    // no magnifier over transparent glass: it would zoom the dummy texture
+    if rec {
+        return over;
     }
     let mag = magnifier_color(in.uv);
     if mag.a == 0.0 {
