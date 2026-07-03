@@ -446,6 +446,23 @@ cleanly onto our existing `run()` + main-loop shape.
 
 ## Screen recording (region + fullscreen → H.265 MP4)
 
+**Status: shipped 2026-07-03** (commits `96b5836..51cc847`). The design
+below was implemented as written, with these deviations:
+
+- `--duration N` was added as a scripting stop condition (not in the
+  original CLI surface).
+- Frames reach every encoder as CPU RGBA in v1 (readback + parallel
+  copies; nvenc takes RGBA directly, x265 goes through swscale). The
+  dmabuf/hwframe zero-copy handoff remains future work; measured, the
+  CPU path holds 4k60 (299 captured of 300 encoded).
+- Esc during fullscreen recording is impossible as designed: a wayland
+  client without keyboard focus cannot observe keys, and an exclusive
+  grab would steal the keyboard mid-recording. The overlay hint says
+  Ctrl-C instead; in region mode Esc works after clicking the panel
+  (keyboard on-demand).
+- The recording summary reports encoded vs captured frame counts so an
+  under-capturing session is visible without frame forensics.
+
 **Trigger:** any time. User-driven feature; sometimes wants little demo
 videos instead of still screenshots.
 

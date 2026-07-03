@@ -12,6 +12,7 @@ a screen capture utility that uses your graphics processor for graphics work. se
 - **fractional-scale aware** - samples at native resolution on HiDPI panels even at non-integer scales (1.25×, 1.5×, 1.666×); falls back to integer scaling on systems that don't expose it
 - **multi-destination output** - write to a file, pipe to stdout (`-o -` or just a redirect), copy to clipboard (`-c`), or any combination at once.
 - **cross-platform-ready** - capture and picker windowing sit behind traits with cfg-gated backends; daemon IPC sits behind a swappable transport module (unix socket today, named pipe someday). the windows backends themselves are unwritten.
+- **screen recording** - `yip rec` captures a region or monitor to H.265 MP4 at a locked 60fps. same transparent picker flow (drag a region on the live desktop), hardware encode via nvenc or vaapi with software x265 fallback, border + control-panel chrome that never lands in the frames
 - **so, so many runtime optimizations** - glibc heap tuned to recycle the 96 MB output buffer, hardware crc32 + zlib-rs deflate in [our mtpng fork](https://github.com/tetra-fox/mtpng), pooled wgpu staging, region-filtered captures, fast paths that skip wgpu entirely when there's nothing to stitch. ~80 ms full-desktop on 3×4K. see [OPTIMIZATIONS.md](OPTIMIZATIONS.md).
 
 ## install
@@ -63,6 +64,11 @@ yip -i -o snap.webp -q 80                # region picker -> lossy WebP at qualit
 yip -i -o snap.avif                      # region picker -> AVIF (encoding inferred from extension)
 yip --include-cursor -c                  # all displays, OS cursor included
 yip daemon                               # start the daemon for warm cold-start
+
+yip rec -o demo.mp4                      # drag a region on the live desktop, record it
+yip rec -d 0 -o demo.mp4                 # record display 0 until ctrl-c (or the stop button)
+yip rec --fullscreen -o demo.mp4         # record the monitor under the cursor
+yip rec -r "100,100 800x600" -o demo.mp4 --duration 10   # scripted region recording
 ```
 
 at least one destination (`-o`, `-c`, or a piped/redirected stdout) is required - running with no destination at an interactive terminal is an error.
