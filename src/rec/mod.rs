@@ -7,15 +7,18 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
+#[cfg(not(target_os = "linux"))]
+use anyhow::bail;
 use clap::Parser;
 
 use crate::cli::{DisplaySelector, Region, resolve_output_path};
 
-// Encoder itself is exercised by its tests; the capture loop wires it
-// into run() in the next milestone
-#[allow(dead_code)]
 pub(crate) mod encoder;
+#[cfg(target_os = "linux")]
+mod frames;
+#[cfg(target_os = "linux")]
+mod record;
 
 /// encoder selection for `--encoder`. auto probes vaapi -> nvenc ->
 /// software and takes the first whose codec actually opens; an explicit
@@ -89,6 +92,13 @@ pub struct RecCli {
     #[arg(long)]
     pub no_cursor: bool,
 
+    /// stop after this many seconds of output
+    ///
+    /// a scripting convenience; interactive stops (Esc, the stop
+    /// button) come with the recording UI
+    #[arg(long, value_name = "SECONDS")]
+    pub duration: Option<u32>,
+
     /// verbosity: -v info, -vv debug, -vvv trace (default warn)
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     pub verbose: u8,
@@ -136,12 +146,15 @@ pub fn run(args: &[String]) -> Result<()> {
         RecCli::parse_from(std::iter::once(String::from("yip rec")).chain(args.iter().cloned()));
     crate::log::init(rec.verbose);
     rec.output = resolve_output_path(&rec.output)?;
-    let target = rec.target();
-    tracing::debug!(?target, output = %rec.output.display(), fps = rec.fps, "rec request");
-    // milestone state: the encoder stack is real, capture isn't wired in
-    // yet. probe now so the command already reports what it would use
-    let codec = encoder::pick(rec.encoder, rec.fps)?;
-    bail!("recording is under construction; capture isn't wired yet (would encode with {codec})");
+    tracing::debug!(target = ?rec.target(), output = %rec.output.display(), fps = rec.fps, "rec request");
+    #[cfg(target_os = "linux")]
+    {
+        record::record(&rec)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        bail!("recording is not implemented on this platform yet");
+    }
 }
 
 #[cfg(test)]

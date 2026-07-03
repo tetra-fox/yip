@@ -102,6 +102,20 @@ fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
 /// silent substitute
 fn select(choice: EncoderChoice, width: u32, height: u32, fps: u32) -> Result<&'static Candidate> {
     init_ffmpeg();
+    // probe failures are flow control, not news; without this, a probed
+    // codec that can't open (vaapi on nvidia) spams its error to stderr
+    ff::log::set_level(ff::log::Level::Quiet);
+    let result = select_inner(choice, width, height, fps);
+    ff::log::set_level(ff::log::Level::Error);
+    result
+}
+
+fn select_inner(
+    choice: EncoderChoice,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> Result<&'static Candidate> {
     let candidates: Vec<&'static Candidate> = match choice {
         EncoderChoice::Auto => CANDIDATES.iter().collect(),
         _ => CANDIDATES.iter().filter(|c| c.choice == choice).collect(),

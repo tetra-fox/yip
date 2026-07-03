@@ -285,6 +285,36 @@ impl FromStr for DisplaySelector {
     }
 }
 
+impl DisplaySelector {
+    /// resolve against the backend's `ready_outputs()` list, returning
+    /// the 0-based index downstream code wants. errors on an unknown
+    /// name or out-of-range index. shared by the screenshot planner and
+    /// the recording front-end
+    pub fn resolve(&self, outputs: &[OutputInfo]) -> Result<usize> {
+        match self {
+            Self::Index(i) => {
+                if *i >= outputs.len() {
+                    bail!(
+                        "display index {i} out of range: {} display(s) available. \
+                         run `yip --list-displays` to see them",
+                        outputs.len(),
+                    );
+                }
+                Ok(*i)
+            }
+            Self::Name(name) => outputs
+                .iter()
+                .position(|o| o.name.as_deref() == Some(name.as_str()))
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no display named {name:?}. run `yip --list-displays` to \
+                         see available displays"
+                    )
+                }),
+        }
+    }
+}
+
 /// supported output image encodings. PNG is the default and uses the
 /// streaming mtpng path; the rest go through the buffered encoder
 /// dispatch in [`crate::image`]. every variant is present regardless of
@@ -363,29 +393,10 @@ impl Cli {
     /// display or passed an out-of-range index. `Ok(None)` for "no -d
     /// flag, capture all displays stitched"
     pub fn display_index(&self, outputs: &[OutputInfo]) -> Result<Option<usize>> {
-        match &self.display {
-            None => Ok(None),
-            Some(DisplaySelector::Index(i)) => {
-                if *i >= outputs.len() {
-                    bail!(
-                        "display index {i} out of range: {} display(s) available. \
-                         run `yip --list-displays` to see them",
-                        outputs.len(),
-                    );
-                }
-                Ok(Some(*i))
-            }
-            Some(DisplaySelector::Name(name)) => outputs
-                .iter()
-                .position(|o| o.name.as_deref() == Some(name))
-                .map(Some)
-                .ok_or_else(|| {
-                    anyhow!(
-                        "no display named {name:?}. run `yip --list-displays` to \
-                         see available displays"
-                    )
-                }),
-        }
+        self.display
+            .as_ref()
+            .map(|sel| sel.resolve(outputs))
+            .transpose()
     }
 
     /// resolve the effective encoding: explicit -e wins, else infer from

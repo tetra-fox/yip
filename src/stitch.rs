@@ -77,11 +77,11 @@ impl Stitch {
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
-struct StitchUniforms {
+pub(crate) struct StitchUniforms {
     /// (clip_x_left, clip_y_top, clip_x_right, clip_y_bottom)
-    dst_clip: [f32; 4],
+    pub(crate) dst_clip: [f32; 4],
     /// (u_left, v_top, u_right, v_bottom) in 0..1
-    src_uv: [f32; 4],
+    pub(crate) src_uv: [f32; 4],
 }
 
 /// GPU resources every stitch path needs: the shared bind-group +
@@ -380,7 +380,7 @@ fn blit_y_flip(
 /// allocate a 2D Rgba8UnormSrgb texture, for both source screenshots
 /// (TEXTURE_BINDING | COPY_DST) and stitch destinations (RENDER_ATTACHMENT
 /// | COPY_SRC)
-fn rgba8_texture(
+pub(crate) fn rgba8_texture(
     device: &wgpu::Device,
     label: &str,
     width: u32,

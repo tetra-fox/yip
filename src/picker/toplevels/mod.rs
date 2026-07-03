@@ -7,6 +7,9 @@ use anyhow::Result;
 #[cfg(target_os = "linux")]
 mod hyprland;
 
+#[cfg(all(target_os = "linux", feature = "rec"))]
+pub(crate) use hyprland::cursor_pos;
+
 /// one window's footprint in compositor VD (logical) pixels
 #[derive(Clone, Debug)]
 pub(crate) struct WindowRect {
