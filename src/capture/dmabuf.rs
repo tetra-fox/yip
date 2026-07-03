@@ -55,6 +55,24 @@ pub struct DmabufHandle {
     pub modifier: u64,
 }
 
+impl DmabufHandle {
+    /// dup the fd into an independent handle for the same memory.
+    /// recording imports the same buffer once per frame (each import's
+    /// layout acquire is what makes a foreign process's newest write
+    /// visible), and every import consumes a handle
+    pub fn try_clone(&self) -> Result<Self> {
+        Ok(Self {
+            fd: self.fd.try_clone().context("dup dmabuf fd")?,
+            width: self.width,
+            height: self.height,
+            stride: self.stride,
+            offset: self.offset,
+            fourcc: self.fourcc,
+            modifier: self.modifier,
+        })
+    }
+}
+
 impl std::fmt::Debug for DmabufHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DmabufHandle")

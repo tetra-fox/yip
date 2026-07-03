@@ -1,9 +1,17 @@
-//! per-tick frame conversion for recording: the stream's two dmabuf
-//! buffers are imported into wgpu once, and each tick renders the
-//! newest one through the stitch pipeline into an RGBA target and
-//! reads it back. the render pass is where the byte reorder (BGRA
-//! sources) and the y-flip happen, so the cpu never touches a pixel
-//! until the converted frame lands in the reused output buffer
+//! per-tick frame conversion for recording: each tick imports the
+//! newest stream buffer into wgpu, renders it through the stitch
+//! pipeline into an RGBA target, and reads it back. the render pass is
+//! where the byte reorder (BGRA sources) and the y-flip happen, so the
+//! cpu never touches a pixel until the converted frame lands in the
+//! reused output buffer.
+//!
+//! the import is deliberately per frame, not once at startup: a fresh
+//! VkImage gets a fresh layout acquire, which is what makes the
+//! compositor's newest write to the shared memory visible to sampling.
+//! importing once and sampling repeatedly freezes on the first frame,
+//! because from wgpu's view nothing ever writes the texture again, so
+//! no barrier is ever emitted for the foreign writes. the import costs
+//! well under a millisecond against a 16.6 ms frame budget
 
 use anyhow::{Context as _, Result, anyhow};
 use wgpu::util::DeviceExt;
@@ -17,8 +25,13 @@ pub struct FrameConverter {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
-    /// per buffer, indexed [buffer][y_invert as usize]
-    bind_groups: [[wgpu::BindGroup; 2]; STREAM_BUFFERS],
+    sampler: wgpu::Sampler,
+    bind_group_layout: wgpu::BindGroupLayout,
+    /// import descriptions for the stream's buffers; each convert dups
+    /// the fd for its per-frame import
+    sources: [DmabufHandle; STREAM_BUFFERS],
+    /// uniform buffers indexed by y_invert
+    uniforms: [wgpu::Buffer; 2],
     target: wgpu::Texture,
     staging: wgpu::Buffer,
     /// wgpu row alignment padding in the staging buffer
@@ -37,7 +50,7 @@ impl FrameConverter {
         handles: [DmabufHandle; STREAM_BUFFERS],
         width: u32,
         height: u32,
-    ) -> Result<Self> {
+    ) -> Self {
         let device = warmed.device.clone();
         let queue = warmed.queue.clone();
         let res = warmed.stitch_resources.clone();
@@ -59,36 +72,6 @@ impl FrameConverter {
         };
         let uniforms = [uniform(false), uniform(true)];
 
-        let mut bind_groups: Vec<[wgpu::BindGroup; 2]> = Vec::with_capacity(STREAM_BUFFERS);
-        for (i, handle) in handles.into_iter().enumerate() {
-            let texture = import_to_wgpu(&device, handle, "rec-capture")
-                .with_context(|| format!("importing stream buffer {i}"))?;
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bg = |uni: &wgpu::Buffer| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("rec-frame-bg"),
-                    layout: &res.bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&res.stitch_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: uni.as_entire_binding(),
-                        },
-                    ],
-                })
-            };
-            bind_groups.push([bg(&uniforms[0]), bg(&uniforms[1])]);
-            // the imported texture stays alive through the bind groups'
-            // view reference; no separate owner needed
-        }
-
         let target = rgba8_texture(
             &device,
             "rec-frame-target",
@@ -104,26 +87,54 @@ impl FrameConverter {
             mapped_at_creation: false,
         });
 
-        Ok(Self {
+        Self {
             device,
             queue,
             pipeline: res.stitch_pipeline,
-            bind_groups: bind_groups
-                .try_into()
-                .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS groups")),
+            sampler: res.stitch_sampler,
+            bind_group_layout: res.bind_group_layout,
+            sources: handles,
+            uniforms,
             target,
             staging,
             bpr,
             width,
             height,
             rgba: vec![0u8; (width * height * 4) as usize],
-        })
+        }
     }
 
     /// render stream buffer `index` into the RGBA target and read it
     /// back into `self.rgba`. synchronous: when this returns, the gpu is
     /// done with the source buffer and it's safe to re-arm
     pub fn convert(&mut self, index: usize, y_invert: bool) -> Result<()> {
+        // fresh import per frame; see the module doc for why once-only
+        // import freezes on the first frame
+        let texture = import_to_wgpu(
+            &self.device,
+            self.sources[index].try_clone()?,
+            "rec-capture",
+        )
+        .with_context(|| format!("importing stream buffer {index}"))?;
+        let src_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rec-frame-bg"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&src_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.uniforms[usize::from(y_invert)].as_entire_binding(),
+                },
+            ],
+        });
         let view = self
             .target
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -149,7 +160,7 @@ impl FrameConverter {
                 multiview_mask: None,
             });
             rpass.set_pipeline(&self.pipeline);
-            rpass.set_bind_group(0, &self.bind_groups[index][usize::from(y_invert)], &[]);
+            rpass.set_bind_group(0, &bind_group, &[]);
             rpass.draw(0..4, 0..1);
         }
         encoder.copy_texture_to_buffer(
