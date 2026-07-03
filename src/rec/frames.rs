@@ -21,6 +21,17 @@ use crate::capture::wayland::stream::STREAM_BUFFERS;
 use crate::gpu::Prewarmed;
 use crate::stitch::{StitchUniforms, rgba8_texture};
 
+/// a sub-rect of the source buffer, in physical pixels. the recording
+/// region path crops at conversion time so the encoder only ever sees
+/// region-sized frames
+#[derive(Copy, Clone, Debug)]
+pub struct Crop {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
 pub struct FrameConverter {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -45,28 +56,49 @@ pub struct FrameConverter {
 }
 
 impl FrameConverter {
+    /// `src_size` is the stream buffer's full dimensions; `crop` selects
+    /// the sub-rect that becomes the output frame (`None` = whole buffer)
     pub fn new(
         warmed: &Prewarmed,
         handles: [DmabufHandle; STREAM_BUFFERS],
-        width: u32,
-        height: u32,
+        src_size: (u32, u32),
+        crop: Option<Crop>,
     ) -> Self {
         let device = warmed.device.clone();
         let queue = warmed.queue.clone();
         let res = warmed.stitch_resources.clone();
 
-        let full_quad = |y_invert: bool| StitchUniforms {
-            dst_clip: [-1.0, 1.0, 1.0, -1.0],
-            src_uv: if y_invert {
-                [0.0, 1.0, 1.0, 0.0]
+        let (src_w, src_h) = (src_size.0 as f32, src_size.1 as f32);
+        let crop = crop.unwrap_or(Crop {
+            x: 0,
+            y: 0,
+            w: src_size.0,
+            h: src_size.1,
+        });
+        let (width, height) = (crop.w, crop.h);
+        // the crop's rows in an unflipped buffer are y..y+h top-down; in
+        // a y-inverted buffer the same screen rows live at
+        // (src_h - y - h)..(src_h - y), and sampling walks them bottom-up
+        let quad = |y_invert: bool| {
+            let u0 = crop.x as f32 / src_w;
+            let u1 = (crop.x + crop.w) as f32 / src_w;
+            let (v_top, v_bottom) = if y_invert {
+                (
+                    (src_size.1 - crop.y) as f32 / src_h,
+                    (src_size.1 - crop.y - crop.h) as f32 / src_h,
+                )
             } else {
-                [0.0, 0.0, 1.0, 1.0]
-            },
+                (crop.y as f32 / src_h, (crop.y + crop.h) as f32 / src_h)
+            };
+            StitchUniforms {
+                dst_clip: [-1.0, 1.0, 1.0, -1.0],
+                src_uv: [u0, v_top, u1, v_bottom],
+            }
         };
         let uniform = |y_invert: bool| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("rec-frame-uniforms"),
-                contents: bytemuck::cast_slice(&[full_quad(y_invert)]),
+                contents: bytemuck::cast_slice(&[quad(y_invert)]),
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         };
