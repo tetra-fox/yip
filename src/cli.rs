@@ -172,8 +172,9 @@ pub struct Cli {
     /// composite the OS cursor onto the captured frame
     ///
     /// off by default; the picker draws its own UI and the OS cursor is
-    /// rarely what you want in a screenshot. uses the protocol's
-    /// `paint_cursors` option (`ext-image-copy-capture-v1`)
+    /// rarely what you want in a screenshot. uses the capture protocol's
+    /// cursor option (`paint_cursors` on ext-image-copy-capture-v1,
+    /// `overlay_cursor` on hyprland-toplevel-export-v1)
     #[arg(long)]
     pub include_cursor: bool,
 

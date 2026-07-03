@@ -116,7 +116,8 @@ fn write_picture(
 /// raise the malloc->mmap cutoff so the daemon's repeating ~96 MB output
 /// buffer recycles through the sbrk heap. without this, glibc's default
 /// mmap threshold munmaps each freed output Vec and mmaps the next,
-/// costing ~12 ms per bare full-desktop request. raising M_TRIM_THRESHOLD
+/// costing ~80 ms per bare full-desktop request (measured 2026-07-02,
+/// 171 -> 88 ms). raising M_TRIM_THRESHOLD
 /// too keeps glibc from returning the pages to the OS between requests.
 /// the daemon's one-big-buffer alloc/free shape doesn't fragment under
 /// the tuned thresholds. musl exposes `mallopt` as a no-op, so this is
