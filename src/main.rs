@@ -68,7 +68,7 @@
 // the struct itself is only read; &mut matches the event loop's ownership
 #![allow(clippy::needless_pass_by_ref_mut)]
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::Parser;
 
 mod capture;
@@ -82,6 +82,8 @@ mod picker;
 mod pipeline;
 mod plan;
 mod prof;
+#[cfg(feature = "rec")]
+mod rec;
 mod stitch;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
@@ -131,6 +133,20 @@ fn main() -> Result<()> {
             return clipboard::serve();
         }
     }
+    // `yip rec`: recording lives in its own flag namespace and process
+    if argv.len() >= 2 && argv[1] == "rec" {
+        #[cfg(feature = "rec")]
+        {
+            return rec::run(&argv[2..]);
+        }
+        #[cfg(not(feature = "rec"))]
+        {
+            bail!(
+                "recording not compiled in (this is a --no-default-features \
+                 build; rebuild with the `rec` feature)"
+            );
+        }
+    }
 
     let mut cli = Cli::parse_from(argv);
     if cli.version {
@@ -165,23 +181,10 @@ fn main() -> Result<()> {
              -c to copy to the clipboard, or pipe stdout (e.g. `yip > foo.png`)."
         );
     }
-    // expand strftime in the output path (`snap-%Y%m%d-%H%M%S.png`) so
-    // hotkey users get timestamped filenames without a shell wrapper. `%`
-    // not followed by a valid spec -> jiff Err, surfaced instead of a
-    // corrupted path
+    // expand strftime (`snap-%Y%m%d-%H%M%S.png`) and resolve to absolute
+    // so the daemon (different cwd) finds the file
     if let Some(p) = cli.output_file_path() {
-        let p_str = p.to_string_lossy();
-        if p_str.contains('%') {
-            let template = p_str.into_owned();
-            let now = jiff::Zoned::now();
-            let formatted = jiff::fmt::strtime::format(&template, &now)
-                .with_context(|| format!("expanding strftime in output path {template:?}"))?;
-            cli.output = Some(std::path::PathBuf::from(formatted));
-        }
-    }
-    // resolve to absolute so the daemon (different cwd) finds the file
-    if let Some(p) = cli.output_file_path() {
-        cli.output = Some(std::path::absolute(p).context("resolving output path")?);
+        cli.output = Some(cli::resolve_output_path(p)?);
     }
     if let Some(code) = daemon::client::try_dispatch(&cli)? {
         std::process::exit(code);
