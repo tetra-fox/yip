@@ -19,7 +19,7 @@ use crate::capture::wayland::WaylandCapturer;
 use crate::capture::{Capturer, OutputInfo};
 use crate::gpu;
 
-use super::frames::FrameConverter;
+use super::frames::{Crop, FrameConverter};
 use super::{RecCli, RecTarget, encoder};
 
 /// set from the signal handler; a plain atomic store is
@@ -41,31 +41,83 @@ fn install_stop_handler() {
     }
 }
 
-/// which monitor to record. picker and region targets land in the next
-/// milestone; they need the recording picker UI
-fn resolve_output(target: &RecTarget, outputs: &[OutputInfo]) -> Result<OutputInfo> {
+/// which monitor to record, plus the logical region within it when the
+/// target is a rect. the picker target lands with the recording UI
+struct ResolvedTarget {
+    output: OutputInfo,
+    /// global logical coords, guaranteed inside `output`
+    region: Option<crate::cli::Region>,
+}
+
+fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<ResolvedTarget> {
+    let monitor_under_cursor = || -> Result<OutputInfo> {
+        let (x, y) = crate::picker::toplevels::cursor_pos()?;
+        outputs
+            .iter()
+            .find(|o| {
+                x >= f64::from(o.logical_x)
+                    && x < f64::from(o.logical_x + o.logical_width)
+                    && y >= f64::from(o.logical_y)
+                    && y < f64::from(o.logical_y + o.logical_height)
+            })
+            .cloned()
+            .with_context(|| format!("no monitor contains the cursor at {x},{y}"))
+    };
     match target {
-        RecTarget::Display(sel) => {
-            let idx = sel.resolve(outputs)?;
-            Ok(outputs[idx].clone())
-        }
-        RecTarget::CursorMonitor => {
-            let (x, y) = crate::picker::toplevels::cursor_pos()?;
-            outputs
+        RecTarget::Display(sel) => Ok(ResolvedTarget {
+            output: outputs[sel.resolve(outputs)?].clone(),
+            region: None,
+        }),
+        RecTarget::CursorMonitor => Ok(ResolvedTarget {
+            output: monitor_under_cursor()?,
+            region: None,
+        }),
+        RecTarget::Region(r) => {
+            // v1 records single-monitor regions only: a seam-crossing
+            // rect has no single physical coordinate system and the
+            // encoder wants one fixed resolution
+            let output = outputs
                 .iter()
                 .find(|o| {
-                    x >= f64::from(o.logical_x)
-                        && x < f64::from(o.logical_x + o.logical_width)
-                        && y >= f64::from(o.logical_y)
-                        && y < f64::from(o.logical_y + o.logical_height)
+                    r.x >= o.logical_x
+                        && r.y >= o.logical_y
+                        && r.x + r.w as i32 <= o.logical_x + o.logical_width
+                        && r.y + r.h as i32 <= o.logical_y + o.logical_height
                 })
                 .cloned()
-                .with_context(|| format!("no monitor contains the cursor at {x},{y}"))
+                .with_context(|| {
+                    format!(
+                        "region \"{},{} {}x{}\" must fit inside a single monitor \
+                         (run `yip --list-displays` to see the layout)",
+                        r.x, r.y, r.w, r.h,
+                    )
+                })?;
+            Ok(ResolvedTarget {
+                output,
+                region: Some(r.clone()),
+            })
         }
-        RecTarget::Picker | RecTarget::Region(_) => {
-            bail!("the recording picker and region mode land next; use -d or --fullscreen for now")
+        RecTarget::Picker => {
+            bail!("the recording picker lands next; use -d, -r \"X,Y WxH\", or --fullscreen")
         }
     }
+}
+
+/// project a global logical region into the output's buffer pixels,
+/// forcing even dimensions (H.265 4:2:0) and the 16px encoder minimum.
+/// dims round down so the recording never includes pixels outside what
+/// was asked for
+fn region_crop(r: &crate::cli::Region, o: &OutputInfo, buf_w: u32, buf_h: u32) -> Result<Crop> {
+    let rx = f64::from(buf_w) / f64::from(o.logical_width);
+    let ry = f64::from(buf_h) / f64::from(o.logical_height);
+    let x = (f64::from(r.x - o.logical_x) * rx).round() as u32;
+    let y = (f64::from(r.y - o.logical_y) * ry).round() as u32;
+    let w = ((f64::from(r.w) * rx).floor() as u32).min(buf_w.saturating_sub(x)) & !1;
+    let h = ((f64::from(r.h) * ry).floor() as u32).min(buf_h.saturating_sub(y)) & !1;
+    if w < 16 || h < 16 {
+        bail!("region is {w}x{h} physical pixels; the encoder needs at least 16x16");
+    }
+    Ok(Crop { x, y, w, h })
 }
 
 pub fn record(rec: &RecCli) -> Result<()> {
@@ -78,11 +130,17 @@ pub fn record(rec: &RecCli) -> Result<()> {
     let prewarm = gpu::start_prewarm();
     let mut capturer = WaylandCapturer::new()?;
     let outputs = capturer.ready_outputs();
-    let output = resolve_output(&target, &outputs)?;
+    let resolved = resolve_target(&target, &outputs)?;
+    let output = resolved.output;
     let warmed = prewarm.wait()?;
     let query = gpu::dmabuf_modifier_query(&warmed);
     let mut stream = capturer.open_output_stream(&output, &query, !rec.no_cursor)?;
-    let (width, height) = (stream.width, stream.height);
+    let crop = resolved
+        .region
+        .as_ref()
+        .map(|r| region_crop(r, &output, stream.width, stream.height))
+        .transpose()?;
+    let (width, height) = crop.map_or((stream.width, stream.height), |c| (c.w, c.h));
     if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         bail!("monitor buffer {width}x{height} has odd dimensions; H.265 4:2:0 needs even");
     }
@@ -102,7 +160,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     }
 
     let handles = stream.take_handles();
-    let mut conv = FrameConverter::new(&warmed, handles, width, height);
+    let mut conv = FrameConverter::new(&warmed, handles, (stream.width, stream.height), crop);
     let mut enc = encoder::open(rec.encoder, &rec.output, width, height, rec.fps)?;
 
     let frame_dur = Duration::from_secs_f64(1.0 / f64::from(rec.fps));
