@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 
@@ -416,6 +416,29 @@ impl Cli {
     pub(crate) fn for_test() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
+}
+
+/// expand strftime codes against local time and resolve to an absolute
+/// path, shared by the screenshot and recording front-ends (output paths
+/// outlive this process's cwd: daemon requests, the recording session).
+/// `%` not followed by a valid spec is a jiff error, surfaced instead of
+/// a corrupted path. the stdout sentinel passes through untouched
+pub fn resolve_output_path(p: &Path) -> Result<PathBuf> {
+    if p.as_os_str() == STDOUT_SENTINEL {
+        return Ok(p.to_path_buf());
+    }
+    let p_str = p.to_string_lossy();
+    let expanded = if p_str.contains('%') {
+        let template = p_str.into_owned();
+        let now = jiff::Zoned::now();
+        PathBuf::from(
+            jiff::fmt::strtime::format(&template, &now)
+                .with_context(|| format!("expanding strftime in output path {template:?}"))?,
+        )
+    } else {
+        p.to_path_buf()
+    };
+    std::path::absolute(&expanded).context("resolving output path")
 }
 
 /// explicit region. `-r` is logical (compositor units), `-R` is physical

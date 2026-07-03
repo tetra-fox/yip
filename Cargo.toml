@@ -23,6 +23,9 @@ ravif = { version = "0.13", default-features = false, features = [
 ], optional = true }
 rgb = { version = "0.8", optional = true, features = ["bytemuck"] }
 jpegxl-rs = { version = "0.14", optional = true }
+# dynamically linked against the system ffmpeg, which carries the user's
+# vaapi drivers / nvenc support
+ffmpeg-the-third = { version = "5", optional = true }
 wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
@@ -66,13 +69,14 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 winit = "0.30"
 
 [features]
-default = ["jpeg", "pnm", "qoi", "webp", "avif", "jxl"]
+default = ["jpeg", "pnm", "qoi", "webp", "avif", "jxl", "rec"]
 jpeg = ["dep:mozjpeg"]
 pnm = []
 qoi = ["dep:qoi"]
 webp = ["dep:webp"]
 avif = ["dep:ravif", "dep:rgb"]
 jxl = ["dep:jpegxl-rs"]
+rec = ["dep:ffmpeg-the-third"]
 
 [patch.crates-io]
 mtpng = { git = "https://github.com/tetra-fox/mtpng.git" }

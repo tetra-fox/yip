@@ -10,6 +10,7 @@
   libgbm,
   libdrm,
   libjxl,
+  ffmpeg,
 }:
 rustPlatform.buildRustPackage {
   pname = "yip";
@@ -30,6 +31,9 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [
     pkg-config
     installShellFiles
+    # ffmpeg-sys-the-third generates its bindings with bindgen at build
+    # time, which needs libclang plus nix-aware include paths
+    rustPlatform.bindgenHook
   ];
   buildInputs = [
     wayland
@@ -38,6 +42,7 @@ rustPlatform.buildRustPackage {
     libgbm
     libdrm
     libjxl
+    ffmpeg
   ];
 
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
