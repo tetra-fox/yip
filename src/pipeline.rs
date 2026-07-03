@@ -372,8 +372,14 @@ fn run_picker(
 ) -> Result<Option<PickerCapture>> {
     let captures = capture_for_stitch(cli, capturer, warmed, outputs)?;
     let toplevels = capturer.enumerate_toplevels();
-    let Some(picked) =
-        crate::picker::pick(captures, warmed, cli.picker_space, initial_mode, toplevels)?
+    let Some(picked) = crate::picker::pick(
+        captures,
+        warmed,
+        cli.picker_space,
+        initial_mode,
+        toplevels,
+        crate::picker::PresentationMode::Screenshot,
+    )?
     else {
         return Ok(None);
     };

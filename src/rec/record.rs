@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::capture::wayland::WaylandCapturer;
-use crate::capture::{Capturer, OutputInfo};
+use crate::capture::{Capturer, OutputCapture, OutputInfo, OutputSource};
 use crate::gpu;
 
 use super::frames::{Crop, FrameConverter};
@@ -98,7 +98,7 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
             })
         }
         RecTarget::Picker => {
-            bail!("the recording picker lands next; use -d, -r \"X,Y WxH\", or --fullscreen")
+            unreachable!("record() resolves the picker target before calling resolve_target")
         }
     }
 }
@@ -120,6 +120,62 @@ fn region_crop(r: &crate::cli::Region, o: &OutputInfo, buf_w: u32, buf_h: u32) -
     Ok(Crop { x, y, w, h })
 }
 
+/// run the transparent recording picker and map the selection to a
+/// monitor plus a physical crop. `Ok(None)` = cancelled
+fn pick_recording_area(
+    outputs: &[OutputInfo],
+    warmed: &gpu::Prewarmed,
+) -> Result<Option<(OutputInfo, Crop)>> {
+    let captures = outputs
+        .iter()
+        .map(|o| OutputCapture {
+            physical_size: (o.physical_width, o.physical_height),
+            logical_origin: (o.logical_x, o.logical_y),
+            logical_size: (o.logical_width as u32, o.logical_height as u32),
+            name: o.name.clone(),
+            // no pixels: the recording picker draws transparent glass
+            source: OutputSource::Shm(Vec::new()),
+            y_invert: false,
+        })
+        .collect();
+    let Some(picked) = crate::picker::pick(
+        captures,
+        warmed,
+        // tooltip in physical pixels: that's what the encoder will see
+        crate::cli::CoordinateSpace::Physical,
+        crate::picker::InitialMode::Region,
+        Vec::new(),
+        crate::picker::PresentationMode::Recording,
+    )?
+    else {
+        return Ok(None);
+    };
+    let (a, b) = (picked.corner_a, picked.corner_b);
+    let (min_x, max_x) = if a.0 <= b.0 { (a.0, b.0) } else { (b.0, a.0) };
+    let (min_y, max_y) = if a.1 <= b.1 { (a.1, b.1) } else { (b.1, a.1) };
+    let (cx, cy) = (f64::midpoint(min_x, max_x), f64::midpoint(min_y, max_y));
+    // the picker clamps the drag to one monitor, so the midpoint finds it
+    let output = outputs
+        .iter()
+        .find(|o| {
+            cx >= f64::from(o.logical_x)
+                && cx < f64::from(o.logical_x + o.logical_width)
+                && cy >= f64::from(o.logical_y)
+                && cy < f64::from(o.logical_y + o.logical_height)
+        })
+        .cloned()
+        .context("picked selection is outside every monitor")?;
+    let rx = f64::from(output.physical_width) / f64::from(output.logical_width);
+    let ry = f64::from(output.physical_height) / f64::from(output.logical_height);
+    let x = ((min_x - f64::from(output.logical_x)) * rx).round() as u32;
+    let y = ((min_y - f64::from(output.logical_y)) * ry).round() as u32;
+    // the picker already snapped the drag to even physical dims; the
+    // round + mask only guards float noise
+    let w = (((max_x - min_x) * rx).round() as u32).min(output.physical_width - x) & !1;
+    let h = (((max_y - min_y) * ry).round() as u32).min(output.physical_height - y) & !1;
+    Ok(Some((output, Crop { x, y, w, h })))
+}
+
 pub fn record(rec: &RecCli) -> Result<()> {
     let target = rec.target();
     // fail fast on encoder availability before any capture setup or
@@ -130,16 +186,27 @@ pub fn record(rec: &RecCli) -> Result<()> {
     let prewarm = gpu::start_prewarm();
     let mut capturer = WaylandCapturer::new()?;
     let outputs = capturer.ready_outputs();
-    let resolved = resolve_target(&target, &outputs)?;
-    let output = resolved.output;
     let warmed = prewarm.wait()?;
+    // the picker target resolves interactively (it needs the gpu for its
+    // overlay); everything else resolves from the output list
+    let (output, region, picked_crop) = if matches!(target, RecTarget::Picker) {
+        let Some((output, crop)) = pick_recording_area(&outputs, &warmed)? else {
+            bail!("selection cancelled; nothing written");
+        };
+        (output, None, Some(crop))
+    } else {
+        let resolved = resolve_target(&target, &outputs)?;
+        (resolved.output, resolved.region, None)
+    };
     let query = gpu::dmabuf_modifier_query(&warmed);
     let mut stream = capturer.open_output_stream(&output, &query, !rec.no_cursor)?;
-    let crop = resolved
-        .region
-        .as_ref()
-        .map(|r| region_crop(r, &output, stream.width, stream.height))
-        .transpose()?;
+    let crop = match picked_crop {
+        Some(c) => Some(c),
+        None => region
+            .as_ref()
+            .map(|r| region_crop(r, &output, stream.width, stream.height))
+            .transpose()?,
+    };
     let (width, height) = crop.map_or((stream.width, stream.height), |c| (c.w, c.h));
     if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         bail!("monitor buffer {width}x{height} has odd dimensions; H.265 4:2:0 needs even");

@@ -104,6 +104,9 @@ pub(crate) struct PickerState {
     /// topmost-first. empty -> window-mode falls back to per-monitor
     pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
     pub(super) mode: PickerMode,
+    pub(super) presentation: PresentationMode,
+    /// see [`DragClamp`]; `None` outside recording or before a press
+    pub(super) drag_clamp: Option<DragClamp>,
     /// one-shot stderr-hint flag for backends without a toplevel source
     pub(super) window_mode_hint_shown: bool,
     /// backend-supplied OS pointer warp, set after `create_picker_state`.
@@ -131,6 +134,26 @@ impl PickerState {
     }
 }
 
+/// what the picker is picking for. screenshot presentation shows the
+/// frozen desktop capture and dims outside the selection; recording
+/// presentation is transparent glass over the live desktop (no captures
+/// exist yet), region-only, with dimensions snapped for the encoder
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum PresentationMode {
+    Screenshot,
+    Recording,
+}
+
+/// recording-mode drag constraint, captured at mouse-down: the monitor
+/// the drag started on plus its physical-per-logical ratios. the drag
+/// clamps to this rect and snaps to even physical dimensions
+#[derive(Copy, Clone)]
+pub(crate) struct DragClamp {
+    pub(super) rect: (f64, f64, f64, f64),
+    pub(super) rx: f64,
+    pub(super) ry: f64,
+}
+
 /// picker sub-mode. Drag <-> Window toggle with Space; Display is its own
 /// entry point (no toggle), launched with -D
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -153,8 +176,18 @@ impl PickerState {
         match self.mode {
             PickerMode::Drag => {
                 let start = self.drag_start?;
-                let cursor = self.cursor_vd?;
-                Some(selection_corners(start, cursor, self.modifiers))
+                let mut cursor = self.cursor_vd?;
+                if let Some(c) = self.drag_clamp {
+                    cursor = (
+                        cursor.0.clamp(c.rect.0, c.rect.0 + c.rect.2),
+                        cursor.1.clamp(c.rect.1, c.rect.1 + c.rect.3),
+                    );
+                }
+                let corners = selection_corners(start, cursor, self.modifiers);
+                Some(match self.drag_clamp {
+                    Some(c) => snap_even_physical(corners, c),
+                    None => corners,
+                })
             }
             PickerMode::Window => {
                 let cursor = self.cursor_vd?;
@@ -234,6 +267,21 @@ impl PickerState {
     }
 }
 
+/// shrink the selection so its physical dimensions are even (H.265
+/// 4:2:0 encodes even sizes only; the picker shows what will encode).
+/// shrinks toward the min corner so the rect never escapes the monitor
+fn snap_even_physical(corners: Corners, c: DragClamp) -> Corners {
+    let ((ax, ay), (bx, by)) = corners;
+    let (min_x, max_x) = if ax <= bx { (ax, bx) } else { (bx, ax) };
+    let (min_y, max_y) = if ay <= by { (ay, by) } else { (by, ay) };
+    let w_even = ((max_x - min_x) * c.rx).floor() as u64 & !1;
+    let h_even = ((max_y - min_y) * c.ry).floor() as u64 & !1;
+    (
+        (min_x, min_y),
+        (min_x + w_even as f64 / c.rx, min_y + h_even as f64 / c.ry),
+    )
+}
+
 pub(crate) struct WindowState {
     pub(crate) surface: wgpu::Surface<'static>,
     pub(crate) config: wgpu::SurfaceConfiguration,
@@ -294,10 +342,14 @@ pub(super) struct Uniforms {
     // cursor in screenshot-texture pixel coords; the shader floors it to
     // the center texel and offsets per cell
     pub(super) magnifier_cursor_px: [f32; 2],
+    // 0 = screenshot, 1 = recording (transparent glass). padded so the
+    // rust and wgsl struct sizes agree
+    pub(super) presentation_mode: u32,
+    pub(super) _pad: [u32; 3],
 }
 
 impl Uniforms {
-    pub(super) const fn empty(pixel_size: [f32; 2]) -> Self {
+    pub(super) const fn empty(pixel_size: [f32; 2], presentation: PresentationMode) -> Self {
         Self {
             selection_min: [0.0; 2],
             selection_max: [0.0; 2],
@@ -317,6 +369,8 @@ impl Uniforms {
             magnifier_origin: [0.0; 2],
             magnifier_size: [0.0; 2],
             magnifier_cursor_px: [0.0; 2],
+            presentation_mode: matches!(presentation, PresentationMode::Recording) as u32,
+            _pad: [0; 3],
         }
     }
 }
@@ -404,6 +458,7 @@ pub(crate) fn create_picker_state(
     toplevels: Vec<crate::picker::toplevels::WindowRect>,
     tooltip_space: crate::cli::CoordinateSpace,
     initial_mode: PickerMode,
+    presentation: PresentationMode,
 ) -> Result<PickerState> {
     // wgpu handles are Arc-backed; cloning yields handles to the same
     // instance/adapter/device/queue, so the daemon keeps its long-lived
@@ -523,7 +578,23 @@ pub(crate) fn create_picker_state(
             width: initial_size.0.max(1),
             height: initial_size.1.max(1),
             present_mode,
-            alpha_mode: surface_caps.alpha_modes[0],
+            // recording draws transparent glass, which needs a
+            // non-opaque compositing mode from the compositor
+            alpha_mode: match presentation {
+                PresentationMode::Screenshot => surface_caps.alpha_modes[0],
+                PresentationMode::Recording => surface_caps
+                    .alpha_modes
+                    .iter()
+                    .copied()
+                    .find(|m| {
+                        matches!(
+                            m,
+                            wgpu::CompositeAlphaMode::PreMultiplied
+                                | wgpu::CompositeAlphaMode::PostMultiplied
+                        )
+                    })
+                    .context("recording picker needs surface transparency; this compositor offers only opaque")?,
+            },
             view_formats: vec![],
             // the picker draws one fullscreen quad, so an extra in-flight
             // frame is pure input lag
@@ -534,7 +605,7 @@ pub(crate) fn create_picker_state(
 
         let texture_view = &screenshot_views[placement_index];
 
-        let uniforms = Uniforms::empty(pixel_size);
+        let uniforms = Uniforms::empty(pixel_size, presentation);
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("uniforms"),
             contents: bytemuck::cast_slice(&[uniforms]),
@@ -606,6 +677,8 @@ pub(crate) fn create_picker_state(
         modifiers: Modifiers::default(),
         toplevels,
         mode: initial_mode,
+        presentation,
+        drag_clamp: None,
         window_mode_hint_shown: false,
         cursor_warp: None,
         magnifier_viewport_pixels: DEFAULT_MAGNIFIER_VIEWPORT,
