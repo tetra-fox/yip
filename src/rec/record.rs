@@ -20,7 +20,7 @@ use crate::capture::{Capturer, OutputCapture, OutputInfo, OutputSource};
 use crate::gpu;
 
 use super::frames::{Crop, FrameConverter};
-use super::{RecCli, RecTarget, encoder};
+use super::{RecCli, RecTarget, encoder, ui};
 
 /// set from the signal handler; a plain atomic store is
 /// async-signal-safe. ctrl-c during recording finalizes and saves,
@@ -218,13 +218,55 @@ pub fn record(rec: &RecCli) -> Result<()> {
         rec.fps,
     );
     install_stop_handler();
-    for i in (1..=rec.countdown).rev() {
-        eprintln!("{i}...");
-        std::thread::sleep(Duration::from_secs(1));
-        if STOP.load(Ordering::Acquire) {
+
+    // chrome: borders + control panel around a sub-monitor region, or a
+    // transient countdown overlay when the whole monitor records (no
+    // outside space, and persistent chrome would land in the frames)
+    let ui_mode = match crop {
+        Some(c) if (c.w, c.h) != (stream.width, stream.height) => {
+            let rx = f64::from(stream.width) / f64::from(output.logical_width);
+            let ry = f64::from(stream.height) / f64::from(output.logical_height);
+            ui::UiMode::Region {
+                x: (f64::from(c.x) / rx).round() as i32,
+                y: (f64::from(c.y) / ry).round() as i32,
+                w: (f64::from(c.w) / rx).round() as u32,
+                h: (f64::from(c.h) / ry).round() as u32,
+            }
+        }
+        _ => ui::UiMode::Fullscreen,
+    };
+    let chrome = ui::spawn(ui::UiSpec {
+        output_name: output.name.clone().unwrap_or_default(),
+        output_logical: (output.logical_width as u32, output.logical_height as u32),
+        scale: (f64::from(stream.width) / f64::from(output.logical_width)).ceil() as u32,
+        mode: ui_mode,
+        countdown: rec.countdown,
+    });
+
+    let countdown_end = Instant::now() + Duration::from_secs(u64::from(rec.countdown));
+    let mut next_print = rec.countdown;
+    loop {
+        let now = Instant::now();
+        if now >= countdown_end {
+            break;
+        }
+        let left = (countdown_end - now).as_secs_f64().ceil() as u32;
+        if left <= next_print && left > 0 {
+            eprintln!("{left}...");
+            next_print = left.saturating_sub(1);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        if STOP.load(Ordering::Acquire)
+            || chrome.control.cancel.load(Ordering::Acquire)
+            || chrome.control.abort.load(Ordering::Acquire)
+        {
             bail!("cancelled during countdown; nothing written");
         }
     }
+    chrome
+        .control
+        .phase
+        .store(ui::PHASE_RECORDING, Ordering::Release);
 
     let handles = stream.take_handles();
     let mut conv = FrameConverter::new(&warmed, handles, (stream.width, stream.height), crop);
@@ -240,9 +282,17 @@ pub fn record(rec: &RecCli) -> Result<()> {
     let mut ticks: u64 = 0;
     let mut captured: u64 = 0;
 
+    let mut aborted = false;
     let result = (|| -> Result<()> {
         loop {
-            if STOP.load(Ordering::Acquire) {
+            if STOP.load(Ordering::Acquire) || chrome.control.stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if chrome.control.abort.load(Ordering::Acquire) {
+                // finalize even on abort so the file has a valid trailer
+                // for the moment before the unlink; a failed unlink then
+                // leaves a playable partial instead of a corrupt one
+                aborted = true;
                 return Ok(());
             }
             if let Some(max) = max_frames
@@ -287,8 +337,10 @@ pub fn record(rec: &RecCli) -> Result<()> {
         }
     })();
 
-    // teardown order: capture session first, then finalize the file even
-    // when the loop errored, so whatever got muxed stays playable
+    // teardown order: chrome and capture session first, then finalize
+    // the file even when the loop errored, so whatever got muxed stays
+    // playable
+    chrome.shutdown();
     drop(stream);
     let frames = enc.frames_pushed();
     // the opened encoder is the authority on what actually ran; auto's
@@ -296,6 +348,16 @@ pub fn record(rec: &RecCli) -> Result<()> {
     let final_codec = enc.codec;
     let finalize = enc.finish();
     match (result, finalize) {
+        (Ok(()), Ok(())) if aborted => {
+            // stdout can't be unlinked; the trailer is written and the
+            // consumer decides what to do with the bytes
+            if rec.output != std::path::Path::new(crate::cli::STDOUT_SENTINEL) {
+                std::fs::remove_file(&rec.output)
+                    .with_context(|| format!("deleting {} after abort", rec.output.display()))?;
+            }
+            eprintln!("aborted; {} deleted", rec.output.display());
+            Ok(())
+        }
         (Ok(()), Ok(())) => {
             let secs = frames as f64 / f64::from(rec.fps);
             // captured vs encoded tells the effective capture rate: a

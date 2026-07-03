@@ -19,6 +19,8 @@ pub(crate) mod encoder;
 mod frames;
 #[cfg(target_os = "linux")]
 mod record;
+#[cfg(target_os = "linux")]
+mod ui;
 
 /// encoder selection for `--encoder`. auto probes vaapi -> nvenc ->
 /// software and takes the first whose codec actually opens; an explicit
