@@ -111,9 +111,9 @@ pub fn record(rec: &RecCli) -> Result<()> {
         .map(|secs| i64::from(secs) * i64::from(rec.fps));
     stream.arm(0)?;
     let start = Instant::now();
-    let mut latest: Option<usize> = None;
-    let mut dirty = false;
+    let mut has_frame = false;
     let mut ticks: u64 = 0;
+    let mut captured: u64 = 0;
 
     let result = (|| -> Result<()> {
         loop {
@@ -126,21 +126,23 @@ pub fn record(rec: &RecCli) -> Result<()> {
                 return Ok(());
             }
             let deadline = start + frame_dur.mul_f64((ticks + 1) as f64);
-            // pump the capture stream until the tick. every completed
-            // frame re-arms the other buffer immediately, so the
-            // compositor is never blocked on the encoder
+            // pump the capture stream until the tick, converting every
+            // completed frame as it lands. arming the other buffer
+            // before converting lets the compositor's next copy overlap
+            // the conversion, and converting inside the pump keeps the
+            // capture cadence at the compositor's rate instead of the
+            // encode-tick rate
             while let Some(i) = stream.wait_ready(deadline)? {
-                latest = Some(i);
-                dirty = true;
                 stream.arm(1 - i)?;
+                conv.convert(i, stream.y_invert())?;
+                has_frame = true;
+                captured += 1;
             }
             ticks += 1;
             // nothing captured yet (compositor hasn't produced the first
             // frame): skip the tick rather than encode garbage
-            let Some(i) = latest else { continue };
-            if dirty {
-                conv.convert(i, stream.y_invert())?;
-                dirty = false;
+            if !has_frame {
+                continue;
             }
             enc.push_rgba(&conv.rgba)?;
             // pacing comes from the wall clock, not the loop count: a
@@ -171,8 +173,11 @@ pub fn record(rec: &RecCli) -> Result<()> {
     match (result, finalize) {
         (Ok(()), Ok(())) => {
             let secs = frames as f64 / f64::from(rec.fps);
+            // captured vs encoded tells the effective capture rate: a
+            // static screen legitimately captures few, and a big gap on
+            // busy content means the machine can't keep up
             eprintln!(
-                "wrote {} ({frames} frames, {secs:.1}s, {final_codec})",
+                "wrote {} ({frames} frames / {captured} captured, {secs:.1}s, {final_codec})",
                 rec.output.display(),
             );
             Ok(())
