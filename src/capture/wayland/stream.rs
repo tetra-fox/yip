@@ -251,12 +251,18 @@ impl OutputStream<'_> {
     /// pump events until the armed frame completes or `deadline`
     /// passes. `Ok(Some(index))` hands back the buffer the compositor
     /// just finished writing; `Ok(None)` means deadline (frame stays
-    /// armed). a frame failure or session stop is fatal: recording has
-    /// no fallback path, per the module doc
+    /// armed). the socket is drained with a zero timeout even when the
+    /// deadline has already passed: a consumer running slower than the
+    /// frame rate (debug builds, encoder hiccups) arrives here with
+    /// every deadline expired, and returning early without reading
+    /// would pin the recording to the last frame ever read. a frame
+    /// failure or session stop is fatal: recording has no fallback
+    /// path, per the module doc
     pub fn wait_ready(&mut self, deadline: Instant) -> Result<Option<usize>> {
-        let Some((_, _index)) = self.armed else {
+        if self.armed.is_none() {
             bail!("wait_ready without an armed frame");
-        };
+        }
+        let mut final_pass = false;
         loop {
             self.cap.event_queue.dispatch_pending(&mut self.cap.state)?;
             let s = &self.cap.state.sessions[&self.session_id];
@@ -264,25 +270,23 @@ impl OutputStream<'_> {
                 bail!("capture failed mid-recording: {reason:?} (output unplugged?)");
             }
             if s.ready {
-                let (frame, index) = self.armed.take().expect("checked above");
+                let (frame, index) = self.armed.take().expect("checked at entry");
                 frame.destroy();
                 return Ok(Some(index));
             }
-            let now = Instant::now();
-            if now >= deadline {
+            if final_pass {
                 return Ok(None);
             }
-            // sleep on the connection fd until events arrive or the
-            // deadline passes. prepare_read is None when events are
-            // already queued, in which case just dispatch again
             self.cap.event_queue.flush()?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // an expired deadline still gets one non-blocking drain +
+            // dispatch pass before giving up
+            final_pass = remaining.is_zero();
             let Some(guard) = self.cap.event_queue.prepare_read() else {
+                // events already queued; dispatch them before deciding
                 continue;
             };
-            let timeout_ms = deadline
-                .saturating_duration_since(now)
-                .as_millis()
-                .min(i32::MAX as u128) as i32;
+            let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
             let mut pfd = libc::pollfd {
                 fd: std::os::fd::AsRawFd::as_raw_fd(&guard.connection_fd()),
                 events: libc::POLLIN,
@@ -290,7 +294,7 @@ impl OutputStream<'_> {
             };
             // SAFETY: one valid pollfd, timeout in ms; EINTR retries via
             // the outer loop
-            let n = unsafe { libc::poll(&mut pfd, 1, timeout_ms.max(1)) };
+            let n = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
             if n > 0 {
                 // events readable; a failed read means another thread won
                 // the race, which can't happen on this single-threaded
@@ -305,9 +309,9 @@ impl OutputStream<'_> {
                     return Err(anyhow!("wayland read: {e}"));
                 }
             }
-            // n == 0 -> deadline hit, loop re-checks and returns None.
-            // n < 0 -> EINTR or real error; loop retries and the next
-            // prepare_read/poll surfaces persistent failures
+            // n == 0 -> timeout; the loop's final pass dispatches
+            // whatever arrived and then returns None. n < 0 -> EINTR or
+            // real error; retrying surfaces persistent failures
         }
     }
 }

@@ -143,6 +143,20 @@ pub fn record(rec: &RecCli) -> Result<()> {
                 dirty = false;
             }
             enc.push_rgba(&conv.rgba)?;
+            // pacing comes from the wall clock, not the loop count: a
+            // consumer running slower than the frame rate (debug builds,
+            // load spikes) repeats the newest frame for every missed tick
+            // so the output stays realtime instead of becoming a
+            // timelapse. repeats cost the encoder almost nothing
+            let due = (start.elapsed().as_secs_f64() * f64::from(rec.fps)).floor() as i64 + 1;
+            let due = match max_frames {
+                Some(max) => due.min(max),
+                None => due,
+            };
+            while enc.frames_pushed() < due {
+                enc.push_rgba(&conv.rgba)?;
+            }
+            ticks = ticks.max(enc.frames_pushed() as u64);
         }
     })();
 
