@@ -282,7 +282,15 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
                 (x + w as i32, y, BORDER_LOGICAL, h),
             ];
             for (sx, sy, sw, sh) in strips {
-                if sx < 0 || sy < 0 || sx + sw as i32 > out_w || sy + sh as i32 > out_h {
+                // clip to the output instead of skipping outright: a
+                // region flush with one monitor edge keeps its other
+                // three borders (the corner overshoot used to drop the
+                // whole strip). a fully off-screen strip clips to empty
+                let cx = sx.max(0);
+                let cy = sy.max(0);
+                let cw = (sx + sw as i32).min(out_w) - cx;
+                let ch = (sy + sh as i32).min(out_h) - cy;
+                if cw <= 0 || ch <= 0 {
                     continue;
                 }
                 create_surface(
@@ -290,8 +298,8 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
                     &qh,
                     &wl_output,
                     SurfaceKind::Border,
-                    (sx, sy),
-                    (sw, sh),
+                    (cx, cy),
+                    (cw as u32, ch as u32),
                 )?;
             }
             // panel below the region right-aligned, else above; neither
