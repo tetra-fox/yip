@@ -11,9 +11,6 @@
 //! per frame can't hold 4k60, so a compositor that can't do dmabuf
 //! can't record. the error says so instead of degrading
 
-// consumed by the recording loop in the next milestone
-#![allow(dead_code)]
-
 use std::os::fd::AsFd;
 use std::time::Instant;
 
@@ -210,6 +207,16 @@ impl WaylandCapturer {
 }
 
 impl OutputStream<'_> {
+    /// whether the newest frame arrived y-inverted (compositor
+    /// Transform::Flipped180). per-session in practice; read after a
+    /// ready so the transform event has landed
+    pub fn y_invert(&self) -> bool {
+        matches!(
+            self.cap.state.sessions[&self.session_id].transform,
+            Some(wayland_client::protocol::wl_output::Transform::Flipped180)
+        )
+    }
+
     /// the import descriptions for the buffer pair, in arm-index order.
     /// callable once; the fds transfer to the gpu import
     pub const fn take_handles(&mut self) -> [DmabufHandle; STREAM_BUFFERS] {
