@@ -133,9 +133,9 @@ pub fn spawn(spec: UiSpec) -> UiHandle {
     UiHandle { control, thread }
 }
 
-const BORDER_LOGICAL: u32 = 3;
-const PANEL_W: u32 = 168;
-const PANEL_H: u32 = 40;
+const BORDER_LOGICAL: u32 = 1;
+const PANEL_W: u32 = 148;
+const PANEL_H: u32 = 32;
 /// gap between the region border and the panel
 const PANEL_GAP: i32 = 6;
 const OVERLAY_W: u32 = 260;
@@ -164,9 +164,11 @@ struct UiSurface {
     configured: bool,
 }
 
+/// panel-local logical x where the readout area ends and buttons begin
+const TEXT_AREA_W: u32 = 88;
 /// panel button hit boxes in panel-local logical coords: (x, y, w, h)
-const STOP_RECT: (f64, f64, f64, f64) = (96.0, 6.0, 28.0, 28.0);
-const ABORT_RECT: (f64, f64, f64, f64) = (132.0, 6.0, 28.0, 28.0);
+const STOP_RECT: (f64, f64, f64, f64) = (88.0, 4.0, 26.0, 24.0);
+const ABORT_RECT: (f64, f64, f64, f64) = (118.0, 4.0, 26.0, 24.0);
 
 struct UiState {
     registry: RegistryState,
@@ -502,10 +504,12 @@ fn draw_surface(state: &mut UiState, idx: usize, phase: u8) -> Result<()> {
                     e.subsec_millis() / 100
                 )
             };
-            // readout centered in the space left of the buttons
-            let tscale = 3 * s;
+            // readout centered in the area left of the buttons. scale 2
+            // fits the widest realistic elapsed form (7 glyphs = 82
+            // logical px) inside TEXT_AREA_W with room to spare
+            let tscale = 2 * s;
             let tw = text_width(&text, tscale);
-            let tx = ((96 * s).saturating_sub(tw)) / 2;
+            let tx = ((TEXT_AREA_W * s).saturating_sub(tw)) / 2;
             let ty = (ph as u32 - 7 * tscale) / 2;
             draw_text(canvas, pw as u32, &text, tx, ty, tscale, COLOR_TEXT);
 
@@ -518,10 +522,10 @@ fn draw_surface(state: &mut UiState, idx: usize, phase: u8) -> Result<()> {
             };
             draw_button(canvas, pw as u32, s, STOP_RECT, hover, |c, w, r| {
                 // filled square = stop
-                fill_rect(c, w, r.0 + 8 * s, r.1 + 8 * s, 12 * s, 12 * s, stop_color);
+                fill_rect(c, w, r.0 + 8 * s, r.1 + 7 * s, 10 * s, 10 * s, stop_color);
             });
             draw_button(canvas, pw as u32, s, ABORT_RECT, hover, |c, w, r| {
-                draw_cross(c, w, r.0 + 8 * s, r.1 + 8 * s, 12 * s, COLOR_RED);
+                draw_cross(c, w, r.0 + 8 * s, r.1 + 7 * s, 10 * s, COLOR_RED);
             });
         }
         SurfaceKind::Overlay => {
