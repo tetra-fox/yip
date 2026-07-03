@@ -134,6 +134,13 @@ pub fn spawn(spec: UiSpec) -> UiHandle {
 }
 
 const BORDER_LOGICAL: u32 = 1;
+/// logical gap between the region edge and the border. chrome sits at
+/// integer logical positions but the crop is physical pixels; at
+/// fractional scales the two roundings can disagree by up to a
+/// physical pixel, and a border flush against the region would bleed
+/// its last physical row into the recording. one logical px of air
+/// absorbs the disagreement at any scale
+const BORDER_GAP: u32 = 1;
 const PANEL_W: u32 = 148;
 const PANEL_H: u32 = 32;
 /// gap between the region border and the panel
@@ -272,14 +279,30 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     let (out_w, out_h) = (spec.output_logical.0 as i32, spec.output_logical.1 as i32);
     match spec.mode {
         UiMode::Region { x, y, w, h } => {
-            let b = BORDER_LOGICAL as i32;
-            // four border strips just outside the region, clipped away
-            // entirely when the region is flush with that output edge
+            let off = (BORDER_LOGICAL + BORDER_GAP) as i32;
+            // four border strips outside the region (see BORDER_GAP for
+            // why not flush against it): horizontals span the corners,
+            // verticals fill between them
             let strips = [
-                (x - b, y - b, w + 2 * BORDER_LOGICAL, BORDER_LOGICAL),
-                (x - b, y + h as i32, w + 2 * BORDER_LOGICAL, BORDER_LOGICAL),
-                (x - b, y, BORDER_LOGICAL, h),
-                (x + w as i32, y, BORDER_LOGICAL, h),
+                (x - off, y - off, w + 2 * off as u32, BORDER_LOGICAL),
+                (
+                    x - off,
+                    y + h as i32 + BORDER_GAP as i32,
+                    w + 2 * off as u32,
+                    BORDER_LOGICAL,
+                ),
+                (
+                    x - off,
+                    y - BORDER_GAP as i32,
+                    BORDER_LOGICAL,
+                    h + 2 * BORDER_GAP,
+                ),
+                (
+                    x + w as i32 + BORDER_GAP as i32,
+                    y - BORDER_GAP as i32,
+                    BORDER_LOGICAL,
+                    h + 2 * BORDER_GAP,
+                ),
             ];
             for (sx, sy, sw, sh) in strips {
                 // clip to the output instead of skipping outright: a
@@ -305,8 +328,8 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
             // panel below the region right-aligned, else above; neither
             // fitting means borders-only (ctrl-c still stops)
             let px = (x + w as i32 - PANEL_W as i32).max(0);
-            let below = y + h as i32 + b + PANEL_GAP;
-            let above = y - b - PANEL_GAP - PANEL_H as i32;
+            let below = y + h as i32 + off + PANEL_GAP;
+            let above = y - off - PANEL_GAP - PANEL_H as i32;
             let py = if below + (PANEL_H as i32) <= out_h {
                 Some(below)
             } else if above >= 0 {
