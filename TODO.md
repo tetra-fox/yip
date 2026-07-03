@@ -25,9 +25,12 @@ for headless / scripted use).
 - TUI = `dialoguer::FuzzySelect`. Reads from the existing
   `Capturer::enumerate_toplevels` snapshot, no new capture
   machinery.
-- Output via the same `Capturer::capture_toplevel(identifier)`
-  path that the visual picker already uses, so 90% of the code is
-  reused.
+- Output via the same `Capturer::capture_toplevel` path the visual
+  picker already uses (a `WindowHandles` carrying just the wayland
+  identifier), so 90% of the code is reused. Note the hyprland-native
+  dmabuf path allocates on the DRM device remembered from a preceding
+  output capture; a TUI flow that never captures outputs first would
+  take the ext path or shm.
 
 **Out of scope:** integrating the TUI into the visual picker as a
 disambiguation fallback. Cool idea but probably more UX harm than
@@ -215,11 +218,12 @@ before the first anchor are global. No hand-rolled argv walk.
 `-q` is meaningful for lossy encoders (jpeg/webp/avif/jxl) and ignored
 by the lossless ones (png/pnm/qoi); `-l` is png compression. Today a
 global `-q` on a png output is silently skipped
-([src/cli.rs:208-213](src/cli.rs#L208-L213)), which is right for a global
+(the `-q` flag's contract in [src/cli.rs](src/cli.rs)), which is right for a global
 flag - "use it where it applies." A _scoped_ `-q` is the user
 deliberately attaching quality to one destination, so `-q` scoped to a
 png (or `-l` scoped to a jpeg, or any format knob scoped to `@clipboard`,
-which has no file format - arboard serves raw RGBA) is a hard error, not
+which has no format knob - the serve helper always offers image/png) is
+a hard error, not
 a silent skip. Global = tolerate-and-skip, scoped = reject.
 
 #### List replacement and the empty case
@@ -236,9 +240,8 @@ no pipe is an error, same as today.
 the daemon, so `output: Option<PathBuf>` becoming
 `output: Vec<Destination>` (with `Destination` deriving the same) changes
 the protocol. Pre-1.0 that is acceptable, but it is a client/daemon
-version-skew break - the same class the `picker_space`
-`#[serde(default)]` tolerance at [src/cli.rs:257-259](src/cli.rs#L257-L259)
-already handles.
+version-skew break - the same class the `#[serde(default)]` tolerance
+on `Cli::picker_space` in [src/cli.rs](src/cli.rs) already handles.
 
 ### Hotkey values
 
@@ -622,17 +625,16 @@ after = save what's been written.
   with one impl is pure ceremony. Extract the trait when we add a
   second non-ffmpeg pipeline (e.g. GStreamer for streaming), not before.
 - **Live capture pipeline (Linux):**
-  - `wlr-screencopy capture_output_region` in a loop. Each frame: create
-    capture frame, dmabuf-import via the existing
-    `VK_EXT_image_drm_format_modifier` path
-    ([src/capture/dmabuf.rs](src/capture/dmabuf.rs)), hand the resulting
-    wgpu texture
-    (or raw dmabuf) to the encoder, destroy the frame. Repeat until
-    stop.
-  - Cursor is rendered into captured frames via screencopy's
-    `PaintCursors` option (today we pass `Options::empty()`); a
-    parallel option set is added for recording mode that includes it
-    by default.
+  - one `ext-image-copy-capture-v1` session driven in a loop - the
+    session model is built for repeated frames, unlike the one-shot
+    teardown the screenshot paths do today. Each frame: create a
+    capture frame against a dmabuf, import via
+    `texture_from_dmabuf_fd` ([src/capture/dmabuf.rs](src/capture/dmabuf.rs)),
+    hand the wgpu texture (or raw dmabuf) to the encoder, destroy the
+    frame. Repeat until stop.
+  - Cursor is rendered into captured frames via the session's
+    `PaintCursors` option, the same one `--include-cursor` already
+    uses; recording flips the default to on.
 - **Encoder path:**
   - `ffmpeg-the-third` (more actively maintained than `ffmpeg-next`),
     dynamically linked against the system ffmpeg. The user's distro

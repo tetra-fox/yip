@@ -5,14 +5,14 @@ a screen capture utility that uses your graphics processor for graphics work. se
 ## features
 
 - **zero-copy capture** - compositor writes straight into a wgpu-imported texture, ~4ms vs ~50-150ms shm. transparent fallback to shm if any step in the chain doesn't cooperate.
-- **gpu picker** - wgpu-rendered overlay on `wlr-layer-shell` with mailbox present + 1-frame max latency. 1px crisp selection border, live tooltip showing cursor coords + selection size in physical pixels.
+- **gpu picker** - wgpu-rendered overlay on `wlr-layer-shell` with mailbox present + 1-frame max latency. 1px crisp selection border, live tooltip showing cursor coords + selection size (logical units with `-i`, physical pixels with `-I`), and a pixel-exact magnifier under the cursor.
 - **multi-monitor stitching** - capture or select across displays. HiDPI lands at native resolution, gaps between monitors are transparent. uses the OS's logical layout (not just buffer-scale, which rounds at fractional scales)
 - **window-mode picker** - press `Space` in the picker and the selection snaps to whatever window the cursor is over (macOS-style)
 - **always-warm daemon** - long-lived process keeps the compositor connection + warmed wgpu state across invocations.
 - **fractional-scale aware** - samples at native resolution on HiDPI panels even at non-integer scales (1.25×, 1.5×, 1.666×); falls back to integer scaling on systems that don't expose it
 - **multi-destination output** - write to a file, pipe to stdout (`-o -` or just a redirect), copy to clipboard (`-c`), or any combination at once.
-- **cross-platform-ready** - capture, picker windowing, and daemon IPC transport all live behind traits with cfg-gated backends. the windows port is structurally in place, just unwritten.
-- **so, so many runtime optimizations** - glibc heap tuned to recycle the 96 MB output buffer, hardware crc32 + zlib-rs deflate in [our mtpng fork](https://github.com/tetra-fox/mtpng), pooled wgpu staging, region-filtered captures, fast paths that skip wgpu entirely when there's nothing to stitch. ~67 ms full-desktop on 3×4K. see [OPTIMIZATIONS.md](OPTIMIZATIONS.md).
+- **cross-platform-ready** - capture and picker windowing sit behind traits with cfg-gated backends; daemon IPC sits behind a swappable transport module (unix socket today, named pipe someday). the windows backends themselves are unwritten.
+- **so, so many runtime optimizations** - glibc heap tuned to recycle the 96 MB output buffer, hardware crc32 + zlib-rs deflate in [our mtpng fork](https://github.com/tetra-fox/mtpng), pooled wgpu staging, region-filtered captures, fast paths that skip wgpu entirely when there's nothing to stitch. ~80 ms full-desktop on 3×4K. see [OPTIMIZATIONS.md](OPTIMIZATIONS.md).
 
 ## install
 
@@ -79,6 +79,7 @@ at least one destination (`-o`, `-c`, or a piped/redirected stdout) is required 
 | `Alt+MouseDrag`            | center-anchored selection                                                |
 | `Up/Down/Left/Right`       | nudge mouse by 1px                                                       |
 | `Shift+Up/Down/Left/Right` | nudge mouse by 10px                                                      |
+| `Scroll`                   | zoom the magnifier (fewer/more source pixels)                            |
 
 ## platform support
 

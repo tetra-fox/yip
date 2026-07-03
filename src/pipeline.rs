@@ -20,9 +20,9 @@ use crate::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_
 /// where a request's pixels go, and the only thing that differs between the
 /// clipboard path (buffer rgba in memory) and the file/stdout path (stream
 /// PNG strips). each plan branch feeds the sink through one of two entry
-/// points: [`OutputSink::take_picture`] for a finished CPU frame (fast
-/// path, toplevel) or [`OutputSink::stitch`] for a gpu stitch the sink can
-/// render straight to PNG without the full-rgba allocation
+/// points: [`OutputSink::take_picture`] for a finished CPU frame (the shm
+/// paths) or [`OutputSink::stitch`] for a gpu stitch the sink can render
+/// straight to PNG without the full-rgba allocation
 pub enum OutputSink<W: std::io::Write> {
     /// collect a `Picture` in memory. clipboard needs raw rgba, and non-PNG
     /// encoders work on a single buffer, so they take this path
