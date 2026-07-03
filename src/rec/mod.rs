@@ -12,6 +12,11 @@ use clap::Parser;
 
 use crate::cli::{DisplaySelector, Region, resolve_output_path};
 
+// Encoder itself is exercised by its tests; the capture loop wires it
+// into run() in the next milestone
+#[allow(dead_code)]
+pub(crate) mod encoder;
+
 /// encoder selection for `--encoder`. auto probes vaapi -> nvenc ->
 /// software and takes the first whose codec actually opens; an explicit
 /// choice that fails to open is a hard error, never a silent substitute
@@ -133,7 +138,10 @@ pub fn run(args: &[String]) -> Result<()> {
     rec.output = resolve_output_path(&rec.output)?;
     let target = rec.target();
     tracing::debug!(?target, output = %rec.output.display(), fps = rec.fps, "rec request");
-    bail!("recording is under construction; the CLI surface exists, the pipeline doesn't yet");
+    // milestone state: the encoder stack is real, capture isn't wired in
+    // yet. probe now so the command already reports what it would use
+    let codec = encoder::pick(rec.encoder, rec.fps)?;
+    bail!("recording is under construction; capture isn't wired yet (would encode with {codec})");
 }
 
 #[cfg(test)]
