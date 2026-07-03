@@ -41,6 +41,8 @@ mod dmabuf;
 mod hyprland;
 mod setup;
 mod shm;
+#[cfg(feature = "rec")]
+pub mod stream;
 mod toplevel;
 
 use crate::capture::{OutputCapture, OutputInfo, ToplevelInfo};
