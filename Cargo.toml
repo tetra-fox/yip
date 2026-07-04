@@ -74,6 +74,10 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
+    # the picker overlay: a borderless topmost HWND per monitor + its message loop
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
 [features]
