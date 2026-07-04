@@ -65,7 +65,6 @@
               zlib
               vulkan-loader
               libGL
-              libjxl
               ffmpeg
             ]
           );

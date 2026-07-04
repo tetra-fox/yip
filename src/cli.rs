@@ -32,6 +32,7 @@ const TAGLINES: &[&str] = &[
     "yeah, instant pictures",
     "yip isn't printscreen",
     "yea, its prettyfast",
+    "yeah its peam",
 ];
 
 /// custom `--version` handler. tty: figlet with the version number on
@@ -175,29 +176,9 @@ pub struct Cli {
     /// zlib levels would produce identical output to one of these
     /// three, so we expose only the buckets that matter. default
     /// `fast` is yip's "hotkey screenshot" identity -- screenshots
-    /// aren't archival, encode latency matters more. PNG-only; lossy
-    /// formats use -q / --quality
+    /// aren't archival, encode latency matters more
     #[arg(short = 'l', long = "compression", default_value_t = Compression::Fast, value_enum)]
     pub compression: Compression,
-
-    /// output image encoding
-    ///
-    /// defaults to PNG, with extension-based inference (`-o foo.jpg`
-    /// -> jpeg, `.qoi` -> qoi, etc). pass this flag to override or
-    /// when writing to stdout. supports: png, jpeg, pnm, qoi, webp,
-    /// avif, jxl. PNG is unconditional; every other format requires
-    /// its cargo feature. defaults turn everything on -- slim
-    /// `--no-default-features` builds get PNG only, everything else
-    /// errors at runtime
-    #[arg(short = 'e', long = "encoding", value_enum)]
-    pub encoding: Option<Encoding>,
-
-    /// quality for lossy encoders (1-100, default 90)
-    ///
-    /// applies to jpeg, webp, avif, jxl. higher = better quality and
-    /// larger files. lossless encoders (png, pnm, qoi) ignore this flag
-    #[arg(short = 'q', long = "quality", value_parser = clap::value_parser!(u8).range(1..=100))]
-    pub quality: Option<u8>,
 
     /// verbosity: -v info, -vv debug, -vvv trace (default warn)
     ///
@@ -289,40 +270,6 @@ impl DisplaySelector {
     }
 }
 
-/// supported output image encodings. PNG is the default and uses the
-/// streaming mtpng path; the rest go through the buffered encoder
-/// dispatch in [`crate::image`]. every variant is present regardless of
-/// cargo features so the parser always accepts them; encoding without
-/// the feature compiled in errors at runtime
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
-pub enum Encoding {
-    #[default]
-    Png,
-    Jpeg,
-    Pnm,
-    Qoi,
-    Webp,
-    Avif,
-    Jxl,
-}
-
-impl Encoding {
-    /// match a file extension (case-insensitive, no dot) to an encoding.
-    /// returns `None` for unknown extensions; caller falls back to PNG
-    pub fn from_extension(ext: &str) -> Option<Self> {
-        match ext.to_ascii_lowercase().as_str() {
-            "png" => Some(Self::Png),
-            "jpg" | "jpeg" => Some(Self::Jpeg),
-            "ppm" | "pnm" | "pgm" | "pbm" => Some(Self::Pnm),
-            "qoi" => Some(Self::Qoi),
-            "webp" => Some(Self::Webp),
-            "avif" => Some(Self::Avif),
-            "jxl" => Some(Self::Jxl),
-            _ => None,
-        }
-    }
-}
-
 /// PNG compression level, exposing exactly the three buckets mtpng can
 /// actually distinguish. names mirror mtpng's enum
 #[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, clap::ValueEnum)]
@@ -371,27 +318,6 @@ impl Cli {
             .as_ref()
             .map(|sel| sel.resolve(outputs))
             .transpose()
-    }
-
-    /// resolve the effective encoding: explicit -e wins, else infer from
-    /// the output path's extension, else PNG
-    pub fn effective_encoding(&self) -> Encoding {
-        if let Some(e) = self.encoding {
-            return e;
-        }
-        if let Some(path) = self.output_file_path()
-            && let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && let Some(e) = Encoding::from_extension(ext)
-        {
-            return e;
-        }
-        Encoding::Png
-    }
-
-    /// quality clamp for lossy encoders. defaults to 90 if `-q` wasn't
-    /// passed -- a reasonable middle ground for JPEG/WebP screenshots
-    pub fn effective_quality(&self) -> u8 {
-        self.quality.unwrap_or(90)
     }
 
     /// baseline Cli for unit tests: whatever a bare invocation parses to.
@@ -542,53 +468,5 @@ mod tests {
         // both sides of the `w == 0 || h == 0` guard
         assert!("0,0 0x100".parse::<Region>().is_err());
         assert!("0,0 100x0".parse::<Region>().is_err());
-    }
-
-    #[test]
-    fn encoding_from_extension_recognizes_known_formats() {
-        // case-insensitive, dot-stripped. covers the aliases the user
-        // is likely to type ("jpg" + "jpeg", every pnm variant)
-        assert!(matches!(
-            Encoding::from_extension("png"),
-            Some(Encoding::Png)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("PNG"),
-            Some(Encoding::Png)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("jpg"),
-            Some(Encoding::Jpeg)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("jpeg"),
-            Some(Encoding::Jpeg)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("ppm"),
-            Some(Encoding::Pnm)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("pnm"),
-            Some(Encoding::Pnm)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("qoi"),
-            Some(Encoding::Qoi)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("webp"),
-            Some(Encoding::Webp)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("avif"),
-            Some(Encoding::Avif)
-        ));
-        assert!(matches!(
-            Encoding::from_extension("jxl"),
-            Some(Encoding::Jxl)
-        ));
-        assert_eq!(Encoding::from_extension("bmp"), None);
-        assert_eq!(Encoding::from_extension(""), None);
     }
 }

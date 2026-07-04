@@ -88,8 +88,8 @@ mod stitch;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
-use cli::{Cli, CompletionShell, Encoding};
-use image::{Destination, EncodeSettings, output_summary, write_outputs};
+use cli::{Cli, CompletionShell};
+use image::{Destination, output_summary, write_outputs};
 
 /// the whole grammar: bare `yip [flags]` screenshots, everything else
 /// is a subcommand. screenshot flags and subcommands are mutually
@@ -217,6 +217,18 @@ fn screenshot(mut cli: Cli) -> Result<()> {
              -c to copy to the clipboard, or pipe stdout (e.g. `yip > foo.png`)."
         );
     }
+    // screenshots are PNG, full stop; other formats are a pipe away
+    // (`yip -o - | magick - shot.avif`). error on extensions that would
+    // silently get PNG bytes under a lying name
+    if let Some(p) = cli.output_file_path()
+        && let Some(ext) = p.extension().and_then(|e| e.to_str())
+        && !ext.eq_ignore_ascii_case("png")
+    {
+        bail!(
+            "yip writes PNG (.{ext} would lie about its contents). \
+             for another format, pipe: `yip -o - | magick - shot.{ext}`"
+        );
+    }
     // expand strftime (`snap-%Y%m%d-%H%M%S.png`) and resolve to absolute
     // so the daemon (different cwd) finds the file
     if let Some(p) = cli.output_file_path() {
@@ -267,14 +279,12 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     #[cfg(yip_prof)]
     let t_prewarm = std::time::Instant::now();
     let dest = Destination::from_cli(&cli);
-    let encode_settings = EncodeSettings::from_cli(&cli);
 
-    // streaming PNG sink when the destination is a file/stdout, no
-    // clipboard, PNG encoding: mtpng encodes one tile-row strip at a time
-    // off the gpu, skipping the full-rgba allocation. everything else
-    // (clipboard needs raw rgba; non-PNG encoders work on one buffer) takes
-    // the buffering sink and encodes afterward
-    let stream_png = !cli.clipboard && encode_settings.encoding == Encoding::Png && dest.is_some();
+    // streaming PNG sink when the destination is a file/stdout and no
+    // clipboard: mtpng encodes one tile-row strip at a time off the gpu,
+    // skipping the full-rgba allocation. the clipboard needs raw rgba,
+    // so -c takes the buffering sink and encodes afterward
+    let stream_png = !cli.clipboard && dest.is_some();
     // both sinks share `Box<dyn Write>` as the writer type so the buffer
     // path (which never touches the writer) still gives `produce` a concrete
     // type to monomorphize against
@@ -313,7 +323,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
         write_outputs(
             picture,
             dest.as_ref(),
-            encode_settings,
+            cli.compression,
             std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
         )?;
         if cli.clipboard {

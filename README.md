@@ -29,23 +29,9 @@ cargo (any distro with vulkan + wayland dev headers): `cargo install --git https
 
 ## optional features
 
-PNG is the unconditional minimum (always works -- lossless, maximally compatible, served by `mtpng`). every other format is a cargo feature, all default-on. slim builds get PNG only:
+yip writes PNG for screenshots and H.265 MP4 for recordings, and that's the whole story. it used to carry jpeg/webp/avif/jxl/qoi encoders behind cargo features; they were cut to keep the tool small and the builds fast. for another format, pipe: `yip -o - | magick - shot.avif`.
 
-```shell
-cargo install --git https://github.com/tetra-fox/yip --no-default-features
-cargo install --git https://github.com/tetra-fox/yip --no-default-features --features jpeg,qoi
-```
-
-| feature | default | what it adds                          | extra dependency                       |
-| ------- | ------- | ------------------------------------- | -------------------------------------- |
-| `jpeg`  | ✓       | JPEG via mozjpeg (`-e jpeg` / `.jpg`) | mozjpeg-sys (vendored, static)         |
-| `pnm`   | ✓       | PNM/PPM (`-e pnm` / `.ppm`)           | none -- inline P6 encoder              |
-| `qoi`   | ✓       | QOI (`-e qoi` / `.qoi`)               | qoi crate                              |
-| `webp`  | ✓       | WebP via libwebp, lossy at `-q`       | libwebp-sys (vendored, static)         |
-| `avif`  | ✓       | AVIF (`-e avif` / `.avif`)            | ravif (pure-Rust AV1 still-image enc.) |
-| `jxl`   | ✓       | JPEG-XL (`-e jxl` / `.jxl`)           | jpegxl-rs → **libjxl** (system lib)    |
-
-with `--no-default-features`, PNG is the only available encoder. every other `-e <format>` / `.ext` errors at runtime asking you to rebuild with the corresponding feature on.
+the one cargo feature is `rec` (default on): screen recording via the system ffmpeg. `--no-default-features` builds screenshot-only and drops the ffmpeg link.
 
 ## usage
 
@@ -60,8 +46,6 @@ yip -D -o display.png                    # interactive display picker (hover + c
 yip -d 1 -c                              # display index 1 -> clipboard
 yip -r "$(slurp)" -o out.png             # slurp-compatible region (logical coords)
 yip -R "0,0 1920x1080" -o out.png        # explicit region in physical pixels at max-scale
-yip -i -o snap.webp -q 80                # region picker -> lossy WebP at quality 80
-yip -i -o snap.avif                      # region picker -> AVIF (encoding inferred from extension)
 yip --include-cursor -c                  # all displays, OS cursor included
 yip daemon                               # start the daemon for warm cold-start
 
