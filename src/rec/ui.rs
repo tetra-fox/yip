@@ -179,7 +179,7 @@ const COLOR_RED: u32 = 0xFFE0_5050;
 /// a rectangle in physical pixels, possibly poking past the output
 /// (drawing clips; windows can hang off any screen edge, so the origin
 /// must stay signed)
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -236,50 +236,15 @@ fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exact: bool) -
         w: c.w,
         h: c.h,
     };
-    let (ring_rect, panel_rect) = match &spec.mode {
-        UiMode::Region { crop } => (Some(to_rect(crop)), Some(to_rect(crop))),
-        UiMode::Window { rect, .. } => (None, Some(*rect)),
-        UiMode::Fullscreen => (None, None),
+    let target = match &spec.mode {
+        UiMode::Region { crop } => Some(to_rect(crop)),
+        UiMode::Window { rect, .. } => Some(*rect),
+        UiMode::Fullscreen => None,
     };
-    let (ring, panel) = if let Some(target) = panel_rect {
-        let (cx, cy) = (target.x, target.y);
-        let (cw, ch) = (target.w, target.h);
-        let off = (gap + border) as i32;
-        let long_w = cw + 2 * (gap + border);
-        let long_h = ch + 2 * (gap + border);
-        let ring = if ring_rect.is_some() {
-            vec![
-                Rect {
-                    x: cx - off,
-                    y: cy - off,
-                    w: long_w,
-                    h: border,
-                },
-                Rect {
-                    x: cx - off,
-                    y: cy + ch as i32 + gap as i32,
-                    w: long_w,
-                    h: border,
-                },
-                Rect {
-                    x: cx - off,
-                    y: cy - off,
-                    w: border,
-                    h: long_h,
-                },
-                Rect {
-                    x: cx + cw as i32 + gap as i32,
-                    y: cy - off,
-                    w: border,
-                    h: long_h,
-                },
-            ]
-        } else {
-            Vec::new()
-        };
+    let (ring, panel) = if let Some(target) = target {
         let allow_overlap = matches!(spec.mode, UiMode::Window { .. });
         (
-            ring,
+            ring_rects(&target, border, gap),
             place_panel(&target, scale, out_w, out_h, allow_overlap),
         )
     } else {
@@ -314,7 +279,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
     state.geom = None;
     state.buffer = None;
     state.drawn = (u8::MAX, u32::MAX);
-    state.clear_rect = None;
+    state.clear_rects.clear();
     state.frame_requested = false;
 
     let name = &state.spec.outputs[state.current_output].name;
@@ -358,6 +323,43 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
     layer.commit();
     state.layer = Some(layer);
     Ok(())
+}
+
+/// the four ring strips around a target rect: horizontals span the
+/// corners, verticals fill between them. shared by geometry build and
+/// the window tracker
+fn ring_rects(target: &Rect, border: u32, gap: u32) -> Vec<Rect> {
+    let (cx, cy) = (target.x, target.y);
+    let (cw, ch) = (target.w, target.h);
+    let off = (gap + border) as i32;
+    let long_w = cw + 2 * (gap + border);
+    let long_h = ch + 2 * (gap + border);
+    vec![
+        Rect {
+            x: cx - off,
+            y: cy - off,
+            w: long_w,
+            h: border,
+        },
+        Rect {
+            x: cx - off,
+            y: cy + ch as i32 + gap as i32,
+            w: long_w,
+            h: border,
+        },
+        Rect {
+            x: cx - off,
+            y: cy - off,
+            w: border,
+            h: long_h,
+        },
+        Rect {
+            x: cx + cw as i32 + gap as i32,
+            y: cy - off,
+            w: border,
+            h: long_h,
+        },
+    ]
 }
 
 /// clicks outside the panel fall through to the desktop; the panel
@@ -519,18 +521,17 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
     let out_h = out.physical.1 as i32;
     // window mode by definition here; overlap is safe
     let new_panel = place_panel(&rect, s, out_w, out_h, true);
-    let moved = match (&geom.panel, &new_panel) {
-        (Some(a), Some(b)) => (a.x, a.y) != (b.x, b.y),
-        (None, None) => false,
-        _ => true,
-    };
-    if !moved {
+    let u = |v: u32| ((f64::from(v) * s).round() as u32).max(1);
+    let new_ring = ring_rects(&rect, u(1), u(1));
+    if new_panel == geom.panel && new_ring == geom.ring {
         return;
     }
-    // clear the old panel pixels on the next draw and repaint at the
-    // new spot; the input region moves with it
-    state.clear_rect = geom.panel;
+    // blank everything at its old spot on the next draw and repaint at
+    // the new one; the input region moves with the panel
+    state.clear_rects.extend(geom.ring.iter().copied());
+    state.clear_rects.extend(geom.panel);
     let (stop, abort) = button_rects(new_panel.as_ref(), s);
+    geom.ring = new_ring;
     geom.panel = new_panel;
     geom.stop = stop;
     geom.abort = abort;
@@ -573,9 +574,9 @@ struct UiState {
 
     /// last drawn (phase, animation step), to skip no-op redraws
     drawn: (u8, u32),
-    /// panel pixels to blank on the next draw (the window-follow panel
-    /// moved away from here)
-    clear_rect: Option<Rect>,
+    /// chrome pixels to blank on the next draw (the window-follow ring
+    /// and panel moved away from here)
+    clear_rects: Vec<Rect>,
     /// the input region no longer matches the panel position
     input_region_stale: bool,
     /// a wl_surface.frame callback fired since the last track; the
@@ -657,7 +658,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         keyboard: None,
         panel_pointer: None,
         drawn: (u8::MAX, u32::MAX),
-        clear_rect: None,
+        clear_rects: Vec::new(),
         input_region_stale: false,
         frame_due: false,
         frame_requested: false,
@@ -815,7 +816,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
             state.retired.push(old);
         }
     }
-    let clear_rect = state.clear_rect.take();
+    let clear_rects = std::mem::take(&mut state.clear_rects);
     let UiState {
         pool,
         spec,
@@ -844,10 +845,10 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         ratio,
     };
     let mut damage: Vec<Rect> = Vec::new();
-    if let Some(old_panel) = clear_rect {
-        // the window-follow panel moved; blank where it used to be
-        p.rect_clipped(&old_panel, 0x0000_0000);
-        damage.push(old_panel);
+    for old in &clear_rects {
+        // the window-follow chrome moved; blank where it used to be
+        p.rect_clipped(old, 0x0000_0000);
+        damage.push(*old);
     }
     match &spec.mode {
         UiMode::Region { .. } | UiMode::Window { .. } => {
