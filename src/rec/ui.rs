@@ -81,21 +81,33 @@ pub enum UiMode {
     /// (other compositors expose no toplevel geometry) it stays where
     /// the window was picked
     Window {
+        /// local to the primary output at pick time
         rect: Rect,
         address: Option<String>,
-        /// the chrome output's logical origin, for converting the
-        /// window's global logical rect into output-local physical
-        output_logical_origin: (i32, i32),
     },
     /// transient centered countdown, no chrome while recording
     Fullscreen,
 }
 
+/// one monitor as the chrome sees it: enough to home a surface there
+/// and convert the followed window's global logical coords to local
+/// physical
+pub struct UiOutput {
+    pub name: String,
+    pub physical: (u32, u32),
+    pub logical_x: i32,
+    pub logical_y: i32,
+    pub logical_w: u32,
+    pub logical_h: u32,
+}
+
 pub struct UiSpec {
-    pub output_name: String,
-    /// the output's full size in physical pixels (the stream's buffer
-    /// dimensions); every coordinate in this module lives in this space
-    pub output_physical: (u32, u32),
+    /// every monitor; the window-follow panel re-homes its surface when
+    /// the window's center crosses to another one
+    pub outputs: Vec<UiOutput>,
+    /// index into `outputs`: where the chrome starts (the recorded
+    /// output, or the picked window's output)
+    pub primary: usize,
     pub mode: UiMode,
     pub countdown: u32,
 }
@@ -201,13 +213,14 @@ struct Geom {
     overlay: Rect,
 }
 
-fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
-    let (out_w, out_h) = (spec.output_physical.0 as i32, spec.output_physical.1 as i32);
-    let scale = f64::from(spec.output_physical.0) / f64::from(logical.0.max(1));
+fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exact: bool) -> Geom {
+    let physical = spec.outputs[out_idx].physical;
+    let (out_w, out_h) = (physical.0 as i32, physical.1 as i32);
+    let scale = f64::from(physical.0) / f64::from(logical.0.max(1));
     let ratio = if exact {
         1.0
     } else {
-        (f64::from(logical.0.max(1)) * scale.ceil()) / f64::from(spec.output_physical.0)
+        (f64::from(logical.0.max(1)) * scale.ceil()) / f64::from(physical.0)
     };
     let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
     let border = u(1);
@@ -288,6 +301,63 @@ fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
         abort,
         overlay,
     }
+}
+
+/// create the chrome surface on `state.current_output`, tearing down
+/// any previous one (window-follow re-homing across monitors). the new
+/// surface has no geometry until its configure arrives
+fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> {
+    if let Some(old) = state.layer.take() {
+        drop(old);
+    }
+    state.viewport = None;
+    state.geom = None;
+    state.buffer = None;
+    state.drawn = (u8::MAX, u32::MAX);
+    state.clear_rect = None;
+    state.frame_requested = false;
+
+    let name = &state.spec.outputs[state.current_output].name;
+    let wl_output = state
+        .output
+        .outputs()
+        .find(|o| state.output.info(o).and_then(|i| i.name).as_deref() == Some(name.as_str()))
+        .with_context(|| format!("no wl_output named {name:?}"))?;
+
+    let is_region = matches!(
+        state.spec.mode,
+        UiMode::Region { .. } | UiMode::Window { .. }
+    );
+    let surface = state.compositor.create_surface(qh);
+    let layer = state.layer_shell.create_layer_surface(
+        qh,
+        surface,
+        Layer::Overlay,
+        Some(NAME),
+        Some(&wl_output),
+    );
+    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+    layer.set_exclusive_zone(-1);
+    layer.set_keyboard_interactivity(if is_region {
+        // on-demand: esc works after the user clicks the panel; an
+        // exclusive grab would steal the whole keyboard mid-recording
+        KeyboardInteractivity::OnDemand
+    } else {
+        KeyboardInteractivity::None
+    });
+    // input region set to the panel's rect after geometry lands; empty
+    // until then so nothing is intercepted
+    let empty = Region::new(&state.compositor)?;
+    layer.wl_surface().set_input_region(Some(empty.wl_region()));
+    if let Some(vp) = &state.viewporter {
+        // exact-physical path: buffer at the output's native resolution,
+        // viewport maps it onto the surface's logical size
+        state.viewport = Some(vp.get_viewport(layer.wl_surface(), qh, ()));
+        layer.wl_surface().set_buffer_scale(1);
+    }
+    layer.commit();
+    state.layer = Some(layer);
+    Ok(())
 }
 
 /// clicks outside the panel fall through to the desktop; the panel
@@ -383,10 +453,9 @@ fn button_rects(panel: Option<&Rect>, scale: f64) -> (Rect, Rect) {
 /// only compositor that exposes it) and glide the panel along. a
 /// failed poll keeps the last known spot, so a closed window or a
 /// non-hyprland compositor degrades to the stationary panel
-fn track_window(state: &mut UiState) {
+fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
     let UiMode::Window {
         address: Some(address),
-        output_logical_origin: (ox, oy),
         ..
     } = &state.spec.mode
     else {
@@ -401,26 +470,53 @@ fn track_window(state: &mut UiState) {
         return;
     }
     state.last_track_poll = Some(Instant::now());
-    let Some(geom) = state.geom.as_mut() else {
+    if state.geom.is_none() {
         return;
-    };
+    }
     // errors mean the window closed or the compositor isn't hyprland;
     // both leave the panel where it was
     let Ok((wx, wy, ww, wh)) = crate::picker::toplevels::client_rect(address) else {
         return;
     };
+    // the surface re-homes when the window's center crosses monitors:
+    // a layer surface binds to one output at creation, so following
+    // across is destroy-and-recreate (a one-frame blink, only during a
+    // crossing)
+    let (cx, cy) = (wx + ww / 2.0, wy + wh / 2.0);
+    let target = state.spec.outputs.iter().position(|o| {
+        cx >= f64::from(o.logical_x)
+            && cx < f64::from(o.logical_x + o.logical_w as i32)
+            && cy >= f64::from(o.logical_y)
+            && cy < f64::from(o.logical_y + o.logical_h as i32)
+    });
+    if let Some(target) = target
+        && target != state.current_output
+    {
+        state.current_output = target;
+        if let Err(e) = rehome_surface(state, qh) {
+            tracing::warn!("moving chrome to another output: {e:#}");
+        }
+        // geometry rebuilds on the new surface's configure; placement
+        // happens on the next track tick
+        return;
+    }
+    let Some(geom) = state.geom.as_mut() else {
+        return;
+    };
+    let out = &state.spec.outputs[state.current_output];
+    let (ox, oy) = (out.logical_x, out.logical_y);
     let s = geom.scale;
     // signed on purpose: a window hanging off the top or left of the
     // output has negative local coords, and clamping them here invents
     // a phantom window whose placement lands nowhere near the real one
     let rect = Rect {
-        x: ((wx - f64::from(*ox)) * s).round() as i32,
-        y: ((wy - f64::from(*oy)) * s).round() as i32,
+        x: ((wx - f64::from(ox)) * s).round() as i32,
+        y: ((wy - f64::from(oy)) * s).round() as i32,
         w: (ww * s).round() as u32,
         h: (wh * s).round() as u32,
     };
-    let out_w = state.spec.output_physical.0 as i32;
-    let out_h = state.spec.output_physical.1 as i32;
+    let out_w = out.physical.0 as i32;
+    let out_h = out.physical.1 as i32;
     // window mode by definition here; overlap is safe
     let new_panel = place_panel(&rect, s, out_w, out_h, true);
     let moved = match (&geom.panel, &new_panel) {
@@ -494,6 +590,9 @@ struct UiState {
     /// query serializes every client; unthrottled polling starves other
     /// ipc users, including our own)
     last_track_poll: Option<Instant>,
+    /// index into spec.outputs of the surface's current home
+    current_output: usize,
+    viewporter: Option<WpViewporter>,
 }
 
 impl UiState {
@@ -536,6 +635,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     let pool = SlotPool::new(4096, &shm).context("shm pool")?;
 
     let is_region = matches!(spec.mode, UiMode::Region { .. } | UiMode::Window { .. });
+    let spec_primary = spec.primary.min(spec.outputs.len().saturating_sub(1));
     let mut state = UiState {
         registry,
         output,
@@ -563,50 +663,16 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         frame_requested: false,
         needs_commit: false,
         last_track_poll: None,
+        current_output: spec_primary,
+        viewporter: None,
     };
 
     // two roundtrips: globals list, then per-output metadata (names)
     event_queue.roundtrip(&mut state)?;
     event_queue.roundtrip(&mut state)?;
 
-    let wl_output = state
-        .output
-        .outputs()
-        .find(|o| {
-            state.output.info(o).and_then(|i| i.name).as_deref()
-                == Some(state.spec.output_name.as_str())
-        })
-        .with_context(|| format!("no wl_output named {:?}", state.spec.output_name))?;
-
-    let surface = state.compositor.create_surface(&qh);
-    let layer = state.layer_shell.create_layer_surface(
-        &qh,
-        surface,
-        Layer::Overlay,
-        Some(NAME),
-        Some(&wl_output),
-    );
-    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_exclusive_zone(-1);
-    layer.set_keyboard_interactivity(if is_region {
-        // on-demand: esc works after the user clicks the panel; an
-        // exclusive grab would steal the whole keyboard mid-recording
-        KeyboardInteractivity::OnDemand
-    } else {
-        KeyboardInteractivity::None
-    });
-    // input region set to the panel's rect after geometry lands; empty
-    // until then so nothing is intercepted
-    let empty = Region::new(&state.compositor)?;
-    layer.wl_surface().set_input_region(Some(empty.wl_region()));
-    if let Some(vp) = &viewporter {
-        // exact-physical path: buffer at the output's native resolution,
-        // viewport maps it onto the surface's logical size
-        state.viewport = Some(vp.get_viewport(layer.wl_surface(), &qh, ()));
-        layer.wl_surface().set_buffer_scale(1);
-    }
-    layer.commit();
-    state.layer = Some(layer);
+    state.viewporter = viewporter;
+    rehome_surface(&mut state, &qh)?;
 
     // pump until the first configure builds geometry, then draw
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -643,7 +709,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
             }
         );
         if tracking && std::mem::take(&mut state.frame_due) {
-            track_window(&mut state);
+            track_window(&mut state, &qh);
             if state.input_region_stale {
                 // best effort: a failed region rebuild leaves the old one
                 if let Err(e) = apply_input_region(&mut state) {
@@ -725,8 +791,8 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     let geom = state.geom.as_ref().expect("checked by redraw");
     let ratio = geom.ratio;
     let (bw, bh) = (
-        (f64::from(state.spec.output_physical.0) * ratio).round() as i32,
-        (f64::from(state.spec.output_physical.1) * ratio).round() as i32,
+        (f64::from(state.spec.outputs[state.current_output].physical.0) * ratio).round() as i32,
+        (f64::from(state.spec.outputs[state.current_output].physical.1) * ratio).round() as i32,
     );
     let stride = bw * 4;
 
@@ -1338,7 +1404,12 @@ impl LayerShellHandler for UiState {
         if let Some(vp) = &self.viewport {
             vp.set_destination(logical.0 as i32, logical.1 as i32);
         }
-        self.geom = Some(build_geom(&self.spec, logical, self.viewport.is_some()));
+        self.geom = Some(build_geom(
+            &self.spec,
+            self.current_output,
+            logical,
+            self.viewport.is_some(),
+        ));
         // force a repaint even if phase/step haven't moved
         self.drawn = (u8::MAX, u32::MAX);
     }
