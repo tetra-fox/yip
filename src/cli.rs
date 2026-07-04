@@ -56,19 +56,10 @@ pub fn print_version() {
     );
 }
 
+/// the screenshot flag set. flattened into the top-level parser in
+/// main.rs next to the subcommands; deriving Parser (not just Args)
+/// keeps `Cli::for_test` and the daemon IPC round-trip self-contained
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
-#[command(
-    // `about` defaults to CARGO_PKG_DESCRIPTION. clap's auto `--version`
-    // is disabled in favor of the `version` field routed through
-    // [`print_version`] for figlet layout control
-    disable_version_flag = true,
-    about,
-    after_help = concat!(
-        "Run `", env!("CARGO_PKG_NAME"),
-        " daemon` to start a background server; subsequent invocations reuse \
-         its capture-backend + warmed wgpu state for faster cold start."
-    ),
-)]
 pub struct Cli {
     /// capture an explicit region in logical (slurp) coords: "x,y wxh"
     ///
@@ -144,7 +135,7 @@ pub struct Cli {
     ///
     /// numeric value is a 0-based index (`-d 0`, `-d 1`). non-numeric
     /// value is matched against the display's name (`-d DP-1`, `-d eDP-1`).
-    /// run `yip --list-displays` to see what's available
+    /// run `yip displays` to see what's available
     #[arg(short, long, value_name = "INDEX|NAME")]
     pub display: Option<DisplaySelector>,
 
@@ -216,34 +207,6 @@ pub struct Cli {
     #[serde(default)]
     pub verbose: u8,
 
-    /// print a shell completion script to stdout, then exit
-    ///
-    /// supports bash, elvish, fish, nushell, powershell, zsh. usage:
-    /// `yip --completions zsh > ~/.zfunc/_yip`, etc. ignores all
-    /// other args
-    #[arg(long, value_name = "SHELL", value_enum, exclusive = true)]
-    #[serde(skip)]
-    pub completions: Option<CompletionShell>,
-
-    /// list available displays (index, name, geometry, scale) and exit
-    ///
-    /// the names are stable per session and what `-d` accepts. backend-
-    /// neutral -- wayland reports `wl_output` names like `DP-1`, the
-    /// future Windows backend would report `\\.\DISPLAY1` or similar
-    #[arg(long, exclusive = true)]
-    #[serde(skip)]
-    pub list_displays: bool,
-
-    /// print version info and exit
-    ///
-    /// tty path renders a figlet banner with the version inline and a
-    /// random italic tagline; piped/redirected stdout prints the bare
-    /// `yip <version>` instead. clap's built-in version flag is
-    /// disabled in favor of this so we can control the layout
-    #[arg(short = 'V', long = "version", exclusive = true)]
-    #[serde(skip)]
-    pub version: bool,
-
     /// coordinate space the user asked for on the picker flag. populated
     /// by `plan::normalize` after outputs are known, so the picker tooltip
     /// reports numbers in the user's chosen space. not a clap arg;
@@ -253,7 +216,18 @@ pub struct Cli {
     pub picker_space: CoordinateSpace,
 }
 
-/// shell completion targets for `--completions`. mirrors
+/// `yip daemon` flags
+#[derive(Parser, Debug)]
+pub struct DaemonCli {
+    /// verbosity: -v info, -vv debug, -vvv trace (default warn)
+    ///
+    /// applies to the daemon's own logs; clients pass their -v per
+    /// request. `RUST_LOG` overrides when set
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+    pub verbose: u8,
+}
+
+/// shell completion targets for `yip completions`. mirrors
 /// `clap_complete::Shell` plus Nushell, which lives in its own crate
 #[derive(Copy, Clone, Debug, clap::ValueEnum)]
 pub enum CompletionShell {
@@ -296,7 +270,7 @@ impl DisplaySelector {
                 if *i >= outputs.len() {
                     bail!(
                         "display index {i} out of range: {} display(s) available. \
-                         run `yip --list-displays` to see them",
+                         run `yip displays` to see them",
                         outputs.len(),
                     );
                 }
@@ -307,7 +281,7 @@ impl DisplaySelector {
                 .position(|o| o.name.as_deref() == Some(name.as_str()))
                 .ok_or_else(|| {
                     anyhow!(
-                        "no display named {name:?}. run `yip --list-displays` to \
+                        "no display named {name:?}. run `yip displays` to \
                          see available displays"
                     )
                 }),

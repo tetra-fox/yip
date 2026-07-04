@@ -41,12 +41,19 @@ fn install_stop_handler() {
     }
 }
 
-/// which monitor to record, plus the logical region within it when the
-/// target is a rect. the picker target lands with the recording UI
+/// which monitor to record, plus the sub-rect within it when the
+/// target is a rect (in whichever space the flag used)
 struct ResolvedTarget {
     output: OutputInfo,
+    area: Area,
+}
+
+enum Area {
+    Whole,
     /// global logical coords, guaranteed inside `output`
-    region: Option<crate::cli::Region>,
+    Logical(crate::cli::Region),
+    /// global physical max-scale coords, guaranteed inside `output`
+    Physical(crate::cli::Region),
 }
 
 fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<ResolvedTarget> {
@@ -66,16 +73,16 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
     match target {
         RecTarget::Display(sel) => Ok(ResolvedTarget {
             output: outputs[sel.resolve(outputs)?].clone(),
-            region: None,
+            area: Area::Whole,
         }),
         RecTarget::CursorMonitor => Ok(ResolvedTarget {
             output: monitor_under_cursor()?,
-            region: None,
+            area: Area::Whole,
         }),
+        // v1 records single-monitor regions only: a seam-crossing rect
+        // has no single physical coordinate system and the encoder wants
+        // one fixed resolution
         RecTarget::Region(r) => {
-            // v1 records single-monitor regions only: a seam-crossing
-            // rect has no single physical coordinate system and the
-            // encoder wants one fixed resolution
             let output = outputs
                 .iter()
                 .find(|o| {
@@ -85,39 +92,93 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
                         && r.y + r.h as i32 <= o.logical_y + o.logical_height
                 })
                 .cloned()
-                .with_context(|| {
-                    format!(
-                        "region \"{},{} {}x{}\" must fit inside a single monitor \
-                         (run `yip --list-displays` to see the layout)",
-                        r.x, r.y, r.w, r.h,
-                    )
-                })?;
+                .with_context(|| region_error(r))?;
             Ok(ResolvedTarget {
                 output,
-                region: Some(r.clone()),
+                area: Area::Logical(r.clone()),
             })
         }
-        RecTarget::Picker => {
+        RecTarget::RegionPhysical(r) => {
+            let scale = OutputCapture::info_global_scale(outputs)
+                .context("no monitor reports a physical mode; -R needs one")?;
+            let output = outputs
+                .iter()
+                .find(|o| {
+                    let (px, py, pw, ph) = o.physical_bounds(scale);
+                    f64::from(r.x) >= px
+                        && f64::from(r.y) >= py
+                        && f64::from(r.x + r.w as i32) <= px + pw
+                        && f64::from(r.y + r.h as i32) <= py + ph
+                })
+                .cloned()
+                .with_context(|| region_error(r))?;
+            Ok(ResolvedTarget {
+                output,
+                area: Area::Physical(r.clone()),
+            })
+        }
+        RecTarget::Picker(_) => {
             unreachable!("record() resolves the picker target before calling resolve_target")
         }
     }
 }
 
-/// project a global logical region into the output's buffer pixels,
-/// forcing even dimensions (H.265 4:2:0) and the 16px encoder minimum.
-/// dims round down so the recording never includes pixels outside what
-/// was asked for
-fn region_crop(r: &crate::cli::Region, o: &OutputInfo, buf_w: u32, buf_h: u32) -> Result<Crop> {
-    let rx = f64::from(buf_w) / f64::from(o.logical_width);
-    let ry = f64::from(buf_h) / f64::from(o.logical_height);
-    let x = (f64::from(r.x - o.logical_x) * rx).round() as u32;
-    let y = (f64::from(r.y - o.logical_y) * ry).round() as u32;
-    let w = ((f64::from(r.w) * rx).floor() as u32).min(buf_w.saturating_sub(x)) & !1;
-    let h = ((f64::from(r.h) * ry).floor() as u32).min(buf_h.saturating_sub(y)) & !1;
+fn region_error(r: &crate::cli::Region) -> String {
+    format!(
+        "region \"{},{} {}x{}\" must fit inside a single monitor \
+         (run `yip displays` to see the layout)",
+        r.x, r.y, r.w, r.h,
+    )
+}
+
+/// project the resolved area into the output's buffer pixels, forcing
+/// even dimensions (H.265 4:2:0) and the 16px encoder minimum. dims
+/// round down so the recording never includes pixels outside what was
+/// asked for. the logical case scales by buffer/logical; the physical
+/// case is already in pixel units and only needs re-basing onto this
+/// output (they differ only when this monitor's scale isn't the
+/// desktop's max scale)
+fn area_crop(
+    area: &Area,
+    o: &OutputInfo,
+    outputs: &[OutputInfo],
+    buf_w: u32,
+    buf_h: u32,
+) -> Result<Option<Crop>> {
+    let (fx, fy, fw, fh) = match area {
+        Area::Whole => return Ok(None),
+        Area::Logical(r) => {
+            let rx = f64::from(buf_w) / f64::from(o.logical_width);
+            let ry = f64::from(buf_h) / f64::from(o.logical_height);
+            (
+                f64::from(r.x - o.logical_x) * rx,
+                f64::from(r.y - o.logical_y) * ry,
+                f64::from(r.w) * rx,
+                f64::from(r.h) * ry,
+            )
+        }
+        Area::Physical(r) => {
+            let scale = OutputCapture::info_global_scale(outputs)
+                .expect("resolve_target already required a physical mode");
+            let (px, py, pw, _) = o.physical_bounds(scale);
+            // space units -> this output's buffer pixels
+            let k = f64::from(buf_w) / pw.max(1.0);
+            (
+                (f64::from(r.x) - px) * k,
+                (f64::from(r.y) - py) * k,
+                f64::from(r.w) * k,
+                f64::from(r.h) * k,
+            )
+        }
+    };
+    let x = fx.round() as u32;
+    let y = fy.round() as u32;
+    let w = (fw.floor() as u32).min(buf_w.saturating_sub(x)) & !1;
+    let h = (fh.floor() as u32).min(buf_h.saturating_sub(y)) & !1;
     if w < 16 || h < 16 {
         bail!("region is {w}x{h} physical pixels; the encoder needs at least 16x16");
     }
-    Ok(Crop { x, y, w, h })
+    Ok(Some(Crop { x, y, w, h }))
 }
 
 /// run the transparent recording picker and map the selection to a
@@ -125,6 +186,7 @@ fn region_crop(r: &crate::cli::Region, o: &OutputInfo, buf_w: u32, buf_h: u32) -
 fn pick_recording_area(
     outputs: &[OutputInfo],
     warmed: &gpu::Prewarmed,
+    space: crate::cli::CoordinateSpace,
 ) -> Result<Option<(OutputInfo, Crop)>> {
     let captures = outputs
         .iter()
@@ -141,8 +203,7 @@ fn pick_recording_area(
     let Some(picked) = crate::picker::pick(
         captures,
         warmed,
-        // tooltip in physical pixels: that's what the encoder will see
-        crate::cli::CoordinateSpace::Physical,
+        space,
         crate::picker::InitialMode::Region,
         Vec::new(),
         crate::picker::PresentationMode::Recording,
@@ -189,23 +250,20 @@ pub fn record(rec: &RecCli) -> Result<()> {
     let warmed = prewarm.wait()?;
     // the picker target resolves interactively (it needs the gpu for its
     // overlay); everything else resolves from the output list
-    let (output, region, picked_crop) = if matches!(target, RecTarget::Picker) {
-        let Some((output, crop)) = pick_recording_area(&outputs, &warmed)? else {
+    let (output, area, picked_crop) = if let RecTarget::Picker(space) = &target {
+        let Some((output, crop)) = pick_recording_area(&outputs, &warmed, *space)? else {
             bail!("selection cancelled; nothing written");
         };
-        (output, None, Some(crop))
+        (output, Area::Whole, Some(crop))
     } else {
         let resolved = resolve_target(&target, &outputs)?;
-        (resolved.output, resolved.region, None)
+        (resolved.output, resolved.area, None)
     };
     let query = gpu::dmabuf_modifier_query(&warmed);
     let mut stream = capturer.open_output_stream(&output, &query, !rec.no_cursor)?;
     let crop = match picked_crop {
         Some(c) => Some(c),
-        None => region
-            .as_ref()
-            .map(|r| region_crop(r, &output, stream.width, stream.height))
-            .transpose()?,
+        None => area_crop(&area, &output, &outputs, stream.width, stream.height)?,
     };
     let (width, height) = crop.map_or((stream.width, stream.height), |c| (c.w, c.h));
     if !width.is_multiple_of(2) || !height.is_multiple_of(2) {

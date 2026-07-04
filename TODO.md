@@ -93,8 +93,8 @@ output = ["~/Pictures/yip/%Y%m%d-%H%M%S.png", "@clipboard"]
 `[defaults]` is an **allowlist** of state-of-the-tool flags only:
 `compression`, `quality`, `encoding`, `include_cursor`, `clipboard`,
 `output` (the destination list, see below). Per-invocation intent
-flags (`-r`/`-R`/`-i`/`-I`/`-D`/`-d`, `--list-displays`, `--completions`,
-`--version`, `--verbose`) are **not** defaultable; putting them in
+flags (`-r`/`-R`/`-i`/`-I`/`-D`/`-d`, the informational subcommands,
+`--verbose`) are **not** defaultable; putting them in
 `[defaults]` is a config error. Verbose may move into the allowlist
 later but punt for v1.
 
@@ -841,9 +841,9 @@ yip update --check                # exit 0 if already latest, 1 if newer exists;
 ```
 
 Mirrors the existing flag style in [src/cli.rs](src/cli.rs). The
-subcommand is dispatched pre-clap in [src/main.rs](src/main.rs) the
-same way `yip daemon` already is, so the existing `-r` / `-d` / `-o`
-grammar stays untouched.
+subcommand slots into main.rs's clap subcommand tree next to `rec` /
+`daemon` / `displays`, so the existing `-r` / `-d` / `-o` grammar
+stays untouched.
 
 ### Source + asset convention
 
