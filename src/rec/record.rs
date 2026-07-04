@@ -219,26 +219,17 @@ pub fn record(rec: &RecCli) -> Result<()> {
     );
     install_stop_handler();
 
-    // chrome: borders + control panel around a sub-monitor region, or a
+    // chrome: a ring + control panel around a sub-monitor region, or a
     // transient countdown overlay when the whole monitor records (no
-    // outside space, and persistent chrome would land in the frames)
+    // outside space, and persistent chrome would land in the frames).
+    // the ui works in the same physical space as the crop, no conversion
     let ui_mode = match crop {
-        Some(c) if (c.w, c.h) != (stream.width, stream.height) => {
-            let rx = f64::from(stream.width) / f64::from(output.logical_width);
-            let ry = f64::from(stream.height) / f64::from(output.logical_height);
-            ui::UiMode::Region {
-                x: (f64::from(c.x) / rx).round() as i32,
-                y: (f64::from(c.y) / ry).round() as i32,
-                w: (f64::from(c.w) / rx).round() as u32,
-                h: (f64::from(c.h) / ry).round() as u32,
-            }
-        }
+        Some(c) if (c.w, c.h) != (stream.width, stream.height) => ui::UiMode::Region { crop: c },
         _ => ui::UiMode::Fullscreen,
     };
     let chrome = ui::spawn(ui::UiSpec {
         output_name: output.name.clone().unwrap_or_default(),
-        output_logical: (output.logical_width as u32, output.logical_height as u32),
-        scale: (f64::from(stream.width) / f64::from(output.logical_width)).ceil() as u32,
+        output_physical: (stream.width, stream.height),
         mode: ui_mode,
         countdown: rec.countdown,
     });

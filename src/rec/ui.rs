@@ -1,16 +1,28 @@
-//! recording chrome: four thin border surfaces just outside the
-//! recorded region plus a small control panel (countdown / elapsed
-//! readout, stop and abort buttons). runs on its own thread with its
-//! own wayland connection so the capture loop never blocks on ui
-//! events; the two sides talk through [`UiControl`] atomics.
+//! recording chrome: a border ring just outside the recorded region
+//! plus a small control panel (countdown / elapsed readout, stop and
+//! abort buttons), all drawn into one output-covering layer surface.
+//! runs on its own thread with its own wayland connection so the
+//! capture loop never blocks on ui events; the two sides talk through
+//! [`UiControl`] atomics.
 //!
-//! full-monitor recordings have no outside space for chrome, so they
+//! one full-output surface instead of per-element surfaces, on
+//! purpose: anchoring to all four edges means the surface's physical
+//! origin is exactly the output's, so nothing depends on how the
+//! compositor rounds a logical position at fractional scale. with
+//! wp_viewport the buffer is allocated at the output's exact physical
+//! resolution, buffer pixels map 1:1 to hardware pixels, and the ring
+//! can sit truly adjacent to the crop with no bleed and no gap. it
+//! also sidesteps a hyprland bug where a 1-logical-px surface at a
+//! fractional physical offset is culled outright. everything in this
+//! module is physical pixels; logical only appears at the viewport
+//! destination and the input region, which the protocol requires.
+//!
+//! full-monitor recordings have no outside space for a ring, so they
 //! get a transient centered countdown overlay instead, torn down when
 //! the phase flips to recording, before the encoder ingests a frame.
 //!
-//! chrome failure is never fatal: a compositor without layer-shell or
-//! transparency records fine, it just gets no on-screen controls
-//! (ctrl-c still stops)
+//! chrome failure is never fatal: a compositor without layer-shell
+//! records fine, it just gets no on-screen controls (ctrl-c stops)
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -44,16 +56,19 @@ use smithay_client_toolkit::{
         slot::{Buffer, SlotPool},
     },
 };
-use wayland_backend::client::ObjectId;
 use wayland_client::{
-    Connection, Proxy, QueueHandle,
+    Connection, QueueHandle, delegate_noop,
     globals::registry_queue_init,
     protocol::{
         wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_seat::WlSeat,
         wl_shm, wl_surface::WlSurface,
     },
 };
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
 
+use super::frames::Crop;
 use crate::NAME;
 
 pub const PHASE_COUNTDOWN: u8 = 0;
@@ -73,18 +88,17 @@ pub struct UiControl {
 }
 
 pub enum UiMode {
-    /// borders + control panel around an output-local logical rect
-    Region { x: i32, y: i32, w: u32, h: u32 },
+    /// ring + control panel around a physical crop of the output
+    Region { crop: Crop },
     /// transient centered countdown, no chrome while recording
     Fullscreen,
 }
 
 pub struct UiSpec {
     pub output_name: String,
-    /// output logical size, for panel placement and overlay centering
-    pub output_logical: (u32, u32),
-    /// integer buffer scale (ceil of physical/logical)
-    pub scale: u32,
+    /// the output's full size in physical pixels (the stream's buffer
+    /// dimensions); every coordinate in this module lives in this space
+    pub output_physical: (u32, u32),
     pub mode: UiMode,
     pub countdown: u32,
 }
@@ -136,18 +150,15 @@ pub fn spawn(spec: UiSpec) -> UiHandle {
     UiHandle { control, thread }
 }
 
-const BORDER_LOGICAL: u32 = 1;
-/// logical gap between the region edge and the border. chrome sits at
-/// integer logical positions but the crop is physical pixels; at
-/// fractional scales the two roundings can disagree by up to a
-/// physical pixel, and a border flush against the region would bleed
-/// its last physical row into the recording. one logical px of air
-/// absorbs the disagreement at any scale
-const BORDER_GAP: u32 = 1;
+// ui element sizes in logical units so apparent size holds across
+// display densities; scaled to physical once at geometry build
 const PANEL_W: u32 = 148;
 const PANEL_H: u32 = 32;
-/// gap between the region border and the panel
-const PANEL_GAP: i32 = 6;
+/// gap between the ring and the panel
+const PANEL_GAP: u32 = 6;
+const TEXT_AREA_W: u32 = 88;
+const STOP_RECT: (u32, u32, u32, u32) = (88, 4, 26, 24);
+const ABORT_RECT: (u32, u32, u32, u32) = (118, 4, 26, 24);
 const OVERLAY_W: u32 = 260;
 const OVERLAY_H: u32 = 104;
 
@@ -159,41 +170,145 @@ const COLOR_TEXT: u32 = 0xFFF2_F2F2;
 const COLOR_GRAY: u32 = 0xFF6A_6A6A;
 const COLOR_RED: u32 = 0xFFE0_5050;
 
-/// which region edge a border strip sits on; picks where the visible
-/// line lands inside the strip's buffer (the line hugs the outer side,
-/// the gap side facing the region stays transparent)
-#[derive(Copy, Clone, PartialEq)]
-enum Edge {
-    Top,
-    Bottom,
-    Left,
-    Right,
+/// a rectangle in physical pixels, possibly poking past the output
+/// (drawing clips)
+#[derive(Copy, Clone, Debug)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
 }
 
-#[derive(Copy, Clone, PartialEq)]
-enum SurfaceKind {
-    Border(Edge),
-    Panel,
-    Overlay,
+impl Rect {
+    const fn contains(&self, px: f64, py: f64) -> bool {
+        px >= self.x as f64
+            && px < (self.x + self.w as i32) as f64
+            && py >= self.y as f64
+            && py < (self.y + self.h as i32) as f64
+    }
 }
 
-struct UiSurface {
-    layer: LayerSurface,
-    kind: SurfaceKind,
-    /// logical size, fixed at creation
-    size: (u32, u32),
-    configured: bool,
-    /// the attached shm buffer, redrawn in place once the server
-    /// releases it. replaced-while-active buffers move to
-    /// [`UiState::retired`]
-    buffer: Option<Buffer>,
+/// chrome geometry, all physical pixels, computed once after the
+/// surface's first configure reports the logical size (needed for the
+/// physical-per-logical ratio that sizes ui elements)
+struct Geom {
+    /// physical px per logical px, for element sizing and pointer
+    /// coordinate conversion
+    scale: f64,
+    /// buffer px per physical px: 1.0 on the viewport path, larger on
+    /// the integer-scale fallback
+    ratio: f64,
+    ring: Vec<Rect>,
+    panel: Option<Rect>,
+    stop: Rect,
+    abort: Rect,
+    overlay: Rect,
 }
 
-/// panel-local logical x where the readout area ends and buttons begin
-const TEXT_AREA_W: u32 = 88;
-/// panel button hit boxes in panel-local logical coords: (x, y, w, h)
-const STOP_RECT: (f64, f64, f64, f64) = (88.0, 4.0, 26.0, 24.0);
-const ABORT_RECT: (f64, f64, f64, f64) = (118.0, 4.0, 26.0, 24.0);
+fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
+    let (out_w, out_h) = (spec.output_physical.0 as i32, spec.output_physical.1 as i32);
+    let scale = f64::from(spec.output_physical.0) / f64::from(logical.0.max(1));
+    let ratio = if exact {
+        1.0
+    } else {
+        (f64::from(logical.0.max(1)) * scale.ceil()) / f64::from(spec.output_physical.0)
+    };
+    let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
+    let border = u(1);
+    // air between crop and ring. zero on the viewport path (buffer
+    // pixels are hardware pixels, nothing can bleed); one border width
+    // on the fallback, where the compositor's downsampling can smear a
+    // fraction of the line into the neighboring physical pixel
+    let gap = if exact { 0 } else { border };
+
+    let (ring, panel) = if let UiMode::Region { crop } = &spec.mode {
+        let (cx, cy) = (crop.x as i32, crop.y as i32);
+        let (cw, ch) = (crop.w, crop.h);
+        let off = (gap + border) as i32;
+        let long_w = cw + 2 * (gap + border);
+        let long_h = ch + 2 * (gap + border);
+        let ring = vec![
+            Rect {
+                x: cx - off,
+                y: cy - off,
+                w: long_w,
+                h: border,
+            },
+            Rect {
+                x: cx - off,
+                y: cy + ch as i32 + gap as i32,
+                w: long_w,
+                h: border,
+            },
+            Rect {
+                x: cx - off,
+                y: cy - off,
+                w: border,
+                h: long_h,
+            },
+            Rect {
+                x: cx + cw as i32 + gap as i32,
+                y: cy - off,
+                w: border,
+                h: long_h,
+            },
+        ];
+        let (pw, ph) = (u(PANEL_W), u(PANEL_H));
+        let px = (cx + cw as i32 - pw as i32).max(0);
+        let below = cy + ch as i32 + off + u(PANEL_GAP) as i32;
+        let above = cy - off - u(PANEL_GAP) as i32 - ph as i32;
+        // below the region right-aligned, else above; neither fitting
+        // means ring-only (ctrl-c still stops)
+        let py = if below + ph as i32 <= out_h {
+            Some(below)
+        } else if above >= 0 {
+            Some(above)
+        } else {
+            None
+        };
+        (
+            ring,
+            py.map(|py| Rect {
+                x: px,
+                y: py,
+                w: pw,
+                h: ph,
+            }),
+        )
+    } else {
+        (Vec::new(), None)
+    };
+    let button = |r: (u32, u32, u32, u32), p: &Rect| Rect {
+        x: p.x + u(r.0) as i32,
+        y: p.y + u(r.1) as i32,
+        w: u(r.2),
+        h: u(r.3),
+    };
+    let zero = Rect {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+    let stop = panel.as_ref().map_or(zero, |p| button(STOP_RECT, p));
+    let abort = panel.as_ref().map_or(zero, |p| button(ABORT_RECT, p));
+    let overlay = Rect {
+        x: (out_w - u(OVERLAY_W) as i32) / 2,
+        y: (out_h - u(OVERLAY_H) as i32) / 2,
+        w: u(OVERLAY_W),
+        h: u(OVERLAY_H),
+    };
+    Geom {
+        scale,
+        ratio,
+        ring,
+        panel,
+        stop,
+        abort,
+        overlay,
+    }
+}
 
 struct UiState {
     registry: RegistryState,
@@ -204,28 +319,32 @@ struct UiState {
     layer_shell: LayerShell,
     pool: SlotPool,
 
+    spec: UiSpec,
     control: Arc<UiControl>,
-    scale: u32,
-    countdown: u32,
     countdown_started: Instant,
     recording_started: Option<Instant>,
 
-    surfaces: Vec<UiSurface>,
-    surface_ids: Vec<ObjectId>,
-
-    pointer: Option<ThemedPointer>,
-    keyboard: Option<WlKeyboard>,
-    /// panel-local pointer position while over the panel
-    panel_pointer: Option<(f64, f64)>,
-
-    /// last drawn (phase, animation step) per surface index, to skip
-    /// no-op redraws
-    drawn: Vec<(u8, u32)>,
+    layer: Option<LayerSurface>,
+    viewport: Option<WpViewport>,
+    /// logical size from the first configure; geometry builds once this
+    /// lands
+    geom: Option<Geom>,
+    /// the attached shm buffer, redrawn in place once the server
+    /// releases it. replaced-while-active buffers move to `retired`
+    buffer: Option<Buffer>,
     /// buffers replaced while the server still held them. dropping a
     /// Buffer returns its pool region to the freelist even when the
     /// server is still scanning it out (sctk's Slot::drop doesn't check
     /// activity), so these wait here until their slot goes inactive
     retired: Vec<Buffer>,
+
+    pointer: Option<ThemedPointer>,
+    keyboard: Option<WlKeyboard>,
+    /// pointer position in physical px while over the panel
+    panel_pointer: Option<(f64, f64)>,
+
+    /// last drawn (phase, animation step), to skip no-op redraws
+    drawn: (u8, u32),
 }
 
 impl UiState {
@@ -264,8 +383,10 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     let shm = Shm::bind(&globals, &qh).map_err(|e| anyhow!("wl_shm: {e}"))?;
     let layer_shell =
         LayerShell::bind(&globals, &qh).map_err(|e| anyhow!("zwlr_layer_shell_v1: {e}"))?;
+    let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
     let pool = SlotPool::new(4096, &shm).context("shm pool")?;
 
+    let is_region = matches!(spec.mode, UiMode::Region { .. });
     let mut state = UiState {
         registry,
         output,
@@ -274,18 +395,19 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         shm,
         layer_shell,
         pool,
+        spec,
         control,
-        scale: spec.scale.max(1),
-        countdown: spec.countdown,
         countdown_started: Instant::now(),
         recording_started: None,
-        surfaces: Vec::new(),
-        surface_ids: Vec::new(),
+        layer: None,
+        viewport: None,
+        geom: None,
+        buffer: None,
+        retired: Vec::new(),
         pointer: None,
         keyboard: None,
         panel_pointer: None,
-        drawn: Vec::new(),
-        retired: Vec::new(),
+        drawn: (u8::MAX, u32::MAX),
     };
 
     // two roundtrips: globals list, then per-output metadata (names)
@@ -296,114 +418,68 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         .output
         .outputs()
         .find(|o| {
-            state.output.info(o).and_then(|i| i.name).as_deref() == Some(spec.output_name.as_str())
+            state.output.info(o).and_then(|i| i.name).as_deref()
+                == Some(state.spec.output_name.as_str())
         })
-        .with_context(|| format!("no wl_output named {:?}", spec.output_name))?;
+        .with_context(|| format!("no wl_output named {:?}", state.spec.output_name))?;
 
-    let (out_w, out_h) = (spec.output_logical.0 as i32, spec.output_logical.1 as i32);
-    match spec.mode {
-        UiMode::Region { x, y, w, h } => {
-            let off = (BORDER_LOGICAL + BORDER_GAP) as i32;
-            let thick = BORDER_LOGICAL + BORDER_GAP;
-            // each strip is border line + gap in one 2-logical-px
-            // surface, with the gap pixel transparent. the gap keeps the
-            // line's physical footprint out of the crop at fractional
-            // scales (the two integer roundings can disagree by up to a
-            // physical pixel), and folding it into the surface keeps the
-            // surface box above the size hyprland mis-rounds to nothing:
-            // a 1-logical-px surface at a fractional physical offset
-            // (e.g. logical 603 at scale 1.6 = phys 964.8) is culled
-            // entirely, which showed as missing border sides.
-            // TODO: reduce and report upstream, then shrink to 1px strips
-            // verticals span the full outline height so the corner pixel
-            // between a horizontal line and a vertical line (the gap row)
-            // is filled by the vertical's line instead of staying
-            // transparent as a notch. in the 2x2 corner overlap, line
-            // beats gap whichever surface stacks on top
-            let strips = [
-                (x - off, y - off, w + 2 * off as u32, thick, Edge::Top),
-                (
-                    x - off,
-                    y + h as i32,
-                    w + 2 * off as u32,
-                    thick,
-                    Edge::Bottom,
-                ),
-                (x - off, y - off, thick, h + 2 * off as u32, Edge::Left),
-                (
-                    x + w as i32,
-                    y - off,
-                    thick,
-                    h + 2 * off as u32,
-                    Edge::Right,
-                ),
-            ];
-            for (sx, sy, sw, sh, edge) in strips {
-                // clip to the output instead of skipping outright: a
-                // region flush with one monitor edge keeps its other
-                // three borders (the corner overshoot used to drop the
-                // whole strip). a fully off-screen strip clips to empty
-                let cx = sx.max(0);
-                let cy = sy.max(0);
-                let cw = (sx + sw as i32).min(out_w) - cx;
-                let ch = (sy + sh as i32).min(out_h) - cy;
-                if cw <= 0 || ch <= 0 {
-                    continue;
-                }
-                create_surface(
-                    &mut state,
-                    &qh,
-                    &wl_output,
-                    SurfaceKind::Border(edge),
-                    (cx, cy),
-                    (cw as u32, ch as u32),
-                )?;
-            }
-            // panel below the region right-aligned, else above; neither
-            // fitting means borders-only (ctrl-c still stops)
-            let px = (x + w as i32 - PANEL_W as i32).max(0);
-            let below = y + h as i32 + off + PANEL_GAP;
-            let above = y - off - PANEL_GAP - PANEL_H as i32;
-            let py = if below + (PANEL_H as i32) <= out_h {
-                Some(below)
-            } else if above >= 0 {
-                Some(above)
-            } else {
-                None
-            };
-            if let Some(py) = py {
-                create_surface(
-                    &mut state,
-                    &qh,
-                    &wl_output,
-                    SurfaceKind::Panel,
-                    (px, py),
-                    (PANEL_W, PANEL_H),
-                )?;
-            }
-        }
-        UiMode::Fullscreen => {
-            let px = (out_w - OVERLAY_W as i32) / 2;
-            let py = (out_h - OVERLAY_H as i32) / 2;
-            create_surface(
-                &mut state,
-                &qh,
-                &wl_output,
-                SurfaceKind::Overlay,
-                (px, py),
-                (OVERLAY_W, OVERLAY_H),
-            )?;
-        }
+    let surface = state.compositor.create_surface(&qh);
+    let layer = state.layer_shell.create_layer_surface(
+        &qh,
+        surface,
+        Layer::Overlay,
+        Some(NAME),
+        Some(&wl_output),
+    );
+    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+    layer.set_exclusive_zone(-1);
+    layer.set_keyboard_interactivity(if is_region {
+        // on-demand: esc works after the user clicks the panel; an
+        // exclusive grab would steal the whole keyboard mid-recording
+        KeyboardInteractivity::OnDemand
+    } else {
+        KeyboardInteractivity::None
+    });
+    // input region set to the panel's rect after geometry lands; empty
+    // until then so nothing is intercepted
+    let empty = Region::new(&state.compositor)?;
+    layer.wl_surface().set_input_region(Some(empty.wl_region()));
+    if let Some(vp) = &viewporter {
+        // exact-physical path: buffer at the output's native resolution,
+        // viewport maps it onto the surface's logical size
+        state.viewport = Some(vp.get_viewport(layer.wl_surface(), &qh, ()));
+        layer.wl_surface().set_buffer_scale(1);
     }
-    state.drawn = vec![(u8::MAX, u32::MAX); state.surfaces.len()];
+    layer.commit();
+    state.layer = Some(layer);
 
-    // pump until every surface got its first configure, then draw
+    // pump until the first configure builds geometry, then draw
     let deadline = Instant::now() + Duration::from_secs(2);
-    while state.surfaces.iter().any(|s| !s.configured) {
+    while state.geom.is_none() {
         if Instant::now() > deadline {
-            anyhow::bail!("layer surfaces never configured");
+            anyhow::bail!("layer surface never configured");
         }
         event_queue.blocking_dispatch(&mut state)?;
+    }
+    // clicks outside the panel fall through to the desktop; the panel
+    // itself takes pointer input (and keyboard focus when clicked)
+    if let (Some(panel), Some(layer)) = (
+        state.geom.as_ref().and_then(|g| g.panel),
+        state.layer.as_ref(),
+    ) {
+        let scale = state.geom.as_ref().expect("geom is Some").scale;
+        let region = Region::new(&state.compositor)?;
+        // physical -> logical, rounded outward so the whole panel is
+        // clickable
+        let lx = (f64::from(panel.x as u32) / scale).floor() as i32;
+        let ly = (f64::from(panel.y as u32) / scale).floor() as i32;
+        let lw = (f64::from(panel.w) / scale).ceil() as i32 + 1;
+        let lh = (f64::from(panel.h) / scale).ceil() as i32 + 1;
+        region.add(lx, ly, lw, lh);
+        layer
+            .wl_surface()
+            .set_input_region(Some(region.wl_region()));
+        layer.commit();
     }
 
     loop {
@@ -413,12 +489,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         }
         // the fullscreen overlay must be gone before the encoder ingests
         // its first frame; recording-phase entry is that signal
-        if phase == PHASE_RECORDING
-            && state
-                .surfaces
-                .iter()
-                .all(|s| s.kind == SurfaceKind::Overlay)
-        {
+        if phase == PHASE_RECORDING && !is_region {
             break;
         }
         if phase == PHASE_RECORDING && state.recording_started.is_none() {
@@ -426,7 +497,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         }
         // keep while the server still holds them; drop frees the region
         state.retired.retain(|b| b.slot().has_active_buffers());
-        redraw_all(&mut state, &qh);
+        redraw(&mut state, phase);
         event_queue.flush()?;
         // 10hz tick: elapsed readout at 0.1s precision and the countdown
         // border animation both update at this cadence
@@ -448,138 +519,93 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     Ok(())
 }
 
-fn create_surface(
-    state: &mut UiState,
-    qh: &QueueHandle<UiState>,
-    wl_output: &WlOutput,
-    kind: SurfaceKind,
-    pos: (i32, i32),
-    size: (u32, u32),
-) -> Result<()> {
-    let surface = state.compositor.create_surface(qh);
-    let layer = state.layer_shell.create_layer_surface(
-        qh,
-        surface,
-        Layer::Overlay,
-        Some(NAME),
-        Some(wl_output),
-    );
-    layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-    layer.set_margin(pos.1, 0, 0, pos.0);
-    layer.set_size(size.0, size.1);
-    layer.set_exclusive_zone(-1);
-    match kind {
-        SurfaceKind::Panel => {
-            // on-demand: esc works after the user clicks the panel; an
-            // exclusive grab would steal the whole keyboard mid-recording
-            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-        }
-        SurfaceKind::Border(_) | SurfaceKind::Overlay => {
-            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            // clicks pass through to the desktop underneath
-            let region = Region::new(&state.compositor)?;
-            layer
-                .wl_surface()
-                .set_input_region(Some(region.wl_region()));
-        }
-    }
-    layer.wl_surface().set_buffer_scale(state.scale as i32);
-    layer.commit();
-    state.surface_ids.push(layer.wl_surface().id());
-    state.surfaces.push(UiSurface {
-        layer,
-        kind,
-        size,
-        configured: false,
-        buffer: None,
-    });
-    Ok(())
-}
-
-/// animation step for redraw dedup: countdown ticks at 10hz (border
-/// lerp + digit), recording at 10hz (elapsed readout); borders during
-/// recording are static after the first green draw
-fn anim_step(state: &UiState, kind: SurfaceKind, phase: u8) -> u32 {
-    match (phase, kind) {
-        (PHASE_COUNTDOWN, _) => (state.countdown_started.elapsed().as_millis() / 100) as u32,
-        (PHASE_RECORDING, SurfaceKind::Panel) => state
+/// animation step for redraw dedup: countdown ticks at 10hz (ring lerp
+/// + digit), recording at 10hz (elapsed readout)
+fn anim_step(state: &UiState, phase: u8) -> u32 {
+    match phase {
+        PHASE_COUNTDOWN => (state.countdown_started.elapsed().as_millis() / 100) as u32,
+        PHASE_RECORDING => state
             .recording_started
             .map_or(0, |t| (t.elapsed().as_millis() / 100) as u32),
         _ => 0,
     }
 }
 
-fn redraw_all(state: &mut UiState, _qh: &QueueHandle<UiState>) {
-    let phase = state.phase();
-    for i in 0..state.surfaces.len() {
-        if !state.surfaces[i].configured {
-            continue;
-        }
-        let kind = state.surfaces[i].kind;
-        let step = anim_step(state, kind, phase);
-        if state.drawn[i] == (phase, step) {
-            continue;
-        }
-        state.drawn[i] = (phase, step);
-        if let Err(e) = draw_surface(state, i, phase) {
-            tracing::warn!("ui draw failed: {e:#}");
-        }
+fn redraw(state: &mut UiState, phase: u8) {
+    if state.geom.is_none() || state.layer.is_none() {
+        return;
+    }
+    let step = anim_step(state, phase);
+    if state.drawn == (phase, step) {
+        return;
+    }
+    state.drawn = (phase, step);
+    if let Err(e) = draw(state, phase) {
+        tracing::warn!("ui draw failed: {e:#}");
     }
 }
 
-fn draw_surface(state: &mut UiState, idx: usize, phase: u8) -> Result<()> {
-    let (lw, lh) = state.surfaces[idx].size;
-    let s = state.scale;
-    let (pw, ph) = ((lw * s) as i32, (lh * s) as i32);
-    let stride = pw * 4;
+fn draw(state: &mut UiState, phase: u8) -> Result<()> {
+    let geom = state.geom.as_ref().expect("checked by redraw");
+    let ratio = geom.ratio;
+    let (bw, bh) = (
+        (f64::from(state.spec.output_physical.0) * ratio).round() as i32,
+        (f64::from(state.spec.output_physical.1) * ratio).round() as i32,
+    );
+    let stride = bw * 4;
 
     // redraw in place when the server released the previous buffer (the
     // steady state at 10hz); allocate fresh only while it's still held,
     // retiring the old one so its region can't be reused under the
     // server. shm release means the content was consumed, so in-place
     // writes don't tear
-    let reusable = state.surfaces[idx]
+    let reusable = state
         .buffer
         .as_ref()
         .is_some_and(|b| !b.slot().has_active_buffers());
-    if !reusable {
-        let (fresh, _) = state
+    let fresh = !reusable;
+    if fresh {
+        let (new_buf, _) = state
             .pool
-            .create_buffer(pw, ph, stride, wl_shm::Format::Argb8888)
+            .create_buffer(bw, bh, stride, wl_shm::Format::Argb8888)
             .map_err(|e| anyhow!("create_buffer: {e}"))?;
-        if let Some(old) = state.surfaces[idx].buffer.replace(fresh) {
+        if let Some(old) = state.buffer.replace(new_buf) {
             state.retired.push(old);
         }
     }
     let UiState {
-        surfaces,
         pool,
-        control,
-        countdown,
+        spec,
+        buffer,
+        geom,
+        layer,
         countdown_started,
         recording_started,
         panel_pointer,
         ..
     } = state;
-    let (countdown, countdown_started, recording_started, panel_pointer) = (
-        *countdown,
-        *countdown_started,
-        *recording_started,
-        *panel_pointer,
-    );
-    let _ = control;
-    let buffer = surfaces[idx].buffer.as_ref().expect("just ensured");
+    let geom = geom.as_ref().expect("checked by redraw");
+    let buffer = buffer.as_ref().expect("just ensured");
     let canvas = buffer
         .canvas(pool)
         .context("buffer canvas unavailable after release check")?;
+    let countdown = spec.countdown;
+    let countdown_left = 0.max(i64::from(countdown) - countdown_started.elapsed().as_secs() as i64);
 
-    let kind = surfaces[idx].kind;
-    match kind {
-        SurfaceKind::Border(edge) => {
-            // white -> light blue over the countdown, snap to green while
-            // recording. only the outer line pixel is painted; the gap
-            // pixel facing the region stays transparent
-            let color = match phase {
+    if fresh {
+        fill(canvas, 0x0000_0000);
+    }
+    let mut p = Painter {
+        canvas,
+        width: bw as u32,
+        ratio,
+    };
+    let mut damage: Vec<Rect> = Vec::new();
+    match &spec.mode {
+        UiMode::Region { .. } => {
+            // ring: white -> light blue over the countdown, green while
+            // recording
+            let ring_color = match phase {
                 PHASE_COUNTDOWN => {
                     let t = (countdown_started.elapsed().as_secs_f32() / (countdown.max(1) as f32))
                         .min(1.0);
@@ -587,83 +613,99 @@ fn draw_surface(state: &mut UiState, idx: usize, phase: u8) -> Result<()> {
                 }
                 _ => COLOR_GREEN,
             };
-            fill(canvas, 0x0000_0000);
-            let t = BORDER_LOGICAL * s;
-            let (bx, by, bw, bh) = match edge {
-                Edge::Top => (0, 0, pw as u32, t),
-                Edge::Bottom => (0, t, pw as u32, t),
-                Edge::Left => (0, 0, t, ph as u32),
-                Edge::Right => (t, 0, t, ph as u32),
-            };
-            fill_rect(canvas, pw as u32, bx, by, bw, bh, color);
-        }
-        SurfaceKind::Panel => {
-            fill(canvas, COLOR_PANEL_BG);
-            let text = if phase == PHASE_COUNTDOWN {
-                let left =
-                    0.max(i64::from(countdown) - countdown_started.elapsed().as_secs() as i64);
-                format!("{left}")
-            } else {
-                let e = recording_started.map_or(Duration::ZERO, |t| t.elapsed());
-                let total = e.as_secs();
-                format!(
-                    "{}:{:02}.{}",
-                    total / 60,
-                    total % 60,
-                    e.subsec_millis() / 100
-                )
-            };
-            // readout centered in the area left of the buttons. scale 2
-            // fits the widest realistic elapsed form (7 glyphs = 82
-            // logical px) inside TEXT_AREA_W with room to spare
-            let tscale = 2 * s;
-            let tw = text_width(&text, tscale);
-            let tx = ((TEXT_AREA_W * s).saturating_sub(tw)) / 2;
-            let ty = (ph as u32 - 7 * tscale) / 2;
-            draw_text(canvas, pw as u32, &text, tx, ty, tscale, COLOR_TEXT);
+            for r in &geom.ring {
+                p.rect_clipped(r, ring_color);
+                damage.push(*r);
+            }
+            if let Some(panel) = &geom.panel {
+                p.rect_clipped(panel, COLOR_PANEL_BG);
+                let text = if phase == PHASE_COUNTDOWN {
+                    format!("{countdown_left}")
+                } else {
+                    let e = recording_started.map_or(Duration::ZERO, |t| t.elapsed());
+                    let total = e.as_secs();
+                    format!(
+                        "{}:{:02}.{}",
+                        total / 60,
+                        total % 60,
+                        e.subsec_millis() / 100
+                    )
+                };
+                // readout centered in the area left of the buttons. the
+                // font unit tracks display density like every other
+                // element; 2 logical per font px fits the widest elapsed
+                // form in the text area
+                let font = ((2.0 * geom.scale).round() as u32).max(1);
+                let tw = text_width(&text, font);
+                let area = ((f64::from(TEXT_AREA_W) * geom.scale).round() as u32).min(panel.w);
+                // panel.x >= 0 by the placement clamp
+                let tx = panel.x as u32 + area.saturating_sub(tw) / 2;
+                let ty = panel.y as u32 + (panel.h.saturating_sub(7 * font)) / 2;
+                p.text(&text, tx, ty, font, COLOR_TEXT);
 
-            let hover = panel_pointer;
-            let stop_color = if phase == PHASE_RECORDING {
-                COLOR_TEXT
-            } else {
-                // grayed during countdown: nothing to save yet
-                COLOR_GRAY
-            };
-            draw_button(canvas, pw as u32, s, STOP_RECT, hover, |c, w, r| {
-                // filled square = stop
-                fill_rect(c, w, r.0 + 8 * s, r.1 + 7 * s, 10 * s, 10 * s, stop_color);
-            });
-            draw_button(canvas, pw as u32, s, ABORT_RECT, hover, |c, w, r| {
-                draw_cross(c, w, r.0 + 8 * s, r.1 + 7 * s, 10 * s, COLOR_RED);
-            });
+                let hover = *panel_pointer;
+                let hovered = |r: &Rect| hover.is_some_and(|(px, py)| r.contains(px, py));
+                let stop_color = if phase == PHASE_RECORDING {
+                    COLOR_TEXT
+                } else {
+                    // grayed during countdown: nothing to save yet
+                    COLOR_GRAY
+                };
+                let icon_unit = ((geom.scale).round() as u32).max(1);
+                for (rect, is_stop) in [(&geom.stop, true), (&geom.abort, false)] {
+                    if hovered(rect) {
+                        p.rect_clipped(rect, 0xFF3A_3A3E);
+                    }
+                    let inset_x = rect.x as u32 + 8 * icon_unit;
+                    let inset_y = rect.y as u32 + 7 * icon_unit;
+                    if is_stop {
+                        // filled square = stop
+                        p.rect(inset_x, inset_y, 10 * icon_unit, 10 * icon_unit, stop_color);
+                    } else {
+                        p.cross(inset_x, inset_y, 10 * icon_unit, COLOR_RED);
+                    }
+                }
+                damage.push(*panel);
+            }
         }
-        SurfaceKind::Overlay => {
-            fill(canvas, COLOR_PANEL_BG);
-            let left = 0.max(i64::from(countdown) - countdown_started.elapsed().as_secs() as i64);
-            let digit = format!("{left}");
-            let dscale = 8 * s;
-            let dx = ((pw as u32).saturating_sub(text_width(&digit, dscale))) / 2;
-            draw_text(canvas, pw as u32, &digit, dx, 8 * s, dscale, COLOR_TEXT);
+        UiMode::Fullscreen => {
+            let ov = &geom.overlay;
+            p.rect_clipped(ov, COLOR_PANEL_BG);
+            let digit = format!("{countdown_left}");
+            let dfont = ((8.0 * geom.scale).round() as u32).max(1);
+            let hfont = ((2.0 * geom.scale).round() as u32).max(1);
+            let pad = ((8.0 * geom.scale).round() as u32).max(1);
+            let dx = ov.x as u32 + ov.w.saturating_sub(text_width(&digit, dfont)) / 2;
+            p.text(&digit, dx, ov.y as u32 + pad, dfont, COLOR_TEXT);
             let hint = "CTRL-C TO STOP";
-            let hscale = 2 * s;
-            let hx = ((pw as u32).saturating_sub(text_width(hint, hscale))) / 2;
-            draw_text(
-                canvas,
-                pw as u32,
+            let hx = ov.x as u32 + ov.w.saturating_sub(text_width(hint, hfont)) / 2;
+            p.text(
                 hint,
                 hx,
-                8 * s + 7 * dscale + 8 * s,
-                hscale,
+                ov.y as u32 + pad + 7 * dfont + pad,
+                hfont,
                 COLOR_GRAY,
             );
+            damage.push(*ov);
         }
     }
 
-    let surface = surfaces[idx].layer.wl_surface();
+    let layer = layer.as_ref().expect("checked by redraw");
+    let surface = layer.wl_surface();
     buffer
         .attach_to(surface)
         .map_err(|e| anyhow!("attach: {e}"))?;
-    surface.damage_buffer(0, 0, pw, ph);
+    if fresh {
+        surface.damage_buffer(0, 0, bw, bh);
+    } else {
+        for r in &damage {
+            let x = (f64::from(r.x.max(0) as u32) * ratio).floor() as i32;
+            let y = (f64::from(r.y.max(0) as u32) * ratio).floor() as i32;
+            let w = (f64::from(r.w) * ratio).ceil() as i32 + 1;
+            let h = (f64::from(r.h) * ratio).ceil() as i32 + 1;
+            surface.damage_buffer(x, y, w, h);
+        }
+    }
     surface.commit();
     Ok(())
 }
@@ -683,6 +725,7 @@ fn fill(canvas: &mut [u8], color: u32) {
     }
 }
 
+/// buffer-coordinate rect fill; silently clips rows/cols outside
 fn fill_rect(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32, w: u32, h: u32, color: u32) {
     let bytes = color.to_le_bytes();
     for row in y..y + h {
@@ -697,51 +740,65 @@ fn fill_rect(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32, w: u32, h: u32, c
     }
 }
 
-/// an X of two 2px-wide diagonals inside a size*size box
-fn draw_cross(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32, size: u32, color: u32) {
-    let bytes = color.to_le_bytes();
-    let thick = (size / 6).max(1) as i32;
-    for dy in 0..size as i32 {
-        for dx in 0..size as i32 {
-            let on_main = (dx - dy).abs() < thick;
-            let on_anti = (dx + dy - (size as i32 - 1)).abs() < thick;
-            if on_main || on_anti {
-                let start =
-                    (((y as i32 + dy) as u32 * canvas_w + (x as i32 + dx) as u32) * 4) as usize;
-                if let Some(px) = canvas.get_mut(start..start + 4) {
-                    px.copy_from_slice(&bytes);
+/// paints physical-pixel shapes into a buffer, routing coordinates
+/// through the buffer ratio (1.0 on the viewport path)
+struct Painter<'a> {
+    canvas: &'a mut [u8],
+    width: u32,
+    ratio: f64,
+}
+
+impl Painter<'_> {
+    fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: u32) {
+        let bx = (f64::from(x) * self.ratio).round() as u32;
+        let by = (f64::from(y) * self.ratio).round() as u32;
+        let bw = (f64::from(w) * self.ratio).round().max(1.0) as u32;
+        let bh = (f64::from(h) * self.ratio).round().max(1.0) as u32;
+        fill_rect(self.canvas, self.width, bx, by, bw, bh, color);
+    }
+
+    /// signed rect, clipped to the buffer (ring/panel rects may poke
+    /// past the output)
+    fn rect_clipped(&mut self, r: &Rect, color: u32) {
+        let bh = (self.canvas.len() / 4) as u32 / self.width.max(1);
+        let x0 = ((f64::from(r.x.max(0) as u32) * self.ratio).round() as u32).min(self.width);
+        let y0 = ((f64::from(r.y.max(0) as u32) * self.ratio).round() as u32).min(bh);
+        let x1 =
+            (((f64::from(r.x + r.w as i32) * self.ratio).round()).max(0.0) as u32).min(self.width);
+        let y1 = (((f64::from(r.y + r.h as i32) * self.ratio).round()).max(0.0) as u32).min(bh);
+        if x1 > x0 && y1 > y0 {
+            fill_rect(self.canvas, self.width, x0, y0, x1 - x0, y1 - y0, color);
+        }
+    }
+
+    /// an X of two diagonals inside a size*size box
+    fn cross(&mut self, x: u32, y: u32, size: u32, color: u32) {
+        let thick = (size / 6).max(1) as i32;
+        for dy in 0..size as i32 {
+            for dx in 0..size as i32 {
+                let on_main = (dx - dy).abs() < thick;
+                let on_anti = (dx + dy - (size as i32 - 1)).abs() < thick;
+                if on_main || on_anti {
+                    self.rect(x + dx as u32, y + dy as u32, 1, 1, color);
                 }
             }
         }
     }
-}
 
-/// draw a button hit box: hover highlight, then the icon via `icon`
-/// with the box's physical origin
-fn draw_button(
-    canvas: &mut [u8],
-    canvas_w: u32,
-    s: u32,
-    rect: (f64, f64, f64, f64),
-    hover: Option<(f64, f64)>,
-    icon: impl FnOnce(&mut [u8], u32, (u32, u32)),
-) {
-    let (rx, ry, rw, rh) = rect;
-    let hovered =
-        hover.is_some_and(|(px, py)| px >= rx && px < rx + rw && py >= ry && py < ry + rh);
-    let (bx, by) = ((rx as u32) * s, (ry as u32) * s);
-    if hovered {
-        fill_rect(
-            canvas,
-            canvas_w,
-            bx,
-            by,
-            rw as u32 * s,
-            rh as u32 * s,
-            0xFF3A_3A3E,
-        );
+    fn text(&mut self, text: &str, x: u32, y: u32, font: u32, color: u32) {
+        let mut cx = x;
+        for &c in text.as_bytes() {
+            let rows = glyph(c);
+            for (row, bits) in rows.iter().enumerate() {
+                for col in 0..5u32 {
+                    if (bits >> (4 - col)) & 1 != 0 {
+                        self.rect(cx + col * font, y + row as u32 * font, font, font, color);
+                    }
+                }
+            }
+            cx += 6 * font;
+        }
     }
-    icon(canvas, canvas_w, (bx, by));
 }
 
 /// 5x7 bitmap glyphs, 5 LSBs per row. the digit shapes match the
@@ -773,34 +830,11 @@ const fn glyph(c: u8) -> [u8; 7] {
     }
 }
 
-/// physical width of `text` at `scale` px per font pixel (5px glyph +
-/// 1px spacing)
-const fn text_width(text: &str, scale: u32) -> u32 {
+/// physical width of `text` at `font` physical px per font pixel (5px
+/// glyph + 1px spacing)
+const fn text_width(text: &str, font: u32) -> u32 {
     let n = text.len() as u32;
-    if n == 0 { 0 } else { n * 6 * scale - scale }
-}
-
-fn draw_text(canvas: &mut [u8], canvas_w: u32, text: &str, x: u32, y: u32, scale: u32, color: u32) {
-    let mut cx = x;
-    for &c in text.as_bytes() {
-        let rows = glyph(c);
-        for (row, bits) in rows.iter().enumerate() {
-            for col in 0..5u32 {
-                if (bits >> (4 - col)) & 1 != 0 {
-                    fill_rect(
-                        canvas,
-                        canvas_w,
-                        cx + col * scale,
-                        y + row as u32 * scale,
-                        scale,
-                        scale,
-                        color,
-                    );
-                }
-            }
-        }
-        cx += 6 * scale;
-    }
+    if n == 0 { 0 } else { n * 6 * font - font }
 }
 
 impl CompositorHandler for UiState {
@@ -969,11 +1003,16 @@ impl PointerHandler for UiState {
         _: &WlPointer,
         events: &[PointerEvent],
     ) {
+        let Some(scale) = self.geom.as_ref().map(|g| g.scale) else {
+            return;
+        };
         for ev in events {
-            // only the panel has a non-empty input region
+            // events only arrive inside the input region (the panel);
+            // positions convert to the module's physical space
+            let phys = (ev.position.0 * scale, ev.position.1 * scale);
             match ev.kind {
                 PointerEventKind::Enter { .. } => {
-                    self.panel_pointer = Some(ev.position);
+                    self.panel_pointer = Some(phys);
                     if let Some(p) = self.pointer.as_ref() {
                         // best effort; a themeless environment keeps the
                         // previous cursor
@@ -981,15 +1020,14 @@ impl PointerHandler for UiState {
                     }
                 }
                 PointerEventKind::Leave { .. } => self.panel_pointer = None,
-                PointerEventKind::Motion { .. } => self.panel_pointer = Some(ev.position),
+                PointerEventKind::Motion { .. } => self.panel_pointer = Some(phys),
                 PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
-                    let (px, py) = ev.position;
-                    let inside = |r: (f64, f64, f64, f64)| {
-                        px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3
+                    let Some(geom) = self.geom.as_ref() else {
+                        continue;
                     };
-                    if inside(STOP_RECT) && self.phase() == PHASE_RECORDING {
+                    if geom.stop.contains(phys.0, phys.1) && self.phase() == PHASE_RECORDING {
                         self.control.stop.store(true, Ordering::Release);
-                    } else if inside(ABORT_RECT) {
+                    } else if geom.abort.contains(phys.0, phys.1) {
                         self.request_abort();
                     }
                 }
@@ -1001,20 +1039,24 @@ impl PointerHandler for UiState {
 
 impl LayerShellHandler for UiState {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        // compositor killed a chrome surface; recording continues without it
+        // compositor killed the chrome surface; recording continues
+        // without it
     }
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        layer: &LayerSurface,
-        _configure: LayerSurfaceConfigure,
+        _: &LayerSurface,
+        configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
-        let id = layer.wl_surface().id();
-        if let Some(idx) = self.surface_ids.iter().position(|s| *s == id) {
-            self.surfaces[idx].configured = true;
+        let logical = (configure.new_size.0.max(1), configure.new_size.1.max(1));
+        if let Some(vp) = &self.viewport {
+            vp.set_destination(logical.0 as i32, logical.1 as i32);
         }
+        self.geom = Some(build_geom(&self.spec, logical, self.viewport.is_some()));
+        // force a repaint even if phase/step haven't moved
+        self.drawn = (u8::MAX, u32::MAX);
     }
 }
 
@@ -1039,3 +1081,5 @@ delegate_pointer!(UiState);
 delegate_layer!(UiState);
 delegate_registry!(UiState);
 delegate_shm!(UiState);
+delegate_noop!(UiState: WpViewporter);
+delegate_noop!(UiState: WpViewport);
