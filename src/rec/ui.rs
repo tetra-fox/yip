@@ -257,7 +257,8 @@ fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
         } else {
             Vec::new()
         };
-        (ring, place_panel(crop, scale, out_h))
+        let allow_overlap = matches!(spec.mode, UiMode::Window { .. });
+        (ring, place_panel(crop, scale, out_w, out_h, allow_overlap))
     } else {
         (Vec::new(), None)
     };
@@ -309,19 +310,34 @@ fn apply_input_region(state: &mut UiState) -> Result<()> {
 }
 
 /// panel position for a target rect: below it right-aligned, else
-/// above; neither fitting means no panel (ctrl-c still stops)
-fn place_panel(target: &Crop, scale: f64, out_h: i32) -> Option<Rect> {
+/// above. when overlap is allowed (window recording: the capture is
+/// the window's own buffer, so chrome can't land in it) the panel
+/// clamps inside the target's bottom-right instead of vanishing,
+/// tooltip-style; region recording keeps outside-only, because there
+/// the capture is the screen and an overlapping panel would be in the
+/// frames. either way the panel stays within the output
+fn place_panel(
+    target: &Crop,
+    scale: f64,
+    out_w: i32,
+    out_h: i32,
+    allow_overlap: bool,
+) -> Option<Rect> {
     let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
     let (cx, cy) = (target.x as i32, target.y as i32);
     let off = (u(1) + u(1)) as i32;
     let (pw, ph) = (u(PANEL_W), u(PANEL_H));
-    let px = (cx + target.w as i32 - pw as i32).max(0);
-    let below = cy + target.h as i32 + off + u(PANEL_GAP) as i32;
-    let above = cy - off - u(PANEL_GAP) as i32 - ph as i32;
+    let gap = u(PANEL_GAP) as i32;
+    let px = (cx + target.w as i32 - pw as i32).clamp(0, (out_w - pw as i32).max(0));
+    let below = cy + target.h as i32 + off + gap;
+    let above = cy - off - gap - ph as i32;
     let py = if below + ph as i32 <= out_h {
         Some(below)
     } else if above >= 0 {
         Some(above)
+    } else if allow_overlap {
+        // inside the target's bottom-right corner, clamped on-screen
+        Some((cy + target.h as i32 - ph as i32 - gap).clamp(0, (out_h - ph as i32).max(0)))
     } else {
         None
     };
@@ -381,8 +397,10 @@ fn track_window(state: &mut UiState) {
         w: (ww * s).round() as u32,
         h: (wh * s).round() as u32,
     };
-    let out_h = (f64::from(state.spec.output_physical.1)).round() as i32;
-    let new_panel = place_panel(&rect, s, out_h);
+    let out_w = state.spec.output_physical.0 as i32;
+    let out_h = state.spec.output_physical.1 as i32;
+    // window mode by definition here; overlap is safe
+    let new_panel = place_panel(&rect, s, out_w, out_h, true);
     let moved = match (&geom.panel, &new_panel) {
         (Some(a), Some(b)) => (a.x, a.y) != (b.x, b.y),
         (None, None) => false,
