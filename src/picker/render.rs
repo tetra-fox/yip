@@ -88,6 +88,14 @@ pub(crate) struct PickerState {
     /// one view per placement (parallel indexing), cached so the stitch
     /// loop doesn't recreate views per tile per monitor
     screenshot_views: Vec<wgpu::TextureView>,
+    /// live-magnifier write targets, parallel to placements: the
+    /// recording picker's otherwise-empty textures, written per
+    /// screencopy region capture. `None` per slot on the frozen picker
+    /// (its textures are the capture itself)
+    pub(crate) live_textures: Vec<Option<wgpu::Texture>>,
+    /// set by the backend when it can source live magnifier pixels
+    /// (wlr-screencopy bound); gates the magnifier in the live picker
+    pub(crate) live_mag: bool,
     /// stitch resources. `bind_group_layout` is shared with the picker
     /// pipeline; the nearest-neighbor sampler avoids softening at seams
     stitch_pipeline: wgpu::RenderPipeline,
@@ -342,7 +350,13 @@ pub(super) struct Uniforms {
     // 1 = frozen capture base, 0 = live desktop base. padded so the
     // rust and wgsl struct sizes agree
     pub(super) freeze: u32,
-    pub(super) _pad: [u32; 3],
+    // live magnifier only: half side of the dim-free hole carved around
+    // the cursor, in physical pixels. the hole keeps the picker's own
+    // dim out of the screencopy region the magnifier samples; slightly
+    // larger than the source square so pointer motion between commit
+    // and capture stays inside it. 0 = no hole
+    pub(super) magnifier_hole_half_px: u32,
+    pub(super) _pad: [u32; 2],
 }
 
 impl Uniforms {
@@ -367,7 +381,8 @@ impl Uniforms {
             magnifier_size: [0.0; 2],
             magnifier_cursor_px: [0.0; 2],
             freeze: freeze as u32,
-            _pad: [0; 3],
+            magnifier_hole_half_px: 0,
+            _pad: [0; 2],
         }
     }
 }
@@ -448,6 +463,18 @@ fn build_picker_pipeline(
     })
 }
 
+/// what the picker's base scene is made of, and whether a live
+/// magnifier source exists when it's the live desktop
+#[derive(Copy, Clone)]
+pub(crate) enum PickerBase {
+    /// frozen captures: the screenshot picker. magnifier samples them
+    Frozen,
+    /// transparent overlay on the live desktop: the recording picker.
+    /// `magnifier` is true when the backend can stream region captures
+    /// into the placement textures (wlr-screencopy bound)
+    Live { magnifier: bool },
+}
+
 pub(crate) fn create_picker_state(
     captures: Vec<OutputCapture>,
     warmed: &Prewarmed,
@@ -455,8 +482,10 @@ pub(crate) fn create_picker_state(
     toplevels: Vec<crate::picker::toplevels::WindowRect>,
     tooltip_space: crate::cli::CoordinateSpace,
     initial_mode: PickerMode,
-    freeze: bool,
+    base: PickerBase,
 ) -> Result<PickerState> {
+    let freeze = matches!(base, PickerBase::Frozen);
+    let live_mag = matches!(base, PickerBase::Live { magnifier: true });
     // wgpu handles are Arc-backed; cloning yields handles to the same
     // instance/adapter/device/queue, so the daemon keeps its long-lived
     // `Prewarmed` across picker invocations
@@ -497,13 +526,14 @@ pub(crate) fn create_picker_state(
 
     // build a wgpu Texture per output (shm upload or dmabuf import),
     // shared with the non-picker stitch paths via `upload_screenshots`
-    let (placements, screenshot_views) = upload_screenshots(
+    let (placements, screenshot_views, live_textures) = upload_screenshots(
         &device,
         &queue,
         captures,
         &stitch_pipeline,
         &stitch_sampler,
         &bind_group_layout,
+        live_mag,
     )?;
 
     let mut windows: Vec<WindowState> = Vec::with_capacity(surfaces.len());
@@ -666,6 +696,8 @@ pub(crate) fn create_picker_state(
         placements,
         tooltip_space,
         screenshot_views,
+        live_textures,
+        live_mag,
         stitch_pipeline,
         stitch_sampler,
         bind_group_layout,
@@ -694,6 +726,11 @@ pub(super) const DEFAULT_MAGNIFIER_VIEWPORT: u32 = 9;
 /// center-pixel highlighting stays well-defined across the range
 pub(super) const MIN_MAGNIFIER_VIEWPORT: u32 = 3;
 pub(super) const MAX_MAGNIFIER_VIEWPORT: u32 = 41;
+/// extra physical pixels the live magnifier's dim hole extends past the
+/// source square, absorbing pointer motion between the hole's commit
+/// and the screencopy read. the backend pads its capture region by the
+/// same amount
+pub(crate) const MAGNIFIER_HOLE_PAD: u32 = 8;
 
 /// apply the current `config` to the wgpu surface. the backend mutates
 /// `windows[idx].config` first

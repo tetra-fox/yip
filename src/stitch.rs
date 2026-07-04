@@ -204,13 +204,14 @@ pub(crate) fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) ->
         stitch_sampler,
         ..
     } = warmed.stitch_resources.clone();
-    let (placements, screenshot_views) = upload_screenshots(
+    let (placements, screenshot_views, _) = upload_screenshots(
         &device,
         &queue,
         captures,
         &stitch_pipeline,
         &stitch_sampler,
         &bind_group_layout,
+        false,
     )?;
     Ok(Stitch {
         device,
@@ -231,6 +232,15 @@ pub(crate) fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) ->
 /// returns the views (each Arc-holds its texture) plus the placements,
 /// with Shm sources emptied so the original bytes drop and `y_invert`
 /// cleared
+/// placements with sources emptied, one view per placement, and the
+/// live-magnifier write targets (Some only for empty-shm placements
+/// allocated at full size)
+pub(crate) type UploadedScreenshots = (
+    Vec<OutputCapture>,
+    Vec<wgpu::TextureView>,
+    Vec<Option<wgpu::Texture>>,
+);
+
 pub(crate) fn upload_screenshots(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -238,45 +248,60 @@ pub(crate) fn upload_screenshots(
     stitch_pipeline: &wgpu::RenderPipeline,
     stitch_sampler: &wgpu::Sampler,
     bind_group_layout: &wgpu::BindGroupLayout,
-) -> Result<(Vec<OutputCapture>, Vec<wgpu::TextureView>)> {
+    live_write_targets: bool,
+) -> Result<UploadedScreenshots> {
     let mut views: Vec<wgpu::TextureView> = Vec::with_capacity(placements.len());
     let mut placements_out: Vec<OutputCapture> = Vec::with_capacity(placements.len());
+    let mut live_targets: Vec<Option<wgpu::Texture>> = Vec::with_capacity(placements.len());
     for mut placement in placements {
         let source = std::mem::replace(&mut placement.source, OutputSource::Shm(Vec::new()));
+        live_targets.push(None);
         let view = match source {
             OutputSource::Shm(rgba) => {
                 // the recording picker supplies placements with no pixels
-                // (there is no capture; the overlay is transparent). bind
-                // a 1x1 transparent texture so the shared bind-group
-                // layout is satisfied; the shader never shows it
+                // (there is no capture; the overlay is transparent). with
+                // a live-magnifier backend the texture is allocated at
+                // full size as a write target (wgpu zero-inits it);
+                // otherwise a 1x1 transparent texture satisfies the
+                // shared bind-group layout and the shader never shows it
                 if rgba.is_empty() {
+                    let (w, h) = if live_write_targets {
+                        placement.physical_size
+                    } else {
+                        (1, 1)
+                    };
                     let texture = rgba8_texture(
                         device,
                         "screenshot-dummy",
-                        1,
-                        1,
+                        w,
+                        h,
                         wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     );
-                    queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        &[0u8; 4],
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(4),
-                            rows_per_image: Some(1),
-                        },
-                        wgpu::Extent3d {
-                            width: 1,
-                            height: 1,
-                            depth_or_array_layers: 1,
-                        },
-                    );
+                    if !live_write_targets {
+                        queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &texture,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d::ZERO,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            &[0u8; 4],
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(4),
+                                rows_per_image: Some(1),
+                            },
+                            wgpu::Extent3d {
+                                width: 1,
+                                height: 1,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                    }
                     views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
+                    if live_write_targets {
+                        *live_targets.last_mut().expect("pushed above") = Some(texture);
+                    }
                     placements_out.push(placement);
                     continue;
                 }
@@ -331,7 +356,7 @@ pub(crate) fn upload_screenshots(
         views.push(view);
         placements_out.push(placement);
     }
-    Ok((placements_out, views))
+    Ok((placements_out, views, live_targets))
 }
 
 /// blit `source` into a fresh Rgba8UnormSrgb texture with the V coordinate

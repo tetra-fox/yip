@@ -3,8 +3,8 @@ use crate::capture::OutputCapture;
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-    Corners, DragClamp, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState,
-    Tween, Uniforms,
+    Corners, DragClamp, MAGNIFIER_HOLE_PAD, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT,
+    PickerMode, PickerState, Tween, Uniforms,
 };
 use crate::stitch::{ensure_alloc_fits, intended_output};
 
@@ -194,8 +194,8 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             PickerOutcome::Continue
         }
         PickerInput::PointerScroll { delta_steps } => {
-            // no magnifier over the live desktop, nothing to zoom
-            if !state.freeze {
+            // nothing to zoom without a magnifier source
+            if !state.freeze && !state.live_mag {
                 return PickerOutcome::Continue;
             }
             // wheel-up (delta>0) zooms in (fewer source pixels). step of 2
@@ -325,8 +325,14 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
                 &state.placements,
                 state.tooltip_space,
             );
-            if state.freeze {
+            if state.freeze || state.live_mag {
                 fill_magnifier(&mut uniforms, cv, placement, pixel_size, magnifier_viewport);
+                if !state.freeze && uniforms.magnifier_visible == 1 {
+                    // live path: carve the dim-free hole the screencopy
+                    // region reads through, padded so pointer motion
+                    // between commit and capture stays inside it
+                    uniforms.magnifier_hole_half_px = magnifier_viewport / 2 + MAGNIFIER_HOLE_PAD;
+                }
             }
         }
         if win.last_uniforms == Some(uniforms) {
