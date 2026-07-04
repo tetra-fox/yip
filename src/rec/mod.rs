@@ -160,6 +160,18 @@ impl RecCli {
 pub fn run(mut rec: RecCli) -> Result<()> {
     crate::log::init(rec.verbose);
     rec.output = resolve_output_path(&rec.output)?;
+    // recordings are H.265 MP4, full stop; refuse lying extensions
+    // before the picker and countdown burn the user's time. mirrors the
+    // screenshot side's png-only check
+    if rec.output.as_os_str() != crate::cli::STDOUT_SENTINEL
+        && let Some(ext) = rec.output.extension().and_then(|e| e.to_str())
+        && !ext.eq_ignore_ascii_case("mp4")
+    {
+        anyhow::bail!(
+            "yip records H.265 MP4 (.{ext} would lie about its contents). \
+             to remux afterwards: `ffmpeg -i demo.mp4 -c copy demo.{ext}`"
+        );
+    }
     tracing::debug!(target = ?rec.target(), output = %rec.output.display(), fps = rec.fps, "rec request");
     #[cfg(target_os = "linux")]
     {

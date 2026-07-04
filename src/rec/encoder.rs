@@ -197,7 +197,10 @@ pub fn open(
     let mut octx = if stdout_sentinel {
         ff::format::output_as("pipe:1", "mp4").context("opening stdout as mp4")?
     } else {
-        ff::format::output(path).with_context(|| format!("creating {}", path.display()))?
+        // force the mp4 muxer instead of letting ffmpeg guess from the
+        // extension: extensionless paths would fail the guess entirely
+        ff::format::output_as(path, "mp4")
+            .with_context(|| format!("creating {}", path.display()))?
     };
 
     let codec = ff::encoder::find_by_name(c.codec).expect("probe found this codec");
