@@ -1,12 +1,13 @@
 //! desktop capture via DXGI Desktop Duplication. unlike Windows.Graphics.
-//! Capture it draws no on-screen security border and has no frame-callback
-//! latency: DuplicateOutput snapshots the current desktop and the first
-//! AcquireNextFrame hands it back. we capture whole monitors and the shared
-//! stitch path crops, so DDA's monitor-only scope is not a limitation.
+//! Capture it draws no on-screen security border. we capture whole monitors
+//! and the shared stitch path crops, so DDA's monitor-only scope is not a
+//! limitation.
 //!
 //! DDA does not composite the OS cursor into the frame, so screenshots never
 //! include it. an opt-in cursor would draw the pointer shape from the frame's
 //! pointer info; not wired up yet
+
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::HMODULE;
@@ -23,6 +24,11 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 use crate::image::Picture;
+
+/// give up if the desktop never presents a frame into the duplication surface
+/// this long. a live desktop presents within a frame or two; a perfectly
+/// static one may not present at all
+const FRAME_DEADLINE: Duration = Duration::from_secs(2);
 
 /// per-monitor duplication targets, built once and reused across a capture
 /// batch. one d3d11 device per adapter, shared by that adapter's outputs
@@ -124,26 +130,39 @@ fn capture_output(
     // SAFETY: device is a live d3d11 device on this output's adapter
     let dupl = unsafe { output.DuplicateOutput(device) }.context("DuplicateOutput")?;
 
-    // the first AcquireNextFrame after DuplicateOutput returns the current
-    // desktop. retry through transient timeouts (e.g. DWM mid-present)
-    let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
-    let mut resource: Option<IDXGIResource> = None;
-    let mut tries = 0;
+    // the surface right after DuplicateOutput is blank: DWM has not composited
+    // the desktop into it yet, and that first (empty) frame is immediately
+    // "available", so a plain acquire grabs black. skip priming frames and
+    // wait for one that reports a real present
+    let deadline = Instant::now() + FRAME_DEADLINE;
     let source: ID3D11Texture2D = loop {
-        tries += 1;
-        // SAFETY: frame_info and resource are valid out-params
-        match unsafe { dupl.AcquireNextFrame(500, &mut frame_info, &mut resource) } {
-            Ok(()) => {
-                let r = resource.take().context("AcquireNextFrame returned no resource")?;
-                break r.cast().context("frame resource is not a d3d11 texture")?;
+        if Instant::now() >= deadline {
+            bail!("duplication never presented a desktop frame");
+        }
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource: Option<IDXGIResource> = None;
+        // SAFETY: info and resource are valid out-params
+        match unsafe { dupl.AcquireNextFrame(200, &mut info, &mut resource) } {
+            Ok(()) if info.LastPresentTime != 0 => {
+                break resource
+                    .take()
+                    .context("AcquireNextFrame returned no resource")?
+                    .cast()
+                    .context("frame resource is not a d3d11 texture")?;
             }
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT && tries < 10 => continue,
+            Ok(()) => {
+                // priming frame, no desktop content yet: release and retry
+                drop(resource);
+                // SAFETY: pairs the successful AcquireNextFrame
+                unsafe { dupl.ReleaseFrame() }.context("ReleaseFrame")?;
+            }
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
             Err(e) => return Err(e).context("AcquireNextFrame"),
         }
     };
 
     let picture = read_texture(device, context, &source);
-    // SAFETY: pairs the successful AcquireNextFrame
+    // SAFETY: pairs the successful AcquireNextFrame that produced `source`
     let _ = unsafe { dupl.ReleaseFrame() };
     picture
 }
