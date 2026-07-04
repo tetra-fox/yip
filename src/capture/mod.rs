@@ -262,7 +262,11 @@ pub trait Capturer {
     /// the picker resolved per capture. compositor mechanisms that are
     /// out-of-band (ipc sockets, env detection) get trait seams instead:
     /// see [`crate::compositor::CompositorInfo`] and the picker's
-    /// WindowSource. `GpuPreferred` yields a zero-copy dmabuf where the
+    /// WindowSource. this shape expires if either happens: a third
+    /// key/protocol pair joins WindowHandles (the ladder and the struct
+    /// growing in lockstep means the pairing should become typed), or a
+    /// consumer needs the key-to-protocol pairing enforced rather than
+    /// conventional `GpuPreferred` yields a zero-copy dmabuf where the
     /// compositor + driver allow it and shm otherwise. the returned
     /// capture is placed at the origin with logical == physical size,
     /// since toplevel frames carry no compositor geometry
