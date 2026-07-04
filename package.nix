@@ -9,7 +9,6 @@
   zlib,
   libgbm,
   libdrm,
-  libjxl,
   ffmpeg,
 }:
 rustPlatform.buildRustPackage {
@@ -41,7 +40,6 @@ rustPlatform.buildRustPackage {
     zlib
     libgbm
     libdrm
-    libjxl
     ffmpeg
   ];
 

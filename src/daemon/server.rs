@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::capture::Capturer;
 use crate::gpu::{Prewarmed, start_prewarm};
-use crate::image::{Destination, EncodeSettings, Picture, output_summary, write_outputs};
+use crate::image::{Destination, Picture, output_summary, write_outputs};
 
 use super::transport;
 
@@ -58,7 +58,7 @@ impl DaemonApp {
             Ok(Some(crate::pipeline::Produced::Picture(pic))) => write_picture(
                 &pic,
                 Destination::from_cli(&req.cli).as_ref(),
-                EncodeSettings::from_cli(&req.cli),
+                req.cli.compression,
                 req.cli.clipboard,
             ),
             // the Buffer sink only ever yields Produced::Picture
@@ -93,11 +93,11 @@ impl DaemonApp {
 fn write_picture(
     picture: &Picture,
     dest: Option<&Destination>,
-    settings: EncodeSettings,
+    compression: crate::cli::Compression,
     clipboard: bool,
 ) -> Response {
     let mut stdout_bytes: Vec<u8> = Vec::new();
-    if let Err(e) = write_outputs(picture, dest, settings, &mut stdout_bytes) {
+    if let Err(e) = write_outputs(picture, dest, compression, &mut stdout_bytes) {
         return Response::err(e.to_string());
     }
     if clipboard && let Err(e) = crate::clipboard::copy(picture) {

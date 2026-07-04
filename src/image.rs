@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use mtpng::{ColorType, Header, encoder::Options};
 use rayon::prelude::*;
 
-use crate::cli::{Cli, Compression, Encoding, STDOUT_SENTINEL};
+use crate::cli::{Cli, Compression, STDOUT_SENTINEL};
 
 pub struct Picture {
     pub rgba: Vec<u8>,
@@ -38,8 +38,6 @@ impl Destination {
     /// - `yip -c -o -`     -> clipboard + stdout
     /// - `yip -c -o foo`   -> clipboard + file
     ///
-    /// file extension drives encoding inference -- see
-    /// [`crate::cli::Encoding::from_extension`]
     pub fn from_cli(cli: &Cli) -> Option<Self> {
         match (cli.output.as_deref(), cli.clipboard) {
             (Some(p), _) if p.as_os_str() == STDOUT_SENTINEL => Some(Self::Stdout),
@@ -214,242 +212,18 @@ pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: 
     )
 }
 
-/// settings the buffered-encode path needs: which encoder, plus that
-/// encoder's tuning knobs. derived from the cli
-#[derive(Copy, Clone, Debug)]
-pub struct EncodeSettings {
-    pub encoding: Encoding,
-    pub compression: Compression,
-    pub quality: u8,
+/// encode `picture` as PNG into `writer` through the mtpng path
+pub fn write_image<W: Write>(picture: &Picture, compression: Compression, writer: W) -> Result<()> {
+    write_png(picture, compression, writer)
 }
 
-impl EncodeSettings {
-    pub fn from_cli(cli: &Cli) -> Self {
-        Self {
-            encoding: cli.effective_encoding(),
-            compression: cli.compression,
-            quality: cli.effective_quality(),
-        }
-    }
-}
-
-/// encode `picture` into `writer` using `settings.encoding`. PNG runs
-/// through the mtpng path; the rest go through their per-format encoders
-/// against the RGBA->RGB repack
-pub fn write_image<W: Write>(picture: &Picture, settings: EncodeSettings, writer: W) -> Result<()> {
-    if settings.encoding == Encoding::Png {
-        return write_png(picture, settings.compression, writer);
-    }
-    let rgb = rgba_to_rgb(&picture.rgba);
-    encode_buffered(
-        &rgb,
-        picture.width,
-        picture.height,
-        settings.encoding,
-        settings.quality,
-        writer,
-    )
-}
-
-fn encode_buffered<W: Write>(
-    rgb: &[u8],
-    width: u32,
-    height: u32,
-    encoding: Encoding,
-    quality: u8,
-    writer: W,
-) -> Result<()> {
-    match encoding {
-        Encoding::Jpeg => encode_jpeg(rgb, width, height, quality, writer),
-        Encoding::Pnm => encode_pnm(rgb, width, height, writer),
-        Encoding::Qoi => encode_qoi(rgb, width, height, writer),
-        Encoding::Webp => encode_webp(rgb, width, height, quality, writer),
-        Encoding::Avif => encode_avif(rgb, width, height, quality, writer),
-        Encoding::Jxl => encode_jxl(rgb, width, height, quality, writer),
-        Encoding::Png => unreachable!("png dispatched above write_image's match"),
-    }
-}
-
-/// shared bail message for the "feature not compiled in" encoder stubs.
-/// dead when every feature is on (the default), hence `allow(dead_code)`
-#[allow(dead_code)]
-fn bail_feature_off<T>(format: &str, feature: &str) -> Result<T> {
-    anyhow::bail!(
-        "{format} not compiled in (this is a --no-default-features build). \
-         install via the nix package, or rebuild with `cargo install yip \
-         --features {feature}` (default features cover everything)"
-    )
-}
-
-/// JPEG via mozjpeg. `Compress` has no streaming writer interface, so we
-/// write the whole buffer to the caller's writer at the end. mozjpeg-sys
-/// vendors and static-links libjpeg-mozjpeg
-#[cfg(feature = "jpeg")]
-fn encode_jpeg<W: Write>(
-    rgb: &[u8],
-    width: u32,
-    height: u32,
-    quality: u8,
-    mut writer: W,
-) -> Result<()> {
-    let mut compress = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
-    compress.set_size(width as usize, height as usize);
-    compress.set_quality(quality as f32);
-    let mut started = compress
-        .start_compress(Vec::with_capacity((width as usize) * (height as usize)))
-        .map_err(|e| anyhow!("mozjpeg start_compress: {e}"))?;
-    started
-        .write_scanlines(rgb)
-        .map_err(|e| anyhow!("mozjpeg write_scanlines: {e}"))?;
-    let buf = started
-        .finish()
-        .map_err(|e| anyhow!("mozjpeg finish: {e}"))?;
-    writer.write_all(&buf)?;
-    Ok(())
-}
-
-#[cfg(not(feature = "jpeg"))]
-fn encode_jpeg<W: Write>(
-    _rgb: &[u8],
-    _width: u32,
-    _height: u32,
-    _quality: u8,
-    _writer: W,
-) -> Result<()> {
-    bail_feature_off("JPEG", "jpeg")
-}
-
-/// PNM/PPM (P6 binary pixmap): `"P6\n{w} {h}\n255\n"` plus raw RGB bytes
-#[cfg(feature = "pnm")]
-fn encode_pnm<W: Write>(rgb: &[u8], width: u32, height: u32, mut writer: W) -> Result<()> {
-    write!(writer, "P6\n{width} {height}\n255\n")?;
-    writer.write_all(rgb)?;
-    Ok(())
-}
-
-#[cfg(not(feature = "pnm"))]
-fn encode_pnm<W: Write>(_rgb: &[u8], _w: u32, _h: u32, _writer: W) -> Result<()> {
-    bail_feature_off("PNM", "pnm")
-}
-
-/// QOI via the `qoi` crate. quality is ignored -- QOI is lossless. the
-/// crate has no streaming API, so we copy the encoded Vec into the
-/// caller's writer at the end
-#[cfg(feature = "qoi")]
-fn encode_qoi<W: Write>(rgb: &[u8], width: u32, height: u32, mut writer: W) -> Result<()> {
-    let encoded = qoi::encode_to_vec(rgb, width, height).map_err(|e| anyhow!("qoi encode: {e}"))?;
-    writer.write_all(&encoded)?;
-    Ok(())
-}
-
-#[cfg(not(feature = "qoi"))]
-fn encode_qoi<W: Write>(_rgb: &[u8], _w: u32, _h: u32, _writer: W) -> Result<()> {
-    bail_feature_off("QOI", "qoi")
-}
-
-/// WebP via libwebp (lossy at `quality`). copies the encoded bytes into
-/// the caller's writer at the end. libwebp-sys vendors and static-links
-#[cfg(feature = "webp")]
-fn encode_webp<W: Write>(
-    rgb: &[u8],
-    width: u32,
-    height: u32,
-    quality: u8,
-    mut writer: W,
-) -> Result<()> {
-    let encoded = webp::Encoder::from_rgb(rgb, width, height).encode(quality as f32);
-    writer.write_all(&encoded)?;
-    Ok(())
-}
-
-#[cfg(not(feature = "webp"))]
-fn encode_webp<W: Write>(
-    _rgb: &[u8],
-    _width: u32,
-    _height: u32,
-    _quality: u8,
-    _writer: W,
-) -> Result<()> {
-    bail_feature_off("WebP", "webp")
-}
-
-/// AVIF via `ravif`. speed=4 splits the difference on rav1e's 1-10
-/// speed-vs-quality scale (matching wayshot/grim); quality 1-100 maps
-/// straight through to ravif's quality target
-#[cfg(feature = "avif")]
-fn encode_avif<W: Write>(
-    rgb: &[u8],
-    width: u32,
-    height: u32,
-    quality: u8,
-    mut writer: W,
-) -> Result<()> {
-    // ravif wants &[rgb::Rgb<u8>]; our &[u8] has the same layout, so
-    // cast the slice view without copying
-    let rgb_pixels: &[rgb::Rgb<u8>] = bytemuck::cast_slice(rgb);
-    let img = ravif::Img::new(rgb_pixels, width as usize, height as usize);
-    let encoded = ravif::Encoder::new()
-        .with_quality(quality as f32)
-        .with_speed(4)
-        .encode_rgb(img)
-        .map_err(|e| anyhow!("avif encode: {e}"))?;
-    writer.write_all(&encoded.avif_file)?;
-    Ok(())
-}
-
-#[cfg(not(feature = "avif"))]
-fn encode_avif<W: Write>(
-    _rgb: &[u8],
-    _width: u32,
-    _height: u32,
-    _quality: u8,
-    _writer: W,
-) -> Result<()> {
-    bail_feature_off("AVIF", "avif")
-}
-
-/// JPEG-XL via jpegxl-rs (libjxl bindings; libjxl is a runtime system
-/// dep wired through package.nix buildInputs and flake.nix
-/// LD_LIBRARY_PATH). the builder's `jpeg_quality(0..=100)` runs libjxl's
-/// own quality-to-distance conversion (`JxlEncoderDistanceFromQuality`),
-/// so `-q` maps onto JXL's Butteraugli distance dial
-#[cfg(feature = "jxl")]
-fn encode_jxl<W: Write>(
-    rgb: &[u8],
-    width: u32,
-    height: u32,
-    quality: u8,
-    mut writer: W,
-) -> Result<()> {
-    let mut encoder = jpegxl_rs::encoder_builder()
-        .jpeg_quality(quality as f32)
-        .build()
-        .map_err(|e| anyhow!("jxl encoder build: {e}"))?;
-    let buf = encoder
-        .encode::<u8, u8>(rgb, width, height)
-        .map_err(|e| anyhow!("jxl encode: {e}"))?;
-    writer.write_all(&buf.data)?;
-    Ok(())
-}
-
-#[cfg(not(feature = "jxl"))]
-fn encode_jxl<W: Write>(
-    _rgb: &[u8],
-    _width: u32,
-    _height: u32,
-    _quality: u8,
-    _writer: W,
-) -> Result<()> {
-    bail_feature_off("JPEG-XL", "jxl")
-}
-
-pub fn save_image(picture: &Picture, settings: EncodeSettings, path: &Path) -> Result<()> {
+pub fn save_image(picture: &Picture, compression: Compression, path: &Path) -> Result<()> {
     let file = File::create(path)?;
     // matches Destination::open's capacity; smaller would split mtpng's
     // strip writes into multiple syscalls per strip
     write_image(
         picture,
-        settings,
+        compression,
         BufWriter::with_capacity(256 * 1024, file),
     )
 }
@@ -461,12 +235,12 @@ pub fn save_image(picture: &Picture, settings: EncodeSettings, path: &Path) -> R
 pub fn write_outputs<W: Write>(
     picture: &Picture,
     output: Option<&Destination>,
-    settings: EncodeSettings,
+    compression: Compression,
     stdout_writer: W,
 ) -> Result<()> {
     match output {
-        Some(Destination::File(path)) => save_image(picture, settings, path)?,
-        Some(Destination::Stdout) => write_image(picture, settings, stdout_writer)?,
+        Some(Destination::File(path)) => save_image(picture, compression, path)?,
+        Some(Destination::Stdout) => write_image(picture, compression, stdout_writer)?,
         None => {}
     }
     Ok(())
@@ -511,148 +285,13 @@ mod tests {
         }
     }
 
-    fn encode_to_vec(picture: &Picture, encoding: Encoding) -> Vec<u8> {
-        let mut out = Vec::new();
-        write_image(
-            picture,
-            EncodeSettings {
-                encoding,
-                compression: Compression::Fast,
-                quality: 90,
-            },
-            &mut out,
-        )
-        .expect("encode");
-        out
-    }
-
-    #[allow(dead_code)]
-    fn assert_feature_off_error(encoding: Encoding) {
-        let pic = tiny_picture();
-        let mut out = Vec::new();
-        let err = write_image(
-            &pic,
-            EncodeSettings {
-                encoding,
-                compression: Compression::Fast,
-                quality: 90,
-            },
-            &mut out,
-        )
-        .expect_err("expected error with feature off");
-        assert!(err.to_string().contains("not compiled in"), "got: {err}");
-    }
-
     #[test]
     fn png_encodes_with_png_magic() {
-        let bytes = encode_to_vec(&tiny_picture(), Encoding::Png);
+        let mut bytes = Vec::new();
+        write_image(&tiny_picture(), Compression::Fast, &mut bytes).expect("encode");
         assert_eq!(
             &bytes[..8],
             &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']
         );
-    }
-
-    #[cfg(feature = "jpeg")]
-    #[test]
-    fn jpeg_encodes_with_soi_marker() {
-        // SOI is two bytes: 0xFF 0xD8
-        let bytes = encode_to_vec(&tiny_picture(), Encoding::Jpeg);
-        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
-    }
-
-    #[cfg(not(feature = "jpeg"))]
-    #[test]
-    fn jpeg_without_feature_bails() {
-        assert_feature_off_error(Encoding::Jpeg);
-    }
-
-    #[cfg(feature = "pnm")]
-    #[test]
-    fn pnm_encodes_with_p6_magic() {
-        let bytes = encode_to_vec(&tiny_picture(), Encoding::Pnm);
-        assert_eq!(&bytes[..3], b"P6\n");
-    }
-
-    #[cfg(not(feature = "pnm"))]
-    #[test]
-    fn pnm_without_feature_bails() {
-        assert_feature_off_error(Encoding::Pnm);
-    }
-
-    #[cfg(feature = "qoi")]
-    #[test]
-    fn qoi_encodes_with_qoif_magic() {
-        let bytes = encode_to_vec(&tiny_picture(), Encoding::Qoi);
-        assert_eq!(&bytes[..4], b"qoif");
-    }
-
-    #[cfg(not(feature = "qoi"))]
-    #[test]
-    fn qoi_without_feature_bails() {
-        assert_feature_off_error(Encoding::Qoi);
-    }
-
-    #[cfg(feature = "webp")]
-    #[test]
-    fn webp_encodes_with_riff_webp_magic() {
-        let bytes = encode_to_vec(&tiny_picture(), Encoding::Webp);
-        assert_eq!(&bytes[..4], b"RIFF");
-        assert_eq!(&bytes[8..12], b"WEBP");
-    }
-
-    #[cfg(not(feature = "webp"))]
-    #[test]
-    fn webp_without_feature_bails() {
-        assert_feature_off_error(Encoding::Webp);
-    }
-
-    #[cfg(feature = "avif")]
-    #[test]
-    fn avif_encodes_with_ftyp_avif_brand() {
-        // AVIF is an HEIF brand; the file starts with an ISOBMFF
-        // `ftyp` box. bytes 4..8 are "ftyp", major brand at 8..12 is "avif"
-        let bytes = encode_to_vec(&tiny_picture(), Encoding::Avif);
-        assert_eq!(&bytes[4..8], b"ftyp");
-        assert_eq!(&bytes[8..12], b"avif");
-    }
-
-    #[cfg(not(feature = "avif"))]
-    #[test]
-    fn avif_without_feature_bails() {
-        assert_feature_off_error(Encoding::Avif);
-    }
-
-    #[cfg(feature = "jxl")]
-    #[test]
-    fn jxl_encodes_with_jxl_signature() {
-        // JPEG-XL "naked codestream" starts with FF 0A. JXL inside an
-        // ISOBMFF container starts with 0x00 0x00 0x00 0x0C 'J' 'X' 'L'
-        // ' '. accept either
-        let bytes = encode_to_vec(&tiny_picture(), Encoding::Jxl);
-        let codestream = bytes.starts_with(&[0xFF, 0x0A]);
-        let container = bytes.starts_with(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ']);
-        assert!(
-            codestream || container,
-            "unexpected JXL prefix: {:?}",
-            &bytes[..16.min(bytes.len())]
-        );
-    }
-
-    #[cfg(not(feature = "jxl"))]
-    #[test]
-    fn jxl_without_feature_bails() {
-        let pic = tiny_picture();
-        let mut out = Vec::new();
-        let err = write_image(
-            &pic,
-            EncodeSettings {
-                encoding: Encoding::Jxl,
-                compression: Compression::Fast,
-                quality: 90,
-            },
-            &mut out,
-        )
-        .expect_err("expected error without jxl feature");
-        assert!(err.to_string().contains("not compiled in"), "got: {err}");
     }
 }

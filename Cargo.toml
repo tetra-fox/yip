@@ -15,14 +15,6 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 clap_complete_nushell = "4"
-mozjpeg = { version = "0.10", optional = true }
-webp = { version = "0.3", optional = true }
-qoi = { version = "0.4", optional = true }
-ravif = { version = "0.13", default-features = false, features = [
-    "threading",
-], optional = true }
-rgb = { version = "0.8", optional = true, features = ["bytemuck"] }
-jpegxl-rs = { version = "0.14", optional = true }
 # dynamically linked against the system ffmpeg, which carries the user's
 # vaapi drivers / nvenc support
 ffmpeg-the-third = { version = "5", optional = true }
@@ -69,13 +61,7 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 winit = "0.30"
 
 [features]
-default = ["jpeg", "pnm", "qoi", "webp", "avif", "jxl", "rec"]
-jpeg = ["dep:mozjpeg"]
-pnm = []
-qoi = ["dep:qoi"]
-webp = ["dep:webp"]
-avif = ["dep:ravif", "dep:rgb"]
-jxl = ["dep:jpegxl-rs"]
+default = ["rec"]
 rec = ["dep:ffmpeg-the-third"]
 
 [patch.crates-io]

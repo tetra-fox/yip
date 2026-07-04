@@ -444,6 +444,24 @@ cleanly onto our existing `run()` + main-loop shape.
 
 ---
 
+## Alternate image encodings (removed 2026-07-03)
+
+**Trigger:** a real user asks for a non-PNG screenshot format.
+
+yip used to encode jpeg/pnm/qoi/webp/avif/jxl behind per-format cargo
+features (`-e` / `-q`, extension inference, runtime feature errors).
+Cut to PNG-only: the zoo cost five dependencies (rav1e and libjxl the
+heavy ones), a 12-gate image.rs, and CLI surface, all for formats a
+pipe covers better (`yip -o - | magick - shot.avif`). The tool's
+ShareX-replacement identity is PNG screenshots + MP4 recordings.
+
+The removed implementation is one `git log --grep=png-only` away; the
+shape was sound (per-format encoders behind features, quality knob for
+lossy ones), so restoring a single format is mostly a revert of its
+slice.
+
+---
+
 ## Screen recording (region + fullscreen → H.265 MP4)
 
 **Status: shipped 2026-07-03** (commits `96b5836..51cc847`). The design
