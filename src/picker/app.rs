@@ -556,12 +556,6 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
             }
         }
         PickerKey::Space => {
-            // recording is region-only in v1: window rects move and
-            // resize mid-recording, which a fixed-size encoder can't
-            // follow
-            if state.presentation == PresentationMode::Recording {
-                return PickerOutcome::Continue;
-            }
             // toggle window-mode. first entry on a backend without a
             // toplevel source prints a hint, then falls back to per-monitor
             // selection. Space is a no-op in Display mode (-D)

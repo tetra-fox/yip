@@ -75,6 +75,9 @@ use crate::NAME;
 pub enum UiMode {
     /// ring + control panel around a physical crop of the output
     Region { crop: Crop },
+    /// control panel near a window's rect at pick time, no ring: the
+    /// window can move out from under one, the panel just stays put
+    Window { rect: Crop },
     /// transient centered countdown, no chrome while recording
     Fullscreen,
 }
@@ -204,38 +207,47 @@ fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
     // fraction of the line into the neighboring physical pixel
     let gap = if exact { 0 } else { border };
 
-    let (ring, panel) = if let UiMode::Region { crop } = &spec.mode {
+    let (ring_rect, panel_rect) = match &spec.mode {
+        UiMode::Region { crop } => (Some(crop), Some(crop)),
+        UiMode::Window { rect } => (None, Some(rect)),
+        UiMode::Fullscreen => (None, None),
+    };
+    let (ring, panel) = if let Some(crop) = panel_rect {
         let (cx, cy) = (crop.x as i32, crop.y as i32);
         let (cw, ch) = (crop.w, crop.h);
         let off = (gap + border) as i32;
         let long_w = cw + 2 * (gap + border);
         let long_h = ch + 2 * (gap + border);
-        let ring = vec![
-            Rect {
-                x: cx - off,
-                y: cy - off,
-                w: long_w,
-                h: border,
-            },
-            Rect {
-                x: cx - off,
-                y: cy + ch as i32 + gap as i32,
-                w: long_w,
-                h: border,
-            },
-            Rect {
-                x: cx - off,
-                y: cy - off,
-                w: border,
-                h: long_h,
-            },
-            Rect {
-                x: cx + cw as i32 + gap as i32,
-                y: cy - off,
-                w: border,
-                h: long_h,
-            },
-        ];
+        let ring = if ring_rect.is_some() {
+            vec![
+                Rect {
+                    x: cx - off,
+                    y: cy - off,
+                    w: long_w,
+                    h: border,
+                },
+                Rect {
+                    x: cx - off,
+                    y: cy + ch as i32 + gap as i32,
+                    w: long_w,
+                    h: border,
+                },
+                Rect {
+                    x: cx - off,
+                    y: cy - off,
+                    w: border,
+                    h: long_h,
+                },
+                Rect {
+                    x: cx + cw as i32 + gap as i32,
+                    y: cy - off,
+                    w: border,
+                    h: long_h,
+                },
+            ]
+        } else {
+            Vec::new()
+        };
         let (pw, ph) = (u(PANEL_W), u(PANEL_H));
         let px = (cx + cw as i32 - pw as i32).max(0);
         let below = cy + ch as i32 + off + u(PANEL_GAP) as i32;
@@ -368,7 +380,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
     let pool = SlotPool::new(4096, &shm).context("shm pool")?;
 
-    let is_region = matches!(spec.mode, UiMode::Region { .. });
+    let is_region = matches!(spec.mode, UiMode::Region { .. } | UiMode::Window { .. });
     let mut state = UiState {
         registry,
         output,
@@ -584,7 +596,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     };
     let mut damage: Vec<Rect> = Vec::new();
     match &spec.mode {
-        UiMode::Region { .. } => {
+        UiMode::Region { .. } | UiMode::Window { .. } => {
             // ring: white -> light blue over the countdown, green while
             // recording
             let ring_color = match phase {
