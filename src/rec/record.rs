@@ -187,7 +187,7 @@ enum PickedArea {
         identifier: String,
         address: Option<String>,
         output: OutputInfo,
-        rect: Crop,
+        rect: crate::rec::ui::Rect,
     },
 }
 
@@ -219,23 +219,16 @@ fn pick_recording_area(
         .context("picked selection is outside every monitor")?;
     let rx = f64::from(output.physical_width) / f64::from(output.logical_width);
     let ry = f64::from(output.physical_height) / f64::from(output.logical_height);
-    let x = ((min_x - f64::from(output.logical_x)) * rx)
-        .round()
-        .max(0.0) as u32;
-    let y = ((min_y - f64::from(output.logical_y)) * ry)
-        .round()
-        .max(0.0) as u32;
-    // the picker already snapped drag rects to even physical dims; the
-    // round + mask only guards float noise. window rects come back raw
-    // and get evenized at the converter crop instead
-    let w =
-        (((max_x - min_x) * rx).round() as u32).min(output.physical_width.saturating_sub(x)) & !1;
-    let h =
-        (((max_y - min_y) * ry).round() as u32).min(output.physical_height.saturating_sub(y)) & !1;
-    let rect = Crop { x, y, w, h };
     if let Some(identifier) = picked.handles.wayland_identifier {
         // window click: recorded via the toplevel stream, not a monitor
-        // crop. the rect only places the panel
+        // crop. the rect only places the panel, and stays signed since
+        // windows can hang off screen edges
+        let rect = crate::rec::ui::Rect {
+            x: ((min_x - f64::from(output.logical_x)) * rx).round() as i32,
+            y: ((min_y - f64::from(output.logical_y)) * ry).round() as i32,
+            w: ((max_x - min_x) * rx).round() as u32,
+            h: ((max_y - min_y) * ry).round() as u32,
+        };
         return Ok(Some(PickedArea::Window {
             identifier,
             address: picked.handles.hyprland_address,
@@ -243,7 +236,19 @@ fn pick_recording_area(
             rect,
         }));
     }
-    Ok(Some(PickedArea::Region(output, rect)))
+    let x = ((min_x - f64::from(output.logical_x)) * rx)
+        .round()
+        .max(0.0) as u32;
+    let y = ((min_y - f64::from(output.logical_y)) * ry)
+        .round()
+        .max(0.0) as u32;
+    // the picker already snapped drag rects to even physical dims; the
+    // round + mask only guards float noise
+    let w =
+        (((max_x - min_x) * rx).round() as u32).min(output.physical_width.saturating_sub(x)) & !1;
+    let h =
+        (((max_y - min_y) * ry).round() as u32).min(output.physical_height.saturating_sub(y)) & !1;
+    Ok(Some(PickedArea::Region(output, Crop { x, y, w, h })))
 }
 
 pub fn record(rec: &RecCli) -> Result<()> {
@@ -261,7 +266,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     // overlay); everything else resolves from the output list
     enum Setup {
         Output(OutputInfo, Area, Option<Crop>),
-        Window(String, Option<String>, OutputInfo, Crop),
+        Window(String, Option<String>, OutputInfo, crate::rec::ui::Rect),
     }
     let setup = if let RecTarget::Picker(space) = &target {
         let toplevels = capturer.enumerate_toplevels();
