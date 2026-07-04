@@ -253,7 +253,16 @@ pub trait Capturer {
     /// native protocol when both `hyprland_address` and the protocol are
     /// available, else `ext-foreign-toplevel-image-capture-source-manager-v1`
     /// with the `wayland_identifier`, else `Err` (caller falls back to a
-    /// region capture). `GpuPreferred` yields a zero-copy dmabuf where the
+    /// region capture).
+    ///
+    /// the dispatch is deliberately internal rather than a trait: both
+    /// paths are wayland protocols negotiated through this connection's
+    /// registry, so choosing between them is the same kind of decision
+    /// as the dmabuf/shm ladder, and the choice depends on which handle
+    /// the picker resolved per capture. compositor mechanisms that are
+    /// out-of-band (ipc sockets, env detection) get trait seams instead:
+    /// see [`crate::compositor::CompositorInfo`] and the picker's
+    /// WindowSource. `GpuPreferred` yields a zero-copy dmabuf where the
     /// compositor + driver allow it and shm otherwise. the returned
     /// capture is placed at the origin with logical == physical size,
     /// since toplevel frames carry no compositor geometry
