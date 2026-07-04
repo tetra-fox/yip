@@ -350,13 +350,7 @@ pub(super) struct Uniforms {
     // 1 = frozen capture base, 0 = live desktop base. padded so the
     // rust and wgsl struct sizes agree
     pub(super) freeze: u32,
-    // live magnifier only: half side of the dim-free hole carved around
-    // the cursor, in physical pixels. the hole keeps the picker's own
-    // dim out of the screencopy region the magnifier samples; slightly
-    // larger than the source square so pointer motion between commit
-    // and capture stays inside it. 0 = no hole
-    pub(super) magnifier_hole_half_px: u32,
-    pub(super) _pad: [u32; 2],
+    pub(super) _pad: [u32; 3],
 }
 
 impl Uniforms {
@@ -381,8 +375,7 @@ impl Uniforms {
             magnifier_size: [0.0; 2],
             magnifier_cursor_px: [0.0; 2],
             freeze: freeze as u32,
-            magnifier_hole_half_px: 0,
-            _pad: [0; 2],
+            _pad: [0; 3],
         }
     }
 }
@@ -726,11 +719,11 @@ pub(super) const DEFAULT_MAGNIFIER_VIEWPORT: u32 = 9;
 /// center-pixel highlighting stays well-defined across the range
 pub(super) const MIN_MAGNIFIER_VIEWPORT: u32 = 3;
 pub(super) const MAX_MAGNIFIER_VIEWPORT: u32 = 41;
-/// extra physical pixels the live magnifier's dim hole extends past the
-/// source square, absorbing pointer motion between the hole's commit
-/// and the screencopy read. the backend pads its capture region by the
-/// same amount
-pub(crate) const MAGNIFIER_HOLE_PAD: u32 = 8;
+/// extra physical pixels the live magnifier's capture region extends
+/// past the source square, absorbing pointer motion between the request
+/// and the copy. chrome placement also clears this much so the tooltip
+/// and the magnifier box can't be captured into their own zoom
+pub(crate) const MAGNIFIER_REGION_PAD: u32 = 8;
 
 /// apply the current `config` to the wgpu surface. the backend mutates
 /// `windows[idx].config` first
