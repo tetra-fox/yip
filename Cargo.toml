@@ -57,9 +57,7 @@ wl-clipboard-rs = "0.9"
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 
-# winit will host the future Windows picker backend (transparent topmost HWND).
 [target.'cfg(windows)'.dependencies]
-winit = "0.30"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
