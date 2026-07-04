@@ -42,7 +42,8 @@ use crate::picker::app::{
 use crate::picker::geom::Modifiers;
 use crate::picker::input::{PickerButton, PickerInput, PickerKey};
 use crate::picker::render::{
-    BackendSurface, PickerBase, PickerMode, PickerState, create_picker_state, render_window,
+    BackendSurface, PickerBase, PickerMode, PickerState, create_picker_state, reconfigure_surface,
+    render_window,
 };
 
 /// win32 wake bit for MsgWaitForMultipleObjectsEx: block forever until a
@@ -95,10 +96,6 @@ pub(crate) fn run(
         // stash the window index so the wndproc can tag pointer events for
         // the VD-coordinate translation in `drain_events`
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, i as isize) };
-        // must be visible before create_picker_state configures its wgpu
-        // surface: a swapchain configured on a hidden window comes up occluded
-        // and render_window skips it, leaving the overlay black
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
         hwnds.push(hwnd);
 
         let mut win = Win32WindowHandle::new(
@@ -132,6 +129,15 @@ pub(crate) fn run(
         base,
     )?;
 
+    // the overlays were created hidden so the slow setup above (texture
+    // upload, pipeline build) doesn't flash a black window. reveal each one
+    // and hand it a fresh swapchain: create_picker_state configured the
+    // surface while the window was hidden, which leaves the DXGI swapchain
+    // occluded, and only a reconfigure on the now-visible window clears it
+    for (idx, &hwnd) in hwnds.iter().enumerate() {
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+        reconfigure_surface(&mut picker, idx);
+    }
     // pull keyboard focus to an overlay so key events (esc/arrows/space/tab)
     // arrive regardless of which monitor the pointer is over
     if let Some(&first) = hwnds.first() {
@@ -282,8 +288,8 @@ fn create_overlay(hinstance: HINSTANCE, x: i32, y: i32, w: u32, h: u32) -> Resul
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             w!("yip_picker_overlay"),
             w!("yip"),
-            // shown via ShowWindow right after creation, before the surface is
-            // configured
+            // created hidden; the caller shows it after its surface is
+            // (re)configured, so the slow setup doesn't flash a black window
             WS_POPUP,
             x,
             y,
