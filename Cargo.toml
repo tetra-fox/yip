@@ -62,18 +62,12 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
-    # Windows.Graphics.Capture + d3d11 readback for the screenshot path
-    "Foundation",
-    "Graphics",
-    "Graphics_Capture",
-    "Graphics_DirectX",
-    "Graphics_DirectX_Direct3D11",
+    # DXGI desktop duplication + d3d11 readback for the screenshot path. draws
+    # no on-screen capture border, unlike Windows.Graphics.Capture
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
-    "Win32_System_Com",
-    "Win32_System_WinRT_Direct3D11",
-    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_Graphics_Dxgi_Common",
     # the picker overlay: a borderless topmost HWND per monitor + its message loop
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
