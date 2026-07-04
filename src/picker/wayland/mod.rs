@@ -272,6 +272,28 @@ pub(crate) fn run(
     WaylandSource::new(conn.clone(), event_queue)
         .insert(state.loop_handle.clone())
         .map_err(|e| anyhow!("inserting WaylandSource into calloop: {e:?}"))?;
+    // live-magnifier liveness floor: frame callbacks give paint-speed
+    // updates when the compositor fires them for our surface, but that
+    // policy is the compositor's (small damage elsewhere on the output
+    // may not wake us). the timer guarantees the magnifier tracks
+    // changing content regardless; unchanged captures are skipped by a
+    // byte compare, so idle polls cost one tiny region copy
+    if state.screencopy_mgr.is_some() && !freeze {
+        state
+            .loop_handle
+            .insert_source(
+                smithay_client_toolkit::reexports::calloop::timer::Timer::from_duration(
+                    std::time::Duration::from_millis(150),
+                ),
+                |_, (), state: &mut AppState| {
+                    request_mag_capture(state);
+                    smithay_client_toolkit::reexports::calloop::timer::TimeoutAction::ToDuration(
+                        std::time::Duration::from_millis(150),
+                    )
+                },
+            )
+            .map_err(|e| anyhow!("inserting magnifier timer into calloop: {e}"))?;
+    }
 
     // roundtrip until OutputState has outputs and SeatState has fired
     // new_capability for the keyboard
