@@ -15,10 +15,6 @@ clap_complete_nushell = "4"
 # dynamically linked against the system ffmpeg, which carries the user's
 # vaapi drivers / nvenc support
 ffmpeg-the-third = { version = "5", optional = true }
-# desktop-audio capture for --audio, straight from the pipewire graph
-# (no pipewire-pulse hop). wayland desktops all run pipewire already;
-# screenshare depends on it
-pipewire = { version = "0.8", optional = true }
 wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
@@ -35,6 +31,10 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# desktop-audio capture for --audio, straight from the pipewire graph
+# (no pipewire-pulse hop). wayland desktops all run pipewire already;
+# screenshare depends on it
+pipewire = { version = "0.8", optional = true }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = [

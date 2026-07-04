@@ -25,7 +25,7 @@
 //! records fine, it just gets no on-screen controls (ctrl-c stops)
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -69,23 +69,8 @@ use wayland_protocols::wp::viewporter::client::{
 };
 
 use super::frames::Crop;
+use super::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
 use crate::NAME;
-
-pub const PHASE_COUNTDOWN: u8 = 0;
-pub const PHASE_RECORDING: u8 = 1;
-pub const PHASE_DONE: u8 = 2;
-
-/// shared state between the recording loop (writes `phase`) and the ui
-/// thread (writes the request flags)
-pub struct UiControl {
-    pub phase: AtomicU8,
-    /// countdown-phase esc or abort: cancel, no file
-    pub cancel: AtomicBool,
-    /// recording-phase esc or stop button: finalize and save
-    pub stop: AtomicBool,
-    /// recording-phase abort button: finalize, then delete the file
-    pub abort: AtomicBool,
-}
 
 pub enum UiMode {
     /// ring + control panel around a physical crop of the output
@@ -132,12 +117,7 @@ impl Drop for UiHandle {
 }
 
 pub fn spawn(spec: UiSpec) -> UiHandle {
-    let control = Arc::new(UiControl {
-        phase: AtomicU8::new(PHASE_COUNTDOWN),
-        cancel: AtomicBool::new(false),
-        stop: AtomicBool::new(false),
-        abort: AtomicBool::new(false),
-    });
+    let control = Arc::new(UiControl::new());
     let thread_control = control.clone();
     let thread = std::thread::Builder::new()
         .name("rec-ui".into())
