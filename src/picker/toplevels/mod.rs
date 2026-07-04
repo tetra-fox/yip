@@ -7,6 +7,9 @@ use anyhow::Result;
 #[cfg(target_os = "linux")]
 mod hyprland;
 
+#[cfg(target_os = "windows")]
+mod windows;
+
 #[cfg(all(target_os = "linux", feature = "rec"))]
 pub(crate) use hyprland::{client_rect, cursor_pos};
 
@@ -54,6 +57,12 @@ pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
     #[cfg(target_os = "linux")]
     {
         if let Some(src) = hyprland::detect() {
+            return Some(src);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(src) = windows::detect() {
             return Some(src);
         }
     }

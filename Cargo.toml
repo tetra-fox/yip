@@ -72,11 +72,16 @@ windows = { version = "0.62", features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
+    # window-mode: enumerate toplevels, their visible frame bounds + cloak state
+    "Win32_Graphics_Dwm",
 ] }
 
 [features]
 default = ["rec"]
 rec = ["dep:ffmpeg-the-third", "dep:pipewire"]
+# static-link ffmpeg into the binary for portable release builds. implies
+# rec so the ffmpeg dep is present to forward its own `static` feature to.
+ffmpeg-static = ["rec", "ffmpeg-the-third/static"]
 
 [patch.crates-io]
 mtpng = { git = "https://github.com/tetra-fox/mtpng.git" }
