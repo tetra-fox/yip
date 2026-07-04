@@ -198,6 +198,7 @@ pub struct Cli {
 }
 
 /// `yip daemon` flags
+#[cfg(unix)]
 #[derive(Parser, Debug)]
 pub struct DaemonCli {
     /// verbosity: -v info, -vv debug, -vvv trace (default warn)

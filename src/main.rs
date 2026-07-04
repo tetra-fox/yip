@@ -76,6 +76,8 @@ mod cli;
 mod clipboard;
 #[cfg(all(target_os = "linux", feature = "rec"))]
 mod compositor;
+// unix sockets + signal-driven shutdown; no windows named-pipe transport yet
+#[cfg(unix)]
 mod daemon;
 mod gpu;
 mod image;
@@ -101,12 +103,13 @@ use image::{Destination, output_summary, write_outputs};
     name = env!("CARGO_PKG_NAME"),
     about,
     args_conflicts_with_subcommands = true,
-    after_help = concat!(
-        "Run `", env!("CARGO_PKG_NAME"),
-        " daemon` to start a background server; subsequent invocations reuse \
-         its capture-backend + warmed wgpu state for faster cold start."
-    ),
 )]
+// the daemon subcommand is unix-only, so only advertise it there
+#[cfg_attr(unix, command(after_help = concat!(
+    "Run `", env!("CARGO_PKG_NAME"),
+    " daemon` to start a background server; subsequent invocations reuse \
+     its capture-backend + warmed wgpu state for faster cold start."
+)))]
 struct TopCli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -120,6 +123,7 @@ enum Command {
     #[cfg(feature = "rec")]
     Rec(rec::RecCli),
     /// run the always-warm daemon (capture connection + wgpu state)
+    #[cfg(unix)]
     Daemon(cli::DaemonCli),
     /// list available displays (index, name, geometry, scale)
     ///
@@ -181,6 +185,7 @@ fn main() -> Result<()> {
     match command {
         #[cfg(feature = "rec")]
         Command::Rec(rec_cli) => rec::run(rec_cli),
+        #[cfg(unix)]
         Command::Daemon(d) => daemon::server::run(d.verbose),
         Command::Displays => {
             log::init(0);
@@ -236,6 +241,9 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     if let Some(p) = cli.output_file_path() {
         cli.output = Some(cli::resolve_output_path(p)?);
     }
+    // forward to a running daemon if one is up, else fall through to
+    // in-process capture. no daemon on non-unix yet
+    #[cfg(unix)]
     if let Some(code) = daemon::client::try_dispatch(&cli)? {
         std::process::exit(code);
     }
