@@ -91,12 +91,14 @@ pub(crate) fn run(
     for (i, cap) in captures.iter().enumerate() {
         let (ox, oy) = cap.logical_origin;
         let (w, h) = cap.physical_size;
-        // created hidden: the surfaces and first frame are built below while
-        // invisible, so the overlay only appears once it already has content
         let hwnd = create_overlay(hinstance, ox, oy, w, h)?;
         // stash the window index so the wndproc can tag pointer events for
         // the VD-coordinate translation in `drain_events`
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, i as isize) };
+        // must be visible before create_picker_state configures its wgpu
+        // surface: a swapchain configured on a hidden window comes up occluded
+        // and render_window skips it, leaving the overlay black
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
         hwnds.push(hwnd);
 
         let mut win = Win32WindowHandle::new(
@@ -130,13 +132,6 @@ pub(crate) fn run(
         base,
     )?;
 
-    // reveal the overlays now that the surfaces exist, then paint the frozen
-    // scene immediately so there's no black gap (the heavy texture upload +
-    // pipeline build above happened while the windows were hidden)
-    for &hwnd in &hwnds {
-        // return is the prior visibility, irrelevant for a fresh window
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
-    }
     // pull keyboard focus to an overlay so key events (esc/arrows/space/tab)
     // arrive regardless of which monitor the pointer is over
     if let Some(&first) = hwnds.first() {
@@ -145,6 +140,7 @@ pub(crate) fn run(
             let _ = SetFocus(Some(first));
         }
     }
+    // paint the frozen scene before the first input so the overlay isn't blank
     mark_all_dirty(&mut picker);
     pump_dirty(&mut picker)?;
 
@@ -286,7 +282,8 @@ fn create_overlay(hinstance: HINSTANCE, x: i32, y: i32, w: u32, h: u32) -> Resul
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             w!("yip_picker_overlay"),
             w!("yip"),
-            // created hidden; the caller shows it after the first frame
+            // shown via ShowWindow right after creation, before the surface is
+            // configured
             WS_POPUP,
             x,
             y,
