@@ -289,7 +289,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     let query = gpu::dmabuf_modifier_query(&warmed);
     // chrome geometry works in the physical space of the output the
     // chrome sits on, which for windows is not the capture buffer
-    let (mut stream, crop, ui_mode, output_name, chrome_physical) = match setup {
+    let (mut stream, crop, ui_mode, output_name) = match setup {
         Setup::Output(output, area, picked_crop) => {
             let stream = capturer.open_output_stream(&output, &query, !rec.no_cursor)?;
             let crop = match picked_crop {
@@ -305,14 +305,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
                 }
                 _ => ui::UiMode::Fullscreen,
             };
-            let physical = (stream.width, stream.height);
-            (
-                stream,
-                crop,
-                ui_mode,
-                output.name.unwrap_or_default(),
-                physical,
-            )
+            (stream, crop, ui_mode, output.name.unwrap_or_default())
         }
         Setup::Window(identifier, address, output, rect) => {
             let stream = capturer.open_toplevel_stream(&identifier, &query, !rec.no_cursor)?;
@@ -330,13 +323,8 @@ pub fn record(rec: &RecCli) -> Result<()> {
             (
                 stream,
                 crop,
-                ui::UiMode::Window {
-                    rect,
-                    address,
-                    output_logical_origin: (output.logical_x, output.logical_y),
-                },
+                ui::UiMode::Window { rect, address },
                 output.name.unwrap_or_default(),
-                (output.physical_width, output.physical_height),
             )
         }
     };
@@ -351,9 +339,24 @@ pub fn record(rec: &RecCli) -> Result<()> {
     );
     install_stop_handler();
 
+    let ui_outputs: Vec<ui::UiOutput> = outputs
+        .iter()
+        .map(|o| ui::UiOutput {
+            name: o.name.clone().unwrap_or_default(),
+            physical: (o.physical_width, o.physical_height),
+            logical_x: o.logical_x,
+            logical_y: o.logical_y,
+            logical_w: o.logical_width as u32,
+            logical_h: o.logical_height as u32,
+        })
+        .collect();
+    let primary = outputs
+        .iter()
+        .position(|o| o.name.as_deref() == Some(output_name.as_str()))
+        .unwrap_or(0);
     let chrome = ui::spawn(ui::UiSpec {
-        output_name,
-        output_physical: chrome_physical,
+        outputs: ui_outputs,
+        primary,
         mode: ui_mode,
         countdown: rec.countdown,
     });
