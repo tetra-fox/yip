@@ -4,15 +4,14 @@
 //! is picker-era work and stubbed out for now
 
 use anyhow::{Result, bail};
-use windows::Win32::Graphics::Gdi::HMONITOR;
 
 use crate::capture::{
     Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, ToplevelInfo, WindowHandles,
 };
 
+mod dda;
 mod dpi;
 mod monitor;
-mod wgc;
 
 /// windows [`Capturer`]. holds no live session yet: monitor enumeration is
 /// stateless per call and the capture path will own its d3d11 device here
@@ -34,16 +33,14 @@ impl Capturer for WindowsCapturer {
 
     fn capture_outputs(&mut self, request: OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
         // windows produces only shm (cpu rgba). a GpuPreferred request takes
-        // the same path; downstream uploads the shm capture like any other
-        wgc::ensure_com_mta();
-        let d3d = wgc::D3d::new()?;
-        let include_cursor = request.include_cursor;
+        // the same path; downstream uploads the shm capture like any other.
+        // DDA excludes the cursor, so include_cursor has no effect yet
+        let dupl = dda::Duplicator::new()?;
         request
             .outputs
             .iter()
             .map(|info| {
-                let hmon = HMONITOR(info.id as usize as *mut std::ffi::c_void);
-                let frame = wgc::capture_monitor(&d3d, hmon, include_cursor)?;
+                let frame = dupl.capture(info.id)?;
                 Ok(OutputCapture::from_shm_frame(info, frame))
             })
             .collect()
