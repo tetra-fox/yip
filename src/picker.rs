@@ -23,6 +23,9 @@ pub(crate) mod toplevels;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 
+#[cfg(target_os = "windows")]
+pub(crate) mod windows;
+
 /// what the picker hands back to the pipeline on a successful selection.
 /// `stitch` is the assembled desktop capture; `corner_a`/`corner_b` are
 /// the selection rect in logical coords. when `handles` has at least one
@@ -112,7 +115,18 @@ pub(crate) fn pick(
             freeze,
         )
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::run(
+            captures,
+            warmed,
+            tooltip_space,
+            initial_mode.into(),
+            toplevels,
+            freeze,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (
             captures,
