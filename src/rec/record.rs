@@ -52,7 +52,11 @@ enum Area {
 
 fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<ResolvedTarget> {
     let monitor_under_cursor = || -> Result<OutputInfo> {
-        let (x, y) = crate::picker::toplevels::cursor_pos()?;
+        let desk = crate::compositor::detect().context(
+            "--fullscreen resolves the monitor under the cursor via the compositor's \
+             ipc, which this compositor doesn't offer; pick the monitor with -d",
+        )?;
+        let (x, y) = desk.cursor_pos()?;
         outputs
             .iter()
             .find(|o| {
@@ -185,7 +189,7 @@ enum PickedArea {
     /// (physical, output-local), which places the control panel
     Window {
         identifier: String,
-        address: Option<String>,
+        handles: crate::capture::WindowHandles,
         output: OutputInfo,
         rect: crate::rec::ui::Rect,
     },
@@ -230,8 +234,11 @@ fn pick_recording_area(
             h: ((max_y - min_y) * ry).round() as u32,
         };
         return Ok(Some(PickedArea::Window {
-            identifier,
-            address: picked.handles.hyprland_address,
+            identifier: identifier.clone(),
+            handles: crate::capture::WindowHandles {
+                hyprland_address: picked.handles.hyprland_address,
+                wayland_identifier: Some(identifier),
+            },
             output,
             rect,
         }));
@@ -266,7 +273,12 @@ pub fn record(rec: &RecCli) -> Result<()> {
     // overlay); everything else resolves from the output list
     enum Setup {
         Output(OutputInfo, Area, Option<Crop>),
-        Window(String, Option<String>, OutputInfo, crate::rec::ui::Rect),
+        Window(
+            String,
+            crate::capture::WindowHandles,
+            OutputInfo,
+            crate::rec::ui::Rect,
+        ),
     }
     let setup = if let RecTarget::Picker(space) = &target {
         let toplevels = capturer.enumerate_toplevels();
@@ -277,10 +289,10 @@ pub fn record(rec: &RecCli) -> Result<()> {
             }
             Some(PickedArea::Window {
                 identifier,
-                address,
+                handles,
                 output,
                 rect,
-            }) => Setup::Window(identifier, address, output, rect),
+            }) => Setup::Window(identifier, handles, output, rect),
         }
     } else {
         let resolved = resolve_target(&target, &outputs)?;
@@ -307,7 +319,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
             };
             (stream, crop, ui_mode, output.name.unwrap_or_default())
         }
-        Setup::Window(identifier, address, output, rect) => {
+        Setup::Window(identifier, handles, output, rect) => {
             let stream = capturer.open_toplevel_stream(&identifier, &query, !rec.no_cursor)?;
             // window sizes aren't even-constrained; shave the odd edge
             // pixel at the converter crop
@@ -323,7 +335,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
             (
                 stream,
                 crop,
-                ui::UiMode::Window { rect, address },
+                ui::UiMode::Window { rect, handles },
                 output.name.unwrap_or_default(),
             )
         }
