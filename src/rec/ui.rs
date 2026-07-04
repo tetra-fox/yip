@@ -81,7 +81,7 @@ pub enum UiMode {
     /// (other compositors expose no toplevel geometry) it stays where
     /// the window was picked
     Window {
-        rect: Crop,
+        rect: Rect,
         address: Option<String>,
         /// the chrome output's logical origin, for converting the
         /// window's global logical rect into output-local physical
@@ -165,13 +165,14 @@ const COLOR_GRAY: u32 = 0xFF6A_6A6A;
 const COLOR_RED: u32 = 0xFFE0_5050;
 
 /// a rectangle in physical pixels, possibly poking past the output
-/// (drawing clips)
+/// (drawing clips; windows can hang off any screen edge, so the origin
+/// must stay signed)
 #[derive(Copy, Clone, Debug)]
-struct Rect {
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
 }
 
 impl Rect {
@@ -216,14 +217,20 @@ fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
     // fraction of the line into the neighboring physical pixel
     let gap = if exact { 0 } else { border };
 
+    let to_rect = |c: &Crop| Rect {
+        x: c.x as i32,
+        y: c.y as i32,
+        w: c.w,
+        h: c.h,
+    };
     let (ring_rect, panel_rect) = match &spec.mode {
-        UiMode::Region { crop } => (Some(crop), Some(crop)),
-        UiMode::Window { rect, .. } => (None, Some(rect)),
+        UiMode::Region { crop } => (Some(to_rect(crop)), Some(to_rect(crop))),
+        UiMode::Window { rect, .. } => (None, Some(*rect)),
         UiMode::Fullscreen => (None, None),
     };
-    let (ring, panel) = if let Some(crop) = panel_rect {
-        let (cx, cy) = (crop.x as i32, crop.y as i32);
-        let (cw, ch) = (crop.w, crop.h);
+    let (ring, panel) = if let Some(target) = panel_rect {
+        let (cx, cy) = (target.x, target.y);
+        let (cw, ch) = (target.w, target.h);
         let off = (gap + border) as i32;
         let long_w = cw + 2 * (gap + border);
         let long_h = ch + 2 * (gap + border);
@@ -258,7 +265,10 @@ fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
             Vec::new()
         };
         let allow_overlap = matches!(spec.mode, UiMode::Window { .. });
-        (ring, place_panel(crop, scale, out_w, out_h, allow_overlap))
+        (
+            ring,
+            place_panel(&target, scale, out_w, out_h, allow_overlap),
+        )
     } else {
         (Vec::new(), None)
     };
@@ -317,14 +327,14 @@ fn apply_input_region(state: &mut UiState) -> Result<()> {
 /// the capture is the screen and an overlapping panel would be in the
 /// frames. either way the panel stays within the output
 fn place_panel(
-    target: &Crop,
+    target: &Rect,
     scale: f64,
     out_w: i32,
     out_h: i32,
     allow_overlap: bool,
 ) -> Option<Rect> {
     let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
-    let (cx, cy) = (target.x as i32, target.y as i32);
+    let (cx, cy) = (target.x, target.y);
     let off = (u(1) + u(1)) as i32;
     let (pw, ph) = (u(PANEL_W), u(PANEL_H));
     let gap = u(PANEL_GAP) as i32;
@@ -382,6 +392,15 @@ fn track_window(state: &mut UiState) {
     else {
         return;
     };
+    // rate-limit the ipc query; the frame callback can fire at 60hz+
+    // but j/clients costs the compositor real work per call
+    if state
+        .last_track_poll
+        .is_some_and(|t| t.elapsed() < Duration::from_millis(30))
+    {
+        return;
+    }
+    state.last_track_poll = Some(Instant::now());
     let Some(geom) = state.geom.as_mut() else {
         return;
     };
@@ -391,9 +410,12 @@ fn track_window(state: &mut UiState) {
         return;
     };
     let s = geom.scale;
-    let rect = Crop {
-        x: (((wx - f64::from(*ox)) * s).round().max(0.0)) as u32,
-        y: (((wy - f64::from(*oy)) * s).round().max(0.0)) as u32,
+    // signed on purpose: a window hanging off the top or left of the
+    // output has negative local coords, and clamping them here invents
+    // a phantom window whose placement lands nowhere near the real one
+    let rect = Rect {
+        x: ((wx - f64::from(*ox)) * s).round() as i32,
+        y: ((wy - f64::from(*oy)) * s).round() as i32,
         w: (ww * s).round() as u32,
         h: (wh * s).round() as u32,
     };
@@ -467,6 +489,11 @@ struct UiState {
     frame_requested: bool,
     /// a queued frame request still needs a commit to latch
     needs_commit: bool,
+    /// last window-geometry poll; queries are rate-limited so a 60hz
+    /// frame cadence doesn't hammer the compositor's ipc socket (each
+    /// query serializes every client; unthrottled polling starves other
+    /// ipc users, including our own)
+    last_track_poll: Option<Instant>,
 }
 
 impl UiState {
@@ -535,6 +562,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         frame_due: false,
         frame_requested: false,
         needs_commit: false,
+        last_track_poll: None,
     };
 
     // two roundtrips: globals list, then per-output metadata (names)
