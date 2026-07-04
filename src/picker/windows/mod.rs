@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -24,12 +24,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
     GetWindowLongPtrW, IDC_CROSS, LoadCursorW, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW,
-    SW_SHOW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SW_SHOW,
+    SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
@@ -42,9 +42,29 @@ use crate::picker::app::{
 use crate::picker::geom::Modifiers;
 use crate::picker::input::{PickerButton, PickerInput, PickerKey};
 use crate::picker::render::{
-    BackendSurface, PickerBase, PickerMode, PickerState, create_picker_state, reconfigure_surface,
-    render_window,
+    BackendSurface, OsCursorWarp, PickerBase, PickerMode, PickerState, create_picker_state,
+    reconfigure_surface, render_window,
 };
+
+/// warps the OS pointer to keep it under the picker's arrow-key nudges
+struct WindowsCursorWarp;
+
+impl OsCursorWarp for WindowsCursorWarp {
+    fn warp_relative(&self, dx_logical: f64, dy_logical: f64) {
+        // VD coords == physical desktop pixels on windows, so the logical
+        // delta is already a physical-pixel delta. SetCursorPos is absolute
+        // and, unlike a relative SendInput, bypasses pointer acceleration, so
+        // the pointer lands exactly where the picker predicted cursor_vd
+        let mut pt = POINT::default();
+        // SAFETY: pt is a valid out-param
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            let x = pt.x + dx_logical.round() as i32;
+            let y = pt.y + dy_logical.round() as i32;
+            // SAFETY: no preconditions; a bad coord just clamps to the desktop
+            let _ = unsafe { SetCursorPos(x, y) };
+        }
+    }
+}
 
 /// win32 wake bit for MsgWaitForMultipleObjectsEx: block forever until a
 /// message arrives (used when no animation is in flight)
@@ -128,6 +148,9 @@ pub(crate) fn run(
         initial_mode,
         base,
     )?;
+    // arrow-key nudges warp the OS pointer to match, so moving the mouse
+    // doesn't discard the nudged position
+    picker.cursor_warp = Some(Box::new(WindowsCursorWarp));
 
     // the overlays were created hidden so the slow setup above (texture
     // upload, pipeline build) doesn't flash a black window. reveal each one
@@ -341,20 +364,30 @@ unsafe extern "system" fn wndproc(
             push_event(RawEvent::Scroll { steps });
             LRESULT(0)
         }
-        WM_KEYDOWN => {
+        // WM_SYSKEY* covers alt-held combinations: alt (VK_MENU) and any key
+        // pressed while alt is down arrive here, not as WM_KEYDOWN. without
+        // this the alt (from-center) modifier never reaches the picker
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam.0 as u16;
             if is_modifier_vk(vk) {
                 push_event(RawEvent::Modifiers(current_modifiers()));
+                LRESULT(0)
             } else if let Some(key) = map_vk(vk) {
                 push_event(RawEvent::Key(key));
+                LRESULT(0)
+            } else {
+                // unhandled key: let the system act on it (alt+f4 etc.), which
+                // is why WM_SYSKEYDOWN must reach DefWindowProc
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
-            LRESULT(0)
         }
-        WM_KEYUP => {
+        WM_KEYUP | WM_SYSKEYUP => {
             if is_modifier_vk(wparam.0 as u16) {
                 push_event(RawEvent::Modifiers(current_modifiers()));
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
-            LRESULT(0)
         }
         WM_PAINT => {
             let window = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as usize;
