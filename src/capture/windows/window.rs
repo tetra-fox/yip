@@ -1,0 +1,140 @@
+//! per-window capture via PrintWindow. renders the window, including
+//! DWM/GPU-composited content (PW_RENDERFULLCONTENT), into a top-down 32-bit
+//! DIB, then crops to the visible frame bounds and reorders BGRA to RGBA.
+//! unlike a desktop crop this captures the window's own pixels even where
+//! another window overlaps it. some hardware-accelerated apps render black
+//! through PrintWindow; on failure the caller falls back to cropping the
+//! desktop
+
+use anyhow::{Context, Result, bail};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, HGDIOBJ, SelectObject,
+};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PW_RENDERFULLCONTENT};
+
+use crate::image::Picture;
+
+pub fn capture_window(hwnd: HWND) -> Result<Picture> {
+    let wr = window_rect(hwnd)?;
+    // the visible frame, no drop shadow; matches the picker highlight
+    let fb = frame_bounds(hwnd).unwrap_or(wr);
+    let ww = wr.right - wr.left;
+    let wh = wr.bottom - wr.top;
+    if ww <= 0 || wh <= 0 {
+        bail!("window has non-positive size");
+    }
+
+    // SAFETY: None yields a memory DC compatible with the screen
+    let mem_dc = unsafe { CreateCompatibleDC(None) };
+    if mem_dc.0.is_null() {
+        bail!("CreateCompatibleDC failed");
+    }
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: ww,
+            // negative height selects top-down rows, matching our RGBA layout
+            biHeight: -wh,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0 as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: bmi describes a valid 32-bit top-down DIB; bits receives the
+    // pixel pointer, owned by the returned bitmap
+    let created = unsafe { CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
+    let hbmp = match created {
+        Ok(h) if !bits.is_null() => h,
+        _ => {
+            // SAFETY: mem_dc is a valid DC we created
+            let _ = unsafe { DeleteDC(mem_dc) };
+            bail!("CreateDIBSection failed");
+        }
+    };
+
+    // SAFETY: hbmp is a valid bitmap selected into our memory DC
+    let old = unsafe { SelectObject(mem_dc, HGDIOBJ(hbmp.0)) };
+    // SAFETY: hwnd is a live window; mem_dc has the DIB selected as its target
+    let ok = unsafe { PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
+
+    let picture = if ok.as_bool() {
+        // SAFETY: bits points to ww*wh top-down BGRA pixels the DIB owns
+        Ok(crop_bgra_to_rgba(bits.cast::<u8>(), ww, wh, &wr, &fb))
+    } else {
+        Err(anyhow::anyhow!("PrintWindow returned false"))
+    };
+
+    // SAFETY: restore the DC and free the objects we created
+    unsafe {
+        SelectObject(mem_dc, old);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        let _ = DeleteDC(mem_dc);
+    }
+    picture
+}
+
+/// crop the window bitmap to the visible frame `fb` (offset within `wr`) and
+/// reorder BGRA to packed opaque RGBA
+fn crop_bgra_to_rgba(src: *const u8, win_w: i32, win_h: i32, wr: &RECT, fb: &RECT) -> Picture {
+    let ox = (fb.left - wr.left).clamp(0, win_w);
+    let oy = (fb.top - wr.top).clamp(0, win_h);
+    let fw = (fb.right - fb.left).clamp(1, win_w - ox);
+    let fh = (fb.bottom - fb.top).clamp(1, win_h - oy);
+    let (win_w, ox, oy, fw, fh) = (
+        win_w as usize,
+        ox as usize,
+        oy as usize,
+        fw as usize,
+        fh as usize,
+    );
+    let stride = win_w * 4;
+    let out_row = fw * 4;
+    let mut rgba = vec![0u8; out_row * fh];
+    for y in 0..fh {
+        // SAFETY: the DIB holds win_h rows of `stride` bytes; (oy+y) < win_h
+        // and the ox..ox+fw span stays within the row (clamped above)
+        let s = unsafe { std::slice::from_raw_parts(src.add((oy + y) * stride + ox * 4), out_row) };
+        let d = &mut rgba[y * out_row..(y + 1) * out_row];
+        for (sp, dp) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
+            dp[0] = sp[2];
+            dp[1] = sp[1];
+            dp[2] = sp[0];
+            dp[3] = 0xff;
+        }
+    }
+    Picture {
+        rgba,
+        width: fw as u32,
+        height: fh as u32,
+    }
+}
+
+fn window_rect(hwnd: HWND) -> Result<RECT> {
+    let mut r = RECT::default();
+    // SAFETY: r is a valid RECT out-param
+    unsafe { GetWindowRect(hwnd, &mut r) }.context("GetWindowRect")?;
+    Ok(r)
+}
+
+fn frame_bounds(hwnd: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    // SAFETY: r is a valid RECT out-param, cbAttribute matches its size
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            std::ptr::from_mut(&mut r).cast(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    hr.is_ok().then_some(r)
+}

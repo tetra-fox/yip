@@ -195,11 +195,16 @@ pub struct WindowHandles {
     /// disambiguated this window by `(app_id, title)`; portable across
     /// compositors that ship the ext protocol
     pub wayland_identifier: Option<String>,
+    /// win32 HWND as an isize address, set when the windows backend
+    /// enumerated this window. `capture_toplevel` grabs it with PrintWindow
+    pub windows_hwnd: Option<isize>,
 }
 
 impl WindowHandles {
     pub const fn is_empty(&self) -> bool {
-        self.hyprland_address.is_none() && self.wayland_identifier.is_none()
+        self.hyprland_address.is_none()
+            && self.wayland_identifier.is_none()
+            && self.windows_hwnd.is_none()
     }
 }
 

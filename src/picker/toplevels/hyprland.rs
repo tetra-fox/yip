@@ -79,6 +79,7 @@ impl WindowSource for HyprlandSource {
                         title: c.title,
                         identifier: None,
                         hyprland_address: Some(c.address),
+                        windows_hwnd: None,
                     },
                 )
             })
