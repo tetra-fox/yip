@@ -18,7 +18,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use wayland_client::protocol::wl_buffer;
 use wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1::ExtImageCaptureSourceV1;
 use wayland_protocols::ext::image_copy_capture::v1::client::{
-    ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
+    ext_image_copy_capture_frame_v1::{ExtImageCopyCaptureFrameV1, FailureReason},
     ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
@@ -51,6 +51,22 @@ pub struct OutputStream<'a> {
     armed: Option<(ExtImageCopyCaptureFrameV1, usize)>,
     pub width: u32,
     pub height: u32,
+    /// format picked at open, reused when the source resizes and the
+    /// buffers reallocate
+    fourcc: u32,
+    modifiers: Vec<u64>,
+    dev: u64,
+}
+
+/// what [`OutputStream::wait_ready`] resolved to
+pub enum WaitOutcome {
+    /// the compositor finished writing this buffer
+    Ready(usize),
+    /// deadline passed; the armed frame stays armed
+    Deadline,
+    /// the source changed size (window resized); the caller must
+    /// [`OutputStream::renegotiate`] and re-import before arming again
+    Resized,
 }
 
 impl WaylandCapturer {
@@ -161,63 +177,7 @@ impl WaylandCapturer {
                 .context("compositor offered no dmabuf device for this output")?;
             let (fourcc, modifiers) = pick_dmabuf_format(&s.dmabuf_formats, modifier_query)
                 .context("no (fourcc, modifier) overlap between compositor and driver")?;
-            let allocator = Allocator::from_dev_t(dev)?;
-            let linux_dmabuf = self
-                .bindings
-                .linux_dmabuf
-                .as_ref()
-                .expect("checked at entry");
-
-            let mut out: Vec<(DmabufHandle, wl_buffer::WlBuffer)> =
-                Vec::with_capacity(STREAM_BUFFERS);
-            for _ in 0..STREAM_BUFFERS {
-                let bo = allocator.allocate(width, height, fourcc, &modifiers)?;
-                if bo.plane_count() != 1 {
-                    bail!("multi-plane buffer from gbm; recording handles single-plane only");
-                }
-                let stride = bo.stride_for_plane(0);
-                let offset = bo.offset(0);
-                let modifier: u64 = bo.modifier().into();
-                let fd_for_wayland = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
-                let fd_for_import = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
-                let params = linux_dmabuf.create_params(&self.bindings.qh, ());
-                params.add(
-                    fd_for_wayland.as_fd(),
-                    0,
-                    offset,
-                    stride,
-                    (modifier >> 32) as u32,
-                    (modifier & 0xFFFF_FFFF) as u32,
-                );
-                let buffer = params.create_immed(
-                    width as i32,
-                    height as i32,
-                    fourcc,
-                    zwp_linux_buffer_params_v1::Flags::empty(),
-                    &self.bindings.qh,
-                    (),
-                );
-                params.destroy();
-                // wayland dupped the fd internally; the bo can go too,
-                // dmabuf memory is kernel-refcounted via the fds
-                drop(fd_for_wayland);
-                drop(bo);
-                out.push((
-                    DmabufHandle {
-                        fd: fd_for_import,
-                        width,
-                        height,
-                        stride,
-                        offset,
-                        fourcc,
-                        modifier,
-                    },
-                    buffer,
-                ));
-            }
-            Ok(out
-                .try_into()
-                .unwrap_or_else(|_| unreachable!("built exactly STREAM_BUFFERS entries")))
+            allocate_pair(&self.bindings, width, height, dev, fourcc, &modifiers)
         })();
 
         let pairs = match setup {
@@ -243,6 +203,13 @@ impl WaylandCapturer {
             let s = &self.state.sessions[&id];
             (s.width, s.height)
         };
+        let (dev, fourcc, modifiers) = {
+            let s = &self.state.sessions[&id];
+            let dev = s.dmabuf_device.expect("resolved during negotiation");
+            let (fourcc, modifiers) =
+                pick_dmabuf_format(&s.dmabuf_formats, modifier_query).expect("picked above");
+            (dev, fourcc, modifiers)
+        };
         Ok(OutputStream {
             cap: self,
             session_id: id,
@@ -259,8 +226,77 @@ impl WaylandCapturer {
             armed: None,
             width,
             height,
+            fourcc,
+            modifiers,
+            dev,
         })
     }
+}
+
+/// allocate the double-buffer pair: gbm dmabufs wrapped as wl_buffers,
+/// plus their import descriptions. shared by open and renegotiate
+fn allocate_pair(
+    bindings: &super::Bindings,
+    width: u32,
+    height: u32,
+    dev: u64,
+    fourcc: u32,
+    modifiers: &[u64],
+) -> Result<[(DmabufHandle, wl_buffer::WlBuffer); STREAM_BUFFERS]> {
+    let allocator = Allocator::from_dev_t(dev)?;
+    let linux_dmabuf = bindings
+        .linux_dmabuf
+        .as_ref()
+        .expect("caller checked dmabuf availability");
+    let mut out: Vec<(DmabufHandle, wl_buffer::WlBuffer)> = Vec::with_capacity(STREAM_BUFFERS);
+    for _ in 0..STREAM_BUFFERS {
+        let bo = allocator.allocate(width, height, fourcc, modifiers)?;
+        if bo.plane_count() != 1 {
+            bail!("multi-plane buffer from gbm; recording handles single-plane only");
+        }
+        let stride = bo.stride_for_plane(0);
+        let offset = bo.offset(0);
+        let modifier: u64 = bo.modifier().into();
+        let fd_for_wayland = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
+        let fd_for_import = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
+        let params = linux_dmabuf.create_params(&bindings.qh, ());
+        params.add(
+            fd_for_wayland.as_fd(),
+            0,
+            offset,
+            stride,
+            (modifier >> 32) as u32,
+            (modifier & 0xFFFF_FFFF) as u32,
+        );
+        let buffer = params.create_immed(
+            width as i32,
+            height as i32,
+            fourcc,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+            &bindings.qh,
+            (),
+        );
+        params.destroy();
+        // wayland dupped the fd internally; the bo can go too, dmabuf
+        // memory is kernel-refcounted via the fds
+        drop(fd_for_wayland);
+        drop(bo);
+        out.push((
+            DmabufHandle {
+                fd: fd_for_import,
+                width,
+                height,
+                stride,
+                offset,
+                fourcc,
+                modifier,
+            },
+            buffer,
+        ));
+    }
+    Ok(out
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("built exactly STREAM_BUFFERS entries")))
 }
 
 impl OutputStream<'_> {
@@ -306,16 +342,15 @@ impl OutputStream<'_> {
     }
 
     /// pump events until the armed frame completes or `deadline`
-    /// passes. `Ok(Some(index))` hands back the buffer the compositor
-    /// just finished writing; `Ok(None)` means deadline (frame stays
-    /// armed). the socket is drained with a zero timeout even when the
+    /// passes. the socket is drained with a zero timeout even when the
     /// deadline has already passed: a consumer running slower than the
     /// frame rate (debug builds, encoder hiccups) arrives here with
     /// every deadline expired, and returning early without reading
-    /// would pin the recording to the last frame ever read. a frame
-    /// failure or session stop is fatal: recording has no fallback
-    /// path, per the module doc
-    pub fn wait_ready(&mut self, deadline: Instant) -> Result<Option<usize>> {
+    /// would pin the recording to the last frame ever read. a
+    /// buffer-constraints failure (the window resized) reports
+    /// [`WaitOutcome::Resized`] for the caller to renegotiate; a stop
+    /// (source closed, output unplugged) stays fatal
+    pub fn wait_ready(&mut self, deadline: Instant) -> Result<WaitOutcome> {
         if self.armed.is_none() {
             bail!("wait_ready without an armed frame");
         }
@@ -324,18 +359,29 @@ impl OutputStream<'_> {
             self.cap.event_queue.dispatch_pending(&mut self.cap.state)?;
             let s = &self.cap.state.sessions[&self.session_id];
             if let Some(reason) = s.failed {
-                bail!(
-                    "capture failed mid-recording: {reason:?} (source resized, \
-                     closed, or unplugged?)"
-                );
+                if reason == FailureReason::BufferConstraints {
+                    if let Some((frame, _)) = self.armed.take() {
+                        frame.destroy();
+                    }
+                    let s = self
+                        .cap
+                        .state
+                        .sessions
+                        .get_mut(&self.session_id)
+                        .expect("stream session is registered");
+                    s.failed = None;
+                    s.ready = false;
+                    return Ok(WaitOutcome::Resized);
+                }
+                bail!("capture failed mid-recording: {reason:?} (source closed or unplugged?)");
             }
             if s.ready {
                 let (frame, index) = self.armed.take().expect("checked at entry");
                 frame.destroy();
-                return Ok(Some(index));
+                return Ok(WaitOutcome::Ready(index));
             }
             if final_pass {
-                return Ok(None);
+                return Ok(WaitOutcome::Deadline);
             }
             self.cap.event_queue.flush()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -373,6 +419,49 @@ impl OutputStream<'_> {
             // whatever arrived and then returns None. n < 0 -> EINTR or
             // real error; retrying surfaces persistent failures
         }
+    }
+}
+
+impl OutputStream<'_> {
+    /// the source changed size: reallocate the buffer pair against the
+    /// session's new constraints and hand back fresh import
+    /// descriptions. the caller rebuilds its gpu side and re-arms
+    pub fn renegotiate(&mut self) -> Result<[DmabufHandle; STREAM_BUFFERS]> {
+        // the compositor sent the new constraints alongside the frame
+        // failure; a roundtrip flushes any that are still in the socket
+        self.cap.event_queue.roundtrip(&mut self.cap.state)?;
+        let (width, height) = {
+            let s = &self.cap.state.sessions[&self.session_id];
+            (s.width, s.height)
+        };
+        if width == 0 || height == 0 {
+            bail!("source resized to zero; nothing to capture");
+        }
+        for buffer in &self.buffers {
+            buffer.destroy();
+        }
+        let pairs = allocate_pair(
+            &self.cap.bindings,
+            width,
+            height,
+            self.dev,
+            self.fourcc,
+            &self.modifiers,
+        )?;
+        let mut handles = Vec::with_capacity(STREAM_BUFFERS);
+        let mut buffers = Vec::with_capacity(STREAM_BUFFERS);
+        for (handle, buffer) in pairs {
+            handles.push(handle);
+            buffers.push(buffer);
+        }
+        self.buffers = buffers
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS buffers"));
+        self.width = width;
+        self.height = height;
+        Ok(handles
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS handles")))
     }
 }
 

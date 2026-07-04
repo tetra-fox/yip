@@ -49,6 +49,8 @@ pub struct FrameConverter {
     bpr: u32,
     width: u32,
     height: u32,
+    /// letterbox mode: clear the target each convert (black bars)
+    clear: bool,
     /// the converted frame, reused across ticks. holding the last
     /// conversion here is what makes repeat-frame pacing free: a tick
     /// with no new capture just re-encodes this buffer
@@ -64,6 +66,29 @@ impl FrameConverter {
         src_size: (u32, u32),
         crop: Option<Crop>,
     ) -> Self {
+        Self::build(warmed, handles, src_size, crop, None)
+    }
+
+    /// letterbox the whole source into a fixed `target`: used after a
+    /// recorded window resizes, when the encoder's dimensions are
+    /// locked but the buffer's changed. aspect is preserved; the bars
+    /// are black
+    pub fn new_fit(
+        warmed: &Prewarmed,
+        handles: [DmabufHandle; STREAM_BUFFERS],
+        src_size: (u32, u32),
+        target: (u32, u32),
+    ) -> Self {
+        Self::build(warmed, handles, src_size, None, Some(target))
+    }
+
+    fn build(
+        warmed: &Prewarmed,
+        handles: [DmabufHandle; STREAM_BUFFERS],
+        src_size: (u32, u32),
+        crop: Option<Crop>,
+        fit: Option<(u32, u32)>,
+    ) -> Self {
         let device = warmed.device.clone();
         let queue = warmed.queue.clone();
         let res = warmed.stitch_resources.clone();
@@ -75,7 +100,18 @@ impl FrameConverter {
             w: src_size.0,
             h: src_size.1,
         });
-        let (width, height) = (crop.w, crop.h);
+        let (width, height) = fit.unwrap_or((crop.w, crop.h));
+        // letterbox: scale the source to fit the fixed target,
+        // centered; full-quad otherwise
+        let dst_clip = if let Some((tw, th)) = fit {
+            let scale =
+                (f64::from(tw) / f64::from(src_size.0)).min(f64::from(th) / f64::from(src_size.1));
+            let qw = (f64::from(src_size.0) * scale / f64::from(tw)) as f32;
+            let qh = (f64::from(src_size.1) * scale / f64::from(th)) as f32;
+            [-qw, qh, qw, -qh]
+        } else {
+            [-1.0, 1.0, 1.0, -1.0]
+        };
         // the crop's rows in an unflipped buffer are y..y+h top-down; in
         // a y-inverted buffer the same screen rows live at
         // (src_h - y - h)..(src_h - y), and sampling walks them bottom-up
@@ -91,7 +127,7 @@ impl FrameConverter {
                 (crop.y as f32 / src_h, (crop.y + crop.h) as f32 / src_h)
             };
             StitchUniforms {
-                dst_clip: [-1.0, 1.0, 1.0, -1.0],
+                dst_clip,
                 src_uv: [u0, v_top, u1, v_bottom],
             }
         };
@@ -132,6 +168,7 @@ impl FrameConverter {
             bpr,
             width,
             height,
+            clear: fit.is_some(),
             rgba: vec![0u8; (width * height * 4) as usize],
         }
     }
@@ -181,8 +218,13 @@ impl FrameConverter {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        // the quad covers the whole target; nothing to clear
-                        load: wgpu::LoadOp::Load,
+                        load: if self.clear {
+                            // letterboxed: black bars around the quad
+                            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                        } else {
+                            // the quad covers the whole target
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
