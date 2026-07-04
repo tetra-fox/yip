@@ -66,6 +66,7 @@
               vulkan-loader
               libGL
               ffmpeg
+              pipewire
             ]
           );
         };

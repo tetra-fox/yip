@@ -20,7 +20,7 @@ use crate::capture::{Capturer, OutputCapture, OutputInfo, OutputSource};
 use crate::gpu;
 
 use super::frames::{Crop, FrameConverter};
-use super::{RecCli, RecTarget, encoder, ui};
+use super::{RecCli, RecTarget, audio, encoder, ui};
 
 /// set from the signal handler; a plain atomic store is
 /// async-signal-safe. ctrl-c during recording finalizes and saves,
@@ -319,7 +319,15 @@ pub fn record(rec: &RecCli) -> Result<()> {
 
     let handles = stream.take_handles();
     let mut conv = FrameConverter::new(&warmed, handles, (stream.width, stream.height), crop);
-    let mut enc = encoder::open(rec.encoder, &rec.output, width, height, rec.fps)?;
+    let mut enc = encoder::open(rec.encoder, &rec.output, width, height, rec.fps, rec.audio)?;
+    // capture starts after the countdown so no countdown-time audio
+    // leaks in; from here both clocks (video ticks, audio samples)
+    // count from the same start
+    let audio_capture = if rec.audio {
+        Some(audio::AudioCapture::desktop()?)
+    } else {
+        None
+    };
 
     let frame_dur = Duration::from_secs_f64(1.0 / f64::from(rec.fps));
     let max_frames = rec
@@ -383,13 +391,32 @@ pub fn record(rec: &RecCli) -> Result<()> {
                 enc.push_rgba(&conv.rgba)?;
             }
             ticks = ticks.max(enc.frames_pushed() as u64);
+            // interleave whatever audio arrived during this tick
+            if let Some(cap) = &audio_capture {
+                while let Ok(chunk) = cap.rx.try_recv() {
+                    enc.push_audio(&chunk)?;
+                }
+            }
         }
     })();
 
-    // teardown order: chrome and capture session first, then finalize
+    // teardown order: chrome and capture sessions first, then finalize
     // the file even when the loop errored, so whatever got muxed stays
-    // playable
+    // playable. stopping audio before the final drain bounds the tail:
+    // the receiver keeps what was queued, and the loop below flushes it
     chrome.shutdown();
+    if let Some(cap) = audio_capture {
+        let rx = cap.rx.try_iter().collect::<Vec<_>>();
+        cap.stop();
+        for chunk in rx {
+            // an error here shouldn't stop finalization; the video is
+            // still worth the trailer
+            if let Err(e) = enc.push_audio(&chunk) {
+                tracing::warn!("flushing trailing audio: {e:#}");
+                break;
+            }
+        }
+    }
     drop(stream);
     let frames = enc.frames_pushed();
     // the opened encoder is the authority on what actually ran; auto's

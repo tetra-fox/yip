@@ -480,6 +480,12 @@ below was implemented as written, with these deviations:
   (keyboard on-demand).
 - The recording summary reports encoded vs captured frame counts so an
   under-capturing session is visible without frame forensics.
+- `--audio` shipped after all (the design deferred it): desktop audio
+  from the default sink's monitor, captured natively from pipewire
+  (no pipewire-pulse hop) behind an audio-backend trait the windows
+  WASAPI-loopback impl slots into, encoded as AAC 48kHz stereo into
+  the same muxer. sample-counted PTS against the shared recording
+  start keeps A/V drift-free; capture starts after the countdown.
 - The chrome is one full-output layer surface (ring + panel drawn into
   a single wp_viewport-mapped physical-resolution buffer), not the four
   border surfaces + floating UI surface described below. Per-element

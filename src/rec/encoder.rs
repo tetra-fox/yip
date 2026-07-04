@@ -150,8 +150,24 @@ pub fn pick(choice: EncoderChoice, fps: u32) -> Result<&'static str> {
     select(choice, 1920, 1080, fps).map(|c| c.codec)
 }
 
+/// the AAC side of the muxer when `--audio` is on. samples accumulate
+/// interleaved until a full aac frame (1024 samples) is ready, then
+/// encode with a sample-counted PTS: audio time is sample count over
+/// rate, independent of video's frame counter, and both count from the
+/// recording start
+struct AudioTrack {
+    enc: ff::encoder::Audio,
+    stream_index: usize,
+    time_base: ff::Rational,
+    frame_size: usize,
+    /// interleaved stereo staging until a full frame is available
+    buf: Vec<f32>,
+    /// samples sent so far = the next frame's pts
+    pts: i64,
+}
+
 /// the opened encoder + muxer. one video stream, CFR, synthetic PTS
-/// from the frame counter
+/// from the frame counter, plus an optional AAC track
 pub struct Encoder {
     octx: ff::format::context::Output,
     enc: ff::encoder::Video,
@@ -169,6 +185,7 @@ pub struct Encoder {
     in_time_base: ff::Rational,
     frame_index: i64,
     finished: bool,
+    audio: Option<AudioTrack>,
     /// resolved codec name, for the caller's messaging
     pub codec: &'static str,
 }
@@ -184,6 +201,7 @@ pub fn open(
     width: u32,
     height: u32,
     fps: u32,
+    audio: bool,
 ) -> Result<Encoder> {
     if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         // 4:2:0 chroma halves both axes; odd dims are the caller's bug
@@ -231,6 +249,12 @@ pub fn open(
     stream.set_parameters(ff::codec::Parameters::from(&opened));
     stream.set_time_base(in_time_base);
 
+    let audio = if audio {
+        Some(open_audio_track(&mut octx)?)
+    } else {
+        None
+    };
+
     if stdout_sentinel {
         // stdout isn't seekable, so mp4's normal end-written moov can't
         // work; fragmented mp4 keeps the pipe playable
@@ -270,7 +294,45 @@ pub fn open(
         in_time_base,
         frame_index: 0,
         finished: false,
+        audio,
         codec: c.codec,
+    })
+}
+
+/// wire the AAC encoder and its stream into the muxer. ffmpeg's
+/// built-in aac encoder is present in every build, wants planar f32,
+/// and fixes the frame size (1024 samples)
+fn open_audio_track(octx: &mut ff::format::context::Output) -> Result<AudioTrack> {
+    let codec = ff::encoder::find(ff::codec::Id::AAC).context("ffmpeg has no aac encoder")?;
+    let mut enc = ff::codec::Context::new_with_codec(codec)
+        .encoder()
+        .audio()?;
+    let time_base = ff::Rational(1, crate::rec::audio::RATE as i32);
+    enc.set_rate(crate::rec::audio::RATE as i32);
+    enc.set_format(ff::format::Sample::F32(ff::format::sample::Type::Planar));
+    enc.set_ch_layout(ff::ChannelLayout::STEREO);
+    enc.set_bit_rate(160_000);
+    enc.set_time_base(time_base);
+    if octx
+        .format()
+        .flags()
+        .contains(ff::format::Flags::GLOBAL_HEADER)
+    {
+        enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+    }
+    let opened = enc.open().context("aac failed to open")?;
+    let mut stream = octx.add_stream(codec)?;
+    stream.set_parameters(ff::codec::Parameters::from(&opened));
+    stream.set_time_base(time_base);
+    let stream_index = stream.index();
+    let frame_size = opened.frame_size() as usize;
+    Ok(AudioTrack {
+        enc: opened,
+        stream_index,
+        time_base,
+        frame_size,
+        buf: Vec::new(),
+        pts: 0,
     })
 }
 
@@ -323,38 +385,96 @@ impl Encoder {
         self.drain()
     }
 
-    /// pull every packet the encoder has ready and mux it. EAGAIN means
-    /// the encoder wants more input; EOF only appears after send_eof
-    fn drain(&mut self) -> Result<()> {
-        let out_time_base = self.octx.stream(0).expect("stream 0 exists").time_base();
-        let mut packet = ff::Packet::empty();
-        loop {
-            match self.enc.receive_packet(&mut packet) {
-                Ok(()) => {
-                    packet.set_stream(0);
-                    packet.rescale_ts(self.in_time_base, out_time_base);
-                    packet
-                        .write_interleaved(&mut self.octx)
-                        .context("writing packet")?;
+    /// feed captured desktop audio (interleaved f32 stereo at the
+    /// capture rate). encodes every full aac frame that accumulates;
+    /// leftovers wait for the next call. no-op without --audio
+    pub fn push_audio(&mut self, samples: &[f32]) -> Result<()> {
+        let Some(track) = self.audio.as_mut() else {
+            return Ok(());
+        };
+        track.buf.extend_from_slice(samples);
+        let channels = crate::rec::audio::CHANNELS as usize;
+        let frame_samples = track.frame_size * channels;
+        while track.buf.len() >= frame_samples {
+            let mut frame = ff::frame::Audio::new(
+                ff::format::Sample::F32(ff::format::sample::Type::Planar),
+                track.frame_size,
+                ff::ChannelLayoutMask::FRONT_LEFT | ff::ChannelLayoutMask::FRONT_RIGHT,
+            );
+            // interleaved staging -> planar planes
+            for ch in 0..channels {
+                let plane = frame.plane_mut::<f32>(ch);
+                for (i, sample) in plane.iter_mut().enumerate().take(track.frame_size) {
+                    *sample = track.buf[i * channels + ch];
                 }
-                Err(ff::Error::Eof) => return Ok(()),
-                Err(ff::Error::Other {
-                    errno: libc::EAGAIN,
-                }) => return Ok(()),
-                Err(e) => return Err(anyhow!("receive_packet: {e}")),
             }
+            track.buf.drain(..frame_samples);
+            frame.set_pts(Some(track.pts));
+            track.pts += track.frame_size as i64;
+            track.enc.send_frame(&frame).context("audio send_frame")?;
+            drain_stream(
+                &mut self.octx,
+                &mut track.enc,
+                track.stream_index,
+                track.time_base,
+            )?;
         }
+        Ok(())
     }
 
-    /// flush the encoder and write the trailer. call exactly once; the
+    fn drain(&mut self) -> Result<()> {
+        drain_stream(&mut self.octx, &mut self.enc, 0, self.in_time_base)
+    }
+
+    /// flush the encoders and write the trailer. call exactly once; the
     /// mid-stream failure policy (finalize what's muxed, exit non-zero)
-    /// runs through here too so partial files stay playable
+    /// runs through here too so partial files stay playable. a partial
+    /// trailing aac frame (under 21 ms) is dropped rather than padded
     pub fn finish(mut self) -> Result<()> {
         self.finished = true;
         self.enc.send_eof().context("send_eof")?;
         self.drain()?;
+        if let Some(track) = self.audio.as_mut() {
+            track.enc.send_eof().context("audio send_eof")?;
+            drain_stream(
+                &mut self.octx,
+                &mut track.enc,
+                track.stream_index,
+                track.time_base,
+            )?;
+        }
         self.octx.write_trailer().context("write_trailer")?;
         Ok(())
+    }
+}
+
+/// pull every packet `enc` has ready and mux it to `stream_index`.
+/// EAGAIN means the encoder wants more input; EOF only appears after
+/// send_eof. shared by the video and audio sides
+fn drain_stream(
+    octx: &mut ff::format::context::Output,
+    enc: &mut ff::codec::encoder::encoder::Encoder,
+    stream_index: usize,
+    in_time_base: ff::Rational,
+) -> Result<()> {
+    let out_time_base = octx
+        .stream(stream_index)
+        .expect("stream registered at open")
+        .time_base();
+    let mut packet = ff::Packet::empty();
+    loop {
+        match enc.receive_packet(&mut packet) {
+            Ok(()) => {
+                packet.set_stream(stream_index);
+                packet.rescale_ts(in_time_base, out_time_base);
+                packet.write_interleaved(octx).context("writing packet")?;
+            }
+            Err(ff::Error::Eof) => return Ok(()),
+            Err(ff::Error::Other {
+                errno: libc::EAGAIN,
+            }) => return Ok(()),
+            Err(e) => return Err(anyhow!("receive_packet: {e}")),
+        }
     }
 }
 
@@ -371,7 +491,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let path = dir.join("yip-rec-encoder-test.mp4");
         let (w, h, fps) = (320u32, 240u32, 30u32);
-        let mut enc = open(EncoderChoice::Software, &path, w, h, fps).expect("open");
+        let mut enc = open(EncoderChoice::Software, &path, w, h, fps, false).expect("open");
         let mut rgba = vec![0u8; (w * h * 4) as usize];
         for i in 0..(fps as usize) {
             // moving gradient so the encoder sees real motion

@@ -53,6 +53,7 @@ yip rec -o demo.mp4                      # drag a region on the live desktop, re
 yip rec -d 0 -o demo.mp4                 # record display 0 until ctrl-c (or the stop button)
 yip rec --fullscreen -o demo.mp4         # record the monitor under the cursor
 yip rec -r "100,100 800x600" -o demo.mp4 --duration 10   # scripted region recording
+yip rec --audio -d 0 -o demo.mp4         # with desktop audio (aac, straight from pipewire)
 ```
 
 at least one destination (`-o`, `-c`, or a piped/redirected stdout) is required - running with no destination at an interactive terminal is an error.
