@@ -44,12 +44,15 @@ struct Uniforms {
     magnifier_cursor_px: vec2<f32>,
     // 1 = the base scene is the frozen capture (screenshots); 0 = the
     // base is the live desktop showing through (recording), where the
-    // dim becomes a translucent black overlay and the magnifier is off
-    // (there's no texture to zoom)
+    // dim becomes a translucent black overlay and the magnifier zooms
+    // live screencopy pixels written into the texture by the backend
     freeze: u32,
+    // live magnifier only: half side of the dim-free hole around the
+    // cursor in physical pixels, so the screencopy region reads pure
+    // desktop instead of our own dim. 0 = no hole
+    magnifier_hole_half_px: u32,
     _pad0: u32,
     _pad1: u32,
-    _pad2: u32,
 };
 
 @group(0) @binding(0) var t: texture_2d<f32>;
@@ -351,6 +354,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
 
+    // live magnifier: a dim-free hole at the cursor lets the screencopy
+    // region capture pure desktop pixels instead of our own dim (and
+    // doubles as a lens: the pixels being magnified show true). chrome
+    // (selection edges) is suppressed inside so it can't contaminate the
+    // sample; the magnifier's red center cell marks the position anyway
+    if !frozen && u.magnifier_visible == 1u && u.magnifier_hole_half_px > 0u {
+        let frag_px = in.uv / u.pixel_size;
+        let d = abs(frag_px - u.magnifier_cursor_px);
+        let hole = f32(u.magnifier_hole_half_px);
+        if d.x <= hole && d.y <= hole {
+            base = vec4<f32>(0.0);
+        }
+    }
+
     // tooltip first, then magnifier on top (live source pixels beat the
     // duplicate cursor-coord readout where they overlap)
     let tt = tooltip_color(in.uv);
@@ -358,10 +375,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if tt.a != 0.0 {
         // straight over composite (TEXT_COLOR is opaque, TOOLTIP_BG is 0.85)
         over = vec4<f32>(mix(base.rgb, tt.rgb, tt.a), 1.0);
-    }
-    // no magnifier over the live desktop: it would zoom the dummy texture
-    if !frozen {
-        return over;
     }
     let mag = magnifier_color(in.uv);
     if mag.a == 0.0 {
