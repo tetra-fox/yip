@@ -83,7 +83,9 @@ pub enum UiMode {
     Window {
         /// local to the primary output at pick time
         rect: Rect,
-        address: Option<String>,
+        /// the picked window's handles, for the compositor's geometry
+        /// lookup while following
+        handles: crate::capture::WindowHandles,
     },
     /// transient centered countdown, no chrome while recording
     Fullscreen,
@@ -456,15 +458,14 @@ fn button_rects(panel: Option<&Rect>, scale: f64) -> (Rect, Rect) {
 /// failed poll keeps the last known spot, so a closed window or a
 /// non-hyprland compositor degrades to the stationary panel
 fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
-    let UiMode::Window {
-        address: Some(address),
-        ..
-    } = &state.spec.mode
-    else {
+    let UiMode::Window { handles, .. } = &state.spec.mode else {
+        return;
+    };
+    let Some(desk) = &state.desk else {
         return;
     };
     // rate-limit the ipc query; the frame callback can fire at 60hz+
-    // but j/clients costs the compositor real work per call
+    // but a geometry poll costs the compositor real work per call
     if state
         .last_track_poll
         .is_some_and(|t| t.elapsed() < Duration::from_millis(30))
@@ -475,9 +476,9 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
     if state.geom.is_none() {
         return;
     }
-    // errors mean the window closed or the compositor isn't hyprland;
-    // both leave the panel where it was
-    let Ok((wx, wy, ww, wh)) = crate::picker::toplevels::client_rect(address) else {
+    // errors mean the window closed or the compositor can't say; both
+    // leave the panel where it was
+    let Ok((wx, wy, ww, wh)) = desk.window_rect(handles) else {
         return;
     };
     // the surface re-homes when the window's center crosses monitors:
@@ -594,6 +595,9 @@ struct UiState {
     /// index into spec.outputs of the surface's current home
     current_output: usize,
     viewporter: Option<WpViewporter>,
+    /// the compositor's introspection impl; `None` means no window
+    /// following (the chrome stays where the window was picked)
+    desk: Option<Box<dyn crate::compositor::CompositorInfo>>,
 }
 
 impl UiState {
@@ -666,6 +670,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         last_track_poll: None,
         current_output: spec_primary,
         viewporter: None,
+        desk: crate::compositor::detect(),
     };
 
     // two roundtrips: globals list, then per-output metadata (names)
@@ -702,13 +707,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         // paints, each paint fires our frame callback, and we re-poll
         // its geometry then. the 100ms poll timeout below still bounds
         // the readout tick when the screen is static
-        let tracking = matches!(
-            state.spec.mode,
-            UiMode::Window {
-                address: Some(_),
-                ..
-            }
-        );
+        let tracking = matches!(state.spec.mode, UiMode::Window { .. }) && state.desk.is_some();
         if tracking && std::mem::take(&mut state.frame_due) {
             track_window(&mut state, &qh);
             if state.input_region_stale {

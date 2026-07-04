@@ -74,6 +74,8 @@ use clap::{Parser, Subcommand};
 mod capture;
 mod cli;
 mod clipboard;
+#[cfg(all(target_os = "linux", feature = "rec"))]
+mod compositor;
 mod daemon;
 mod gpu;
 mod image;
