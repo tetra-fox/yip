@@ -442,6 +442,13 @@ struct UiState {
     clear_rect: Option<Rect>,
     /// the input region no longer matches the panel position
     input_region_stale: bool,
+    /// a wl_surface.frame callback fired since the last track; the
+    /// compositor painted, so the followed window may have moved
+    frame_due: bool,
+    /// a frame callback is registered and unfired; don't stack another
+    frame_requested: bool,
+    /// a queued frame request still needs a commit to latch
+    needs_commit: bool,
 }
 
 impl UiState {
@@ -507,6 +514,9 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         drawn: (u8::MAX, u32::MAX),
         clear_rect: None,
         input_region_stale: false,
+        frame_due: false,
+        frame_requested: false,
+        needs_commit: false,
     };
 
     // two roundtrips: globals list, then per-output metadata (names)
@@ -575,16 +585,48 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         if phase == PHASE_RECORDING && state.recording_started.is_none() {
             state.recording_started = Some(Instant::now());
         }
-        track_window(&mut state);
-        if state.input_region_stale {
-            // best effort: a failed region rebuild leaves the old one
-            if let Err(e) = apply_input_region(&mut state) {
-                tracing::warn!("moving panel input region: {e:#}");
+        // track at the display's paint cadence: a moving window causes
+        // paints, each paint fires our frame callback, and we re-poll
+        // its geometry then. the 100ms poll timeout below still bounds
+        // the readout tick when the screen is static
+        let tracking = matches!(
+            state.spec.mode,
+            UiMode::Window {
+                address: Some(_),
+                ..
             }
+        );
+        if tracking && std::mem::take(&mut state.frame_due) {
+            track_window(&mut state);
+            if state.input_region_stale {
+                // best effort: a failed region rebuild leaves the old one
+                if let Err(e) = apply_input_region(&mut state) {
+                    tracing::warn!("moving panel input region: {e:#}");
+                }
+            }
+        }
+        if tracking
+            && !state.frame_requested
+            && let Some(layer) = &state.layer
+        {
+            let surface = layer.wl_surface();
+            surface.frame(&qh, surface.clone());
+            state.frame_requested = true;
+            // the callback latches on the next commit; redraw commits
+            // when content changed, and the empty commit covers the
+            // static case
+            state.needs_commit = true;
         }
         // keep while the server still holds them; drop frees the region
         state.retired.retain(|b| b.slot().has_active_buffers());
-        redraw(&mut state, phase);
+        let drew = redraw(&mut state, phase);
+        if std::mem::take(&mut state.needs_commit) && !drew {
+            // nothing repainted; an empty commit still latches the
+            // pending frame request
+            if let Some(layer) = &state.layer {
+                layer.wl_surface().commit();
+            }
+        }
         event_queue.flush()?;
         // 10hz tick: elapsed readout at 0.1s precision and the countdown
         // border animation both update at this cadence
@@ -618,18 +660,19 @@ fn anim_step(state: &UiState, phase: u8) -> u32 {
     }
 }
 
-fn redraw(state: &mut UiState, phase: u8) {
+fn redraw(state: &mut UiState, phase: u8) -> bool {
     if state.geom.is_none() || state.layer.is_none() {
-        return;
+        return false;
     }
     let step = anim_step(state, phase);
     if state.drawn == (phase, step) {
-        return;
+        return false;
     }
     state.drawn = (phase, step);
     if let Err(e) = draw(state, phase) {
         tracing::warn!("ui draw failed: {e:#}");
     }
+    true
 }
 
 fn draw(state: &mut UiState, phase: u8) -> Result<()> {
@@ -1046,7 +1089,10 @@ impl CompositorHandler for UiState {
         _: wayland_client::protocol::wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
+        self.frame_due = true;
+        self.frame_requested = false;
+    }
     fn surface_enter(
         &mut self,
         _: &Connection,
