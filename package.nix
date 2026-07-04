@@ -10,6 +10,7 @@
   libgbm,
   libdrm,
   ffmpeg,
+  pipewire,
 }:
 rustPlatform.buildRustPackage {
   pname = "yip";
@@ -41,6 +42,7 @@ rustPlatform.buildRustPackage {
     libgbm
     libdrm
     ffmpeg
+    pipewire
   ];
 
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''

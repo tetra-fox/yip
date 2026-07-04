@@ -14,6 +14,8 @@ use clap::Parser;
 
 use crate::cli::{CoordinateSpace, DisplaySelector, Region, resolve_output_path};
 
+#[cfg(target_os = "linux")]
+mod audio;
 pub(crate) mod encoder;
 #[cfg(target_os = "linux")]
 mod frames;
@@ -98,6 +100,14 @@ pub struct RecCli {
     /// seconds counted down before the first frame is recorded
     #[arg(long, default_value_t = 3)]
     pub countdown: u32,
+
+    /// record desktop audio (what you hear) into an AAC track
+    ///
+    /// captures the default output's monitor, not the microphone.
+    /// failing to reach the audio graph is an error, never a silently
+    /// silent track
+    #[arg(long)]
+    pub audio: bool,
 
     /// leave the OS cursor out of the recording
     ///
