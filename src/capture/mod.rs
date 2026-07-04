@@ -11,6 +11,9 @@ mod output;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
+#[cfg(target_os = "windows")]
+pub mod windows;
+
 pub use output::{OutputCapture, OutputSource};
 
 /// backend-neutral output metadata in compositor logical (VD) pixels
@@ -283,9 +286,14 @@ pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
     Ok(Box::new(wayland::WaylandCapturer::new()?))
 }
 
-// stub so non-linux builds reach a clean runtime bail instead of a
-// link error. replaced when a windows / mac backend lands
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
+    Ok(Box::new(self::windows::WindowsCapturer::new()?))
+}
+
+// stub so other platforms reach a clean runtime bail instead of a link
+// error. replaced when a mac backend lands
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
     anyhow::bail!("no capture backend implemented for this platform yet")
 }

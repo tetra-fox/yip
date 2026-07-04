@@ -3921,6 +3921,7 @@ dependencies = [
  "wayland-protocols-hyprland",
  "wayland-protocols-wlr",
  "wgpu",
+ "windows",
  "winit",
  "wl-clipboard-rs",
 ]
