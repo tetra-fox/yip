@@ -8,7 +8,7 @@ use anyhow::Result;
 mod hyprland;
 
 #[cfg(all(target_os = "linux", feature = "rec"))]
-pub(crate) use hyprland::cursor_pos;
+pub(crate) use hyprland::{client_rect, cursor_pos};
 
 /// one window's footprint in compositor VD (logical) pixels
 #[derive(Clone, Debug)]
