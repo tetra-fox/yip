@@ -462,6 +462,14 @@ below was implemented as written, with these deviations:
   (keyboard on-demand).
 - The recording summary reports encoded vs captured frame counts so an
   under-capturing session is visible without frame forensics.
+- The chrome is one full-output layer surface (ring + panel drawn into
+  a single wp_viewport-mapped physical-resolution buffer), not the four
+  border surfaces + floating UI surface described below. Per-element
+  surfaces hit a hyprland bug (1-logical-px surfaces at fractional
+  physical offsets are culled) plus corner-seam and logical-rounding
+  problems; the full-output surface has a fixed physical origin, so the
+  ring is drawn gapless in hardware pixels and clicks pass through
+  everywhere except the panel's input region.
 
 **Trigger:** any time. User-driven feature; sometimes wants little demo
 videos instead of still screenshots.
