@@ -313,7 +313,9 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
             uniforms.has_selection = 1;
             uniforms.edges = sel.edges_mask;
         }
-        if let Some(cv) = cursor_vd {
+        if let Some(cv) = cursor_vd
+            && state.hud_visible
+        {
             fill_tooltip(
                 &mut uniforms,
                 cv,
@@ -554,6 +556,11 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
                 }
                 PickerMode::Drag => PickerOutcome::Cancelled,
             }
+        }
+        PickerKey::Tab => {
+            state.hud_visible = !state.hud_visible;
+            update_uniforms_and_redraw(state);
+            PickerOutcome::Continue
         }
         PickerKey::Space => {
             // toggle window-mode. first entry on a backend without a

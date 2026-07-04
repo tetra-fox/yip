@@ -119,6 +119,9 @@ pub(crate) struct PickerState {
     /// magnifier source-rect side length in source pixels, adjusted by
     /// scroll wheel and clamped at the input handler
     pub(super) magnifier_viewport_pixels: u32,
+    /// tab toggles the tooltip + magnifier; some selections want the
+    /// pixels underneath unobstructed
+    pub(super) hud_visible: bool,
     /// corners last shown in window-mode, the start point for a tween when
     /// the cursor moves to a new window. None outside window mode or before
     /// the first window-mode frame
@@ -673,6 +676,7 @@ pub(crate) fn create_picker_state(
         toplevels,
         mode: initial_mode,
         freeze,
+        hud_visible: true,
         drag_clamp: None,
         window_mode_hint_shown: false,
         cursor_warp: None,

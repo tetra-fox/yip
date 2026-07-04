@@ -71,6 +71,7 @@ at least one destination (`-o`, `-c`, or a piped/redirected stdout) is required 
 | `Up/Down/Left/Right`       | nudge mouse by 1px                                                       |
 | `Shift+Up/Down/Left/Right` | nudge mouse by 10px                                                      |
 | `Scroll`                   | zoom the magnifier (fewer/more source pixels)                            |
+| `Tab`                      | hide/show the tooltip + magnifier                                        |
 
 ## platform support
 
