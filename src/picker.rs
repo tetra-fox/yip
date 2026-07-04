@@ -10,7 +10,6 @@ use crate::capture::{OutputCapture, ToplevelInfo, WindowHandles};
 use crate::cli::CoordinateSpace;
 use crate::gpu::Prewarmed;
 use crate::picker::render::PickerMode;
-pub(crate) use crate::picker::render::PresentationMode;
 use crate::stitch::Stitch;
 
 pub(crate) mod app;
@@ -53,10 +52,10 @@ impl From<InitialMode> for PickerMode {
     }
 }
 
-/// recording-presentation picker: transparent glass over the live
-/// desktop, no captures. placements are built here from the output
-/// list so their geometry can't drift from what the screenshot path
-/// feeds the same machinery
+/// live-desktop picker for recording: no captures, the desktop shows
+/// through the dim. placements are built here from the output list so
+/// their geometry can't drift from what the screenshot path feeds the
+/// same machinery
 pub(crate) fn pick_for_recording(
     outputs: &[crate::capture::OutputInfo],
     toplevels: Vec<ToplevelInfo>,
@@ -81,7 +80,7 @@ pub(crate) fn pick_for_recording(
         tooltip_space,
         InitialMode::Region,
         toplevels,
-        PresentationMode::Recording,
+        false,
     )
 }
 
@@ -97,7 +96,7 @@ pub(crate) fn pick(
     tooltip_space: CoordinateSpace,
     initial_mode: InitialMode,
     toplevels: Vec<ToplevelInfo>,
-    presentation: PresentationMode,
+    freeze: bool,
 ) -> Result<Option<Picked>> {
     if captures.is_empty() {
         bail!("no captures supplied to picker");
@@ -110,7 +109,7 @@ pub(crate) fn pick(
             tooltip_space,
             initial_mode.into(),
             toplevels,
-            presentation,
+            freeze,
         )
     }
     #[cfg(not(target_os = "linux"))]
@@ -121,7 +120,7 @@ pub(crate) fn pick(
             tooltip_space,
             initial_mode,
             toplevels,
-            presentation,
+            freeze,
         );
         bail!("picker not yet implemented on this platform");
     }

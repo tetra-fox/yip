@@ -42,9 +42,11 @@ struct Uniforms {
     // cursor in screenshot-texture pixel coords. floor() of this is the
     // center texel. we offset out from there per magnifier cell
     magnifier_cursor_px: vec2<f32>,
-    // 0 = screenshot picker (frozen capture background, dim outside the
-    // selection), 1 = recording picker (transparent glass, no magnifier)
-    presentation_mode: u32,
+    // 1 = the base scene is the frozen capture (screenshots); 0 = the
+    // base is the live desktop showing through (recording), where the
+    // dim becomes a translucent black overlay and the magnifier is off
+    // (there's no texture to zoom)
+    freeze: u32,
     _pad0: u32,
     _pad1: u32,
     _pad2: u32,
@@ -301,12 +303,19 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let sampled = textureSample(t, s, in.uv);
-    // recording presentation renders transparent glass instead of the
-    // frozen capture, with nothing dimmed. the sample still runs so
-    // control flow stays uniform; recording binds a 1x1 dummy texture
-    let rec = u.presentation_mode == 1u;
-    let color = select(sampled, vec4<f32>(0.0), rec);
-    let dim = select(vec4<f32>(sampled.rgb * DIM_FACTOR, 1.0), vec4<f32>(0.0), rec);
+    // frozen: sample the capture, dim by darkening it. live: the
+    // selection is fully transparent (desktop shows through) and the
+    // dim is a translucent black overlay reaching the same brightness.
+    // the sample always runs so control flow stays uniform; the live
+    // picker binds a 1x1 dummy texture
+    let frozen = u.freeze == 1u;
+    let color = select(vec4<f32>(0.0), sampled, frozen);
+    let dim = select(
+        // premultiplied: rgb rides the alpha
+        vec4<f32>(0.0, 0.0, 0.0, 1.0 - DIM_FACTOR),
+        vec4<f32>(sampled.rgb * DIM_FACTOR, 1.0),
+        frozen,
+    );
     var base: vec4<f32>;
     if u.has_selection == 0u {
         base = dim;
@@ -350,8 +359,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // straight over composite (TEXT_COLOR is opaque, TOOLTIP_BG is 0.85)
         over = vec4<f32>(mix(base.rgb, tt.rgb, tt.a), 1.0);
     }
-    // no magnifier over transparent glass: it would zoom the dummy texture
-    if rec {
+    // no magnifier over the live desktop: it would zoom the dummy texture
+    if !frozen {
         return over;
     }
     let mag = magnifier_color(in.uv);

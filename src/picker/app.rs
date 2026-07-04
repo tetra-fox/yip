@@ -4,7 +4,7 @@ use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
     Corners, DragClamp, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode, PickerState,
-    PresentationMode, Tween, Uniforms,
+    Tween, Uniforms,
 };
 use crate::stitch::{ensure_alloc_fits, intended_output};
 
@@ -59,7 +59,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
                 return PickerOutcome::Continue;
             };
             state.drag_start = Some(vd);
-            if state.presentation == PresentationMode::Recording {
+            if !state.freeze {
                 // the drag clamps to the mouse-down monitor: a recording
                 // region can't cross seams (one encoder, one coordinate
                 // system), so the constraint is visible from the start
@@ -194,8 +194,8 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             PickerOutcome::Continue
         }
         PickerInput::PointerScroll { delta_steps } => {
-            // no magnifier in the recording presentation, nothing to zoom
-            if state.presentation == PresentationMode::Recording {
+            // no magnifier over the live desktop, nothing to zoom
+            if !state.freeze {
                 return PickerOutcome::Continue;
             }
             // wheel-up (delta>0) zooms in (fewer source pixels). step of 2
@@ -306,7 +306,7 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
         let placement = &state.placements[win.placement_index];
         let sel = corners.and_then(|(a, b)| local_uv_for_selection(a, b, placement));
 
-        let mut uniforms = Uniforms::empty(pixel_size, state.presentation);
+        let mut uniforms = Uniforms::empty(pixel_size, state.freeze);
         if let Some(sel) = sel {
             uniforms.selection_min = [sel.min_uv.0, sel.min_uv.1];
             uniforms.selection_max = [sel.max_uv.0, sel.max_uv.1];
@@ -323,7 +323,7 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
                 &state.placements,
                 state.tooltip_space,
             );
-            if state.presentation == PresentationMode::Screenshot {
+            if state.freeze {
                 fill_magnifier(&mut uniforms, cv, placement, pixel_size, magnifier_viewport);
             }
         }
