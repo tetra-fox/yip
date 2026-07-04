@@ -246,6 +246,13 @@ pub trait Capturer {
     /// currently-ready outputs. re-read per request for hot-plug
     fn ready_outputs(&mut self) -> Vec<OutputInfo>;
 
+    /// optionally begin capturing `outputs` in the background so the grab can
+    /// overlap other startup work (the wgpu prewarm). a later
+    /// [`Self::capture_outputs`] for the same outputs picks up the result.
+    /// default no-op: backends whose capture needs the warmed gpu (wayland's
+    /// dmabuf negotiation) capture synchronously in the request instead
+    fn start_background_capture(&mut self, _outputs: &[OutputInfo]) {}
+
     /// capture the requested outputs. `OutputDelivery::Cpu` returns shm
     /// `OutputCapture`s (CPU rgba); `GpuPreferred` returns dmabuf handles
     /// where the compositor + driver allowed it and shm where they didn't,

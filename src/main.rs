@@ -285,6 +285,11 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     // cleanup blocks waiting for an in-flight init thread to finish,
     // hanging the process indefinitely. see [[nvidia-prewarm-hang]]
     let prewarm = plan.needs_wgpu().then(gpu::start_prewarm);
+    // prewarm runs on its own thread; overlap the capture with it. no-op on
+    // wayland (its capture needs the warmed gpu), a background DDA grab on windows
+    if prewarm.is_some() {
+        capturer.start_background_capture(&outputs);
+    }
     let warmed = prewarm.map(gpu::Prewarm::wait).transpose()?;
     #[cfg(yip_prof)]
     let t_prewarm = std::time::Instant::now();
