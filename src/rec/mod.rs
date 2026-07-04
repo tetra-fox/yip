@@ -12,7 +12,7 @@ use anyhow::Result;
 use anyhow::bail;
 use clap::Parser;
 
-use crate::cli::{DisplaySelector, Region, resolve_output_path};
+use crate::cli::{CoordinateSpace, DisplaySelector, Region, resolve_output_path};
 
 pub(crate) mod encoder;
 #[cfg(target_os = "linux")]
@@ -34,11 +34,6 @@ pub enum EncoderChoice {
 }
 
 #[derive(Parser, Debug)]
-#[command(
-    name = "yip rec",
-    about = "record a region or monitor to an H.265 MP4",
-    disable_version_flag = true
-)]
 pub struct RecCli {
     /// output file (`-` for stdout, strftime expanded)
     #[arg(short, long)]
@@ -54,11 +49,10 @@ pub struct RecCli {
     #[arg(short, long, value_name = "INDEX|NAME", conflicts_with = "region")]
     pub display: Option<DisplaySelector>,
 
-    /// record an explicit region in logical coords: "x,y wxh"
+    /// record an explicit region in logical (slurp) coords: "x,y wxh"
     ///
     /// the region must fit inside a single monitor. pass the flag with
-    /// no value to pick interactively (also the default when no mode
-    /// flag is given at all)
+    /// no value to pick interactively with a logical-coords tooltip
     // clap's grammar for a flag with an optional value is nested Option:
     // None = flag absent, Some(None) = bare `-r` (picker), Some(Some) =
     // explicit region. derive can't express the three states any other way
@@ -68,8 +62,26 @@ pub struct RecCli {
         value_name = "X,Y WxH",
         allow_hyphen_values = true,
         num_args = 0..=1,
+        conflicts_with = "region_physical",
     )]
     pub region: Option<Option<Region>>,
+
+    /// record an explicit region in physical pixels: "x,y wxh"
+    ///
+    /// same space as the screenshot -R: physical max-scale desktop
+    /// coords, one captured pixel per encoded pixel. must fit inside a
+    /// single monitor. pass the flag with no value to pick interactively
+    /// with a physical-pixels tooltip (also the default when no mode
+    /// flag is given at all)
+    #[allow(clippy::option_option)]
+    #[arg(
+        short = 'R', long = "region-physical",
+        value_name = "X,Y WxH",
+        allow_hyphen_values = true,
+        num_args = 0..=1,
+        conflicts_with_all = ["display", "fullscreen"],
+    )]
+    pub region_physical: Option<Option<Region>>,
 
     /// frames per second (constant frame rate)
     ///
@@ -109,18 +121,18 @@ pub struct RecCli {
 /// what the mode flags resolved to. mirrors the screenshot planner's
 /// idea of a plan, scaled down to recording's three shapes
 #[derive(Debug)]
-// payload fields are consumed once the capture pipeline lands; the
-// stage-1 stub only ever formats them through Debug
-#[allow(dead_code)]
 pub enum RecTarget {
-    /// interactive picker (bare `yip rec` or valueless `-r`)
-    Picker,
+    /// interactive picker (bare `yip rec`, valueless `-r` or `-R`);
+    /// the space picks the tooltip's readout units
+    Picker(CoordinateSpace),
     /// the monitor under the cursor at launch (`--fullscreen`)
     CursorMonitor,
     /// one monitor by selector (`-d`)
     Display(DisplaySelector),
     /// explicit logical-coords region (`-r "X,Y WxH"`)
     Region(Region),
+    /// explicit physical max-scale region (`-R "X,Y WxH"`)
+    RegionPhysical(Region),
 }
 
 impl RecCli {
@@ -133,19 +145,19 @@ impl RecCli {
         if let Some(sel) = &self.display {
             return RecTarget::Display(sel.clone());
         }
-        match &self.region {
-            Some(Some(r)) => RecTarget::Region(r.clone()),
-            // valueless -r is an explicit ask for the picker
-            Some(None) | None => RecTarget::Picker,
+        match (&self.region, &self.region_physical) {
+            (Some(Some(r)), _) => RecTarget::Region(r.clone()),
+            (_, Some(Some(r))) => RecTarget::RegionPhysical(r.clone()),
+            (Some(None), _) => RecTarget::Picker(CoordinateSpace::Logical),
+            // valueless -R and the bare default both pick in physical
+            // pixels, the units the encoder actually sees
+            _ => RecTarget::Picker(CoordinateSpace::Physical),
         }
     }
 }
 
-/// `yip rec` entry, dispatched pre-clap from main with argv past the
-/// subcommand word
-pub fn run(args: &[String]) -> Result<()> {
-    let mut rec =
-        RecCli::parse_from(std::iter::once(String::from("yip rec")).chain(args.iter().cloned()));
+/// `yip rec` entry; main's subcommand dispatch hands the parsed flags in
+pub fn run(mut rec: RecCli) -> Result<()> {
     crate::log::init(rec.verbose);
     rec.output = resolve_output_path(&rec.output)?;
     tracing::debug!(target = ?rec.target(), output = %rec.output.display(), fps = rec.fps, "rec request");
@@ -173,7 +185,7 @@ mod tests {
         // part of this grammar: `-r` bare must parse as Some(None) and
         // resolve to the picker, not eat the next flag as its value
         let cli = parse(&["-o", "a.mp4", "-r"]).unwrap();
-        assert!(matches!(cli.target(), RecTarget::Picker));
+        assert!(matches!(cli.target(), RecTarget::Picker(_)));
         assert_eq!(cli.output, PathBuf::from("a.mp4"));
     }
 
@@ -187,9 +199,31 @@ mod tests {
     }
 
     #[test]
-    fn bare_default_is_picker() {
+    fn bare_default_is_physical_picker() {
         let cli = parse(&["-o", "a.mp4"]).unwrap();
-        assert!(matches!(cli.target(), RecTarget::Picker));
+        assert!(matches!(
+            cli.target(),
+            RecTarget::Picker(CoordinateSpace::Physical)
+        ));
+    }
+
+    #[test]
+    fn r_flavors_pick_their_space() {
+        // bare -r picks with a logical tooltip, bare -R with physical;
+        // the two region flags conflict
+        let cli = parse(&["-o", "a.mp4", "-r"]).unwrap();
+        assert!(matches!(
+            cli.target(),
+            RecTarget::Picker(CoordinateSpace::Logical)
+        ));
+        let cli = parse(&["-o", "a.mp4", "-R"]).unwrap();
+        assert!(matches!(
+            cli.target(),
+            RecTarget::Picker(CoordinateSpace::Physical)
+        ));
+        let cli = parse(&["-o", "a.mp4", "-R", "10,20 300x200"]).unwrap();
+        assert!(matches!(cli.target(), RecTarget::RegionPhysical(_)));
+        assert!(parse(&["-o", "a.mp4", "-r", "0,0 10x10", "-R", "0,0 10x10"]).is_err());
     }
 
     #[test]

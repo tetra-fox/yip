@@ -69,7 +69,7 @@
 #![allow(clippy::needless_pass_by_ref_mut)]
 
 use anyhow::{Result, bail};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 mod capture;
 mod cli;
@@ -91,10 +91,63 @@ pub const NAME: &str = env!("CARGO_PKG_NAME");
 use cli::{Cli, CompletionShell, Encoding};
 use image::{Destination, EncodeSettings, output_summary, write_outputs};
 
+/// the whole grammar: bare `yip [flags]` screenshots, everything else
+/// is a subcommand. screenshot flags and subcommands are mutually
+/// exclusive so `yip -c rec` errors instead of silently screenshotting
+#[derive(Parser)]
+#[command(
+    name = env!("CARGO_PKG_NAME"),
+    about,
+    args_conflicts_with_subcommands = true,
+    after_help = concat!(
+        "Run `", env!("CARGO_PKG_NAME"),
+        " daemon` to start a background server; subsequent invocations reuse \
+         its capture-backend + warmed wgpu state for faster cold start."
+    ),
+)]
+struct TopCli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    shot: Cli,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// record a region or monitor to an H.265 MP4
+    #[cfg(feature = "rec")]
+    Rec(rec::RecCli),
+    /// run the always-warm daemon (capture connection + wgpu state)
+    Daemon(cli::DaemonCli),
+    /// list available displays (index, name, geometry, scale)
+    ///
+    /// the names are stable per session and what `-d` accepts. backend-
+    /// neutral -- wayland reports `wl_output` names like `DP-1`, the
+    /// future Windows backend would report `\\.\DISPLAY1` or similar
+    Displays,
+    /// print a shell completion script to stdout
+    ///
+    /// usage: `yip completions zsh > ~/.zfunc/_yip`, etc
+    Completions {
+        #[arg(value_enum)]
+        shell: CompletionShell,
+    },
+    /// print version info
+    ///
+    /// tty stdout renders a figlet banner with a random italic tagline;
+    /// piped/redirected prints the bare `yip <version>`
+    Version,
+    /// internal: serve a clipboard payload from stdin until replaced.
+    /// spawned by `-c`; not for direct use
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    ClipboardServe,
+}
+
 fn emit_completions(shell: CompletionShell) {
     use clap::CommandFactory;
     use clap_complete::generate;
-    let mut cmd = Cli::command();
+    let mut cmd = TopCli::command();
     let mut out = std::io::stdout();
     match shell {
         CompletionShell::Bash => {
@@ -119,55 +172,38 @@ fn emit_completions(shell: CompletionShell) {
 }
 
 fn main() -> Result<()> {
-    // pre-clap detection so the daemon subcommand doesn't have to coexist
-    // with the top-level flag set in clap's grammar
-    let argv: Vec<String> = std::env::args().collect();
-    if argv.len() == 2 && argv[1] == "daemon" {
-        return daemon::server::run();
-    }
-    // hidden helper `-c` spawns to keep the clipboard alive past exit;
-    // reads its payload from stdin and serves until replaced
-    #[cfg(target_os = "linux")]
-    {
-        if argv.len() == 2 && argv[1] == "clipboard-serve" {
-            return clipboard::serve();
-        }
-    }
-    // `yip rec`: recording lives in its own flag namespace and process
-    if argv.len() >= 2 && argv[1] == "rec" {
+    let top = TopCli::parse();
+    let Some(command) = top.command else {
+        return screenshot(top.shot);
+    };
+    match command {
         #[cfg(feature = "rec")]
-        {
-            return rec::run(&argv[2..]);
+        Command::Rec(rec_cli) => rec::run(rec_cli),
+        Command::Daemon(d) => daemon::server::run(d.verbose),
+        Command::Displays => {
+            log::init(0);
+            let mut capturer = capture::new_for_platform()?;
+            let outputs = capturer.ready_outputs();
+            let stdout = std::io::stdout();
+            let aligned = std::io::IsTerminal::is_terminal(&stdout);
+            capture::write_display_list(&mut stdout.lock(), &outputs, aligned)?;
+            Ok(())
         }
-        #[cfg(not(feature = "rec"))]
-        {
-            bail!(
-                "recording not compiled in (this is a --no-default-features \
-                 build; rebuild with the `rec` feature)"
-            );
+        Command::Completions { shell } => {
+            emit_completions(shell);
+            Ok(())
         }
+        Command::Version => {
+            cli::print_version();
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        Command::ClipboardServe => clipboard::serve(),
     }
+}
 
-    let mut cli = Cli::parse_from(argv);
-    if cli.version {
-        cli::print_version();
-        return Ok(());
-    }
-    if let Some(shell) = cli.completions {
-        emit_completions(shell);
-        return Ok(());
-    }
+fn screenshot(mut cli: Cli) -> Result<()> {
     log::init(cli.verbose);
-    // `--list-displays`: enumerate the backend's outputs and print them.
-    // runs before prewarm / region normalize / strftime expansion
-    if cli.list_displays {
-        let mut capturer = capture::new_for_platform()?;
-        let outputs = capturer.ready_outputs();
-        let stdout = std::io::stdout();
-        let aligned = std::io::IsTerminal::is_terminal(&stdout);
-        capture::write_display_list(&mut stdout.lock(), &outputs, aligned)?;
-        return Ok(());
-    }
     // require an explicit destination. a pipe/redirect on stdout counts,
     // a TTY does not. avoids dumping binary bytes into the user's prompt
     // and avoids magic-default file locations
