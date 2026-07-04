@@ -382,7 +382,12 @@ pub fn record(rec: &RecCli) -> Result<()> {
     let max_frames = rec
         .duration
         .map(|secs| i64::from(secs) * i64::from(rec.fps));
-    let mut source = WaylandFrameSource { stream, conv };
+    let mut source = WaylandFrameSource {
+        stream,
+        conv,
+        warmed: &warmed,
+        target: (width, height),
+    };
     source.stream.arm(0)?;
     let (stats, result) = session::run_loop(
         &mut source,

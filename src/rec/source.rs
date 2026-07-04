@@ -31,26 +31,62 @@ pub use wayland::WaylandFrameSource;
 #[cfg(target_os = "linux")]
 mod wayland {
     use super::{FrameSource, Instant, Result};
-    use crate::capture::wayland::stream::OutputStream;
+    use crate::capture::wayland::stream::{OutputStream, WaitOutcome};
+    use crate::gpu::Prewarmed;
     use crate::rec::frames::FrameConverter;
 
     /// the wayland pair: a continuous dmabuf stream and the gpu
     /// converter reading it. arming the other buffer before converting
-    /// lets the compositor's next copy overlap the conversion
+    /// lets the compositor's next copy overlap the conversion.
+    ///
+    /// a source resize (recorded window toggled floating, user resized
+    /// it) renegotiates the stream's buffers and rebuilds the converter
+    /// to letterbox the new size into the fixed encoder dimensions; the
+    /// loop above never notices
     pub struct WaylandFrameSource<'cap> {
         pub stream: OutputStream<'cap>,
         pub conv: FrameConverter,
+        pub warmed: &'cap Prewarmed,
+        /// the encoder's fixed dimensions, the letterbox target after
+        /// any resize
+        pub target: (u32, u32),
     }
 
     impl FrameSource for WaylandFrameSource<'_> {
         fn pump(&mut self, deadline: Instant) -> Result<u32> {
             let mut converted = 0;
-            while let Some(i) = self.stream.wait_ready(deadline)? {
-                self.stream.arm(1 - i)?;
-                self.conv.convert(i, self.stream.y_invert())?;
-                converted += 1;
+            loop {
+                match self.stream.wait_ready(deadline)? {
+                    WaitOutcome::Ready(i) => {
+                        self.stream.arm(1 - i)?;
+                        self.conv.convert(i, self.stream.y_invert())?;
+                        converted += 1;
+                    }
+                    WaitOutcome::Deadline => return Ok(converted),
+                    WaitOutcome::Resized => {
+                        let handles = self.stream.renegotiate()?;
+                        tracing::info!(
+                            width = self.stream.width,
+                            height = self.stream.height,
+                            "source resized; letterboxing into the original canvas",
+                        );
+                        let mut conv = FrameConverter::new_fit(
+                            self.warmed,
+                            handles,
+                            (self.stream.width, self.stream.height),
+                            self.target,
+                        );
+                        // carry the last real frame across the rebuild (the
+                        // target never changes size): resize animations
+                        // renegotiate every animation frame, and without
+                        // this each rebuild would flash black until its
+                        // first convert lands
+                        std::mem::swap(&mut conv.rgba, &mut self.conv.rgba);
+                        self.conv = conv;
+                        self.stream.arm(0)?;
+                    }
+                }
             }
-            Ok(converted)
         }
 
         fn rgba(&self) -> &[u8] {
