@@ -315,6 +315,11 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
             // (e.g. logical 603 at scale 1.6 = phys 964.8) is culled
             // entirely, which showed as missing border sides.
             // TODO: reduce and report upstream, then shrink to 1px strips
+            // verticals span the full outline height so the corner pixel
+            // between a horizontal line and a vertical line (the gap row)
+            // is filled by the vertical's line instead of staying
+            // transparent as a notch. in the 2x2 corner overlap, line
+            // beats gap whichever surface stacks on top
             let strips = [
                 (x - off, y - off, w + 2 * off as u32, thick, Edge::Top),
                 (
@@ -324,8 +329,14 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
                     thick,
                     Edge::Bottom,
                 ),
-                (x - off, y, thick, h, Edge::Left),
-                (x + w as i32, y, thick, h, Edge::Right),
+                (x - off, y - off, thick, h + 2 * off as u32, Edge::Left),
+                (
+                    x + w as i32,
+                    y - off,
+                    thick,
+                    h + 2 * off as u32,
+                    Edge::Right,
+                ),
             ];
             for (sx, sy, sw, sh, edge) in strips {
                 // clip to the output instead of skipping outright: a
