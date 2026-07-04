@@ -26,7 +26,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1
 use crate::capture::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
 use crate::capture::{ModifierQuery, OutputInfo};
 
-use super::{SessionState, WaylandCapturer, cursor_opts};
+use super::{SessionState, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts};
 
 /// how many buffers the compositor rotates through. two suffices for
 /// the arm-after-consume sequencing; a third would only matter if the
@@ -63,17 +63,74 @@ impl WaylandCapturer {
         modifier_query: ModifierQuery<'_>,
         include_cursor: bool,
     ) -> Result<OutputStream<'_>> {
-        if self.bindings.linux_dmabuf.is_none() {
-            bail!("compositor does not advertise linux-dmabuf; recording needs dmabuf capture");
-        }
         let resolved = self.resolve(std::slice::from_ref(output))?;
         let info = &resolved[0];
         let id = info.global_name;
+        let output = info.output.clone();
+        self.open_stream_from(
+            |cap| {
+                Ok(cap
+                    .bindings
+                    .source_mgr
+                    .create_source(&output, &cap.bindings.qh, ()))
+            },
+            id,
+            modifier_query,
+            include_cursor,
+        )
+    }
+
+    /// like [`Self::open_output_stream`] for a window, via the ext
+    /// foreign-toplevel source addressed by its ext-foreign-toplevel-list
+    /// identifier. the session machinery past the source is identical.
+    /// windows only get the ext path (the session model is what makes
+    /// continuous capture work); hyprland-toplevel-export stays
+    /// screenshot-only
+    pub fn open_toplevel_stream(
+        &mut self,
+        identifier: &str,
+        modifier_query: ModifierQuery<'_>,
+        include_cursor: bool,
+    ) -> Result<OutputStream<'_>> {
+        // flush any closed events so we don't use a stale handle
+        self.roundtrip()?;
+        let handle = self
+            .state
+            .toplevels
+            .values()
+            .find(|t| t.ready && t.identifier == identifier)
+            .map(|t| t.handle.clone())
+            .ok_or_else(|| {
+                anyhow!("toplevel {identifier:?} is no longer mapped or was never seen")
+            })?;
+        self.open_stream_from(
+            |cap| {
+                let mgr =
+                    cap.bindings.toplevel_source_mgr.as_ref().ok_or_else(|| {
+                        anyhow!("compositor does not advertise ext toplevel capture")
+                    })?;
+                Ok(mgr.create_source(&handle, &cap.bindings.qh, ()))
+            },
+            TOPLEVEL_SESSION_ID,
+            modifier_query,
+            include_cursor,
+        )
+    }
+
+    /// shared body: create the session on a source, negotiate, allocate
+    /// the buffer pair
+    fn open_stream_from(
+        &mut self,
+        make_source: impl FnOnce(&Self) -> Result<ExtImageCaptureSourceV1>,
+        id: u32,
+        modifier_query: ModifierQuery<'_>,
+        include_cursor: bool,
+    ) -> Result<OutputStream<'_>> {
+        if self.bindings.linux_dmabuf.is_none() {
+            bail!("compositor does not advertise linux-dmabuf; recording needs dmabuf capture");
+        }
+        let source = make_source(self)?;
         self.state.sessions.insert(id, SessionState::default());
-        let source = self
-            .bindings
-            .source_mgr
-            .create_source(&info.output, &self.bindings.qh, ());
         let session = self.bindings.capture_mgr.create_session(
             &source,
             cursor_opts(include_cursor),
@@ -267,7 +324,10 @@ impl OutputStream<'_> {
             self.cap.event_queue.dispatch_pending(&mut self.cap.state)?;
             let s = &self.cap.state.sessions[&self.session_id];
             if let Some(reason) = s.failed {
-                bail!("capture failed mid-recording: {reason:?} (output unplugged?)");
+                bail!(
+                    "capture failed mid-recording: {reason:?} (source resized, \
+                     closed, or unplugged?)"
+                );
             }
             if s.ready {
                 let (frame, index) = self.armed.take().expect("checked at entry");

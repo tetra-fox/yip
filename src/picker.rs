@@ -53,6 +53,38 @@ impl From<InitialMode> for PickerMode {
     }
 }
 
+/// recording-presentation picker: transparent glass over the live
+/// desktop, no captures. placements are built here from the output
+/// list so their geometry can't drift from what the screenshot path
+/// feeds the same machinery
+pub(crate) fn pick_for_recording(
+    outputs: &[crate::capture::OutputInfo],
+    toplevels: Vec<ToplevelInfo>,
+    warmed: &Prewarmed,
+    tooltip_space: CoordinateSpace,
+) -> Result<Option<Picked>> {
+    let captures = outputs
+        .iter()
+        .map(|o| OutputCapture {
+            physical_size: (o.physical_width, o.physical_height),
+            logical_origin: (o.logical_x, o.logical_y),
+            logical_size: (o.logical_width as u32, o.logical_height as u32),
+            name: o.name.clone(),
+            // no pixels: the overlay shows the live desktop through it
+            source: crate::capture::OutputSource::Shm(Vec::new()),
+            y_invert: false,
+        })
+        .collect();
+    pick(
+        captures,
+        warmed,
+        tooltip_space,
+        InitialMode::Region,
+        toplevels,
+        PresentationMode::Recording,
+    )
+}
+
 /// interactive picker. returns the user's selection (rect plus assembled
 /// stitch) on press-release, `Ok(None)` on cancel. `tooltip_space` sets
 /// the cursor/size readout's space (logical or physical max-scale).

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, bail};
 
 use crate::capture::wayland::WaylandCapturer;
-use crate::capture::{Capturer, OutputCapture, OutputInfo, OutputSource};
+use crate::capture::{Capturer, OutputCapture, OutputInfo};
 use crate::gpu;
 
 use super::frames::{Crop, FrameConverter};
@@ -175,34 +175,25 @@ fn area_crop(
     Ok(Some(Crop { x, y, w, h }))
 }
 
-/// run the transparent recording picker and map the selection to a
-/// monitor plus a physical crop. `Ok(None)` = cancelled
+/// what the recording picker resolved to: a monitor sub-rect, or a
+/// window (space + click, same as image mode) recorded via the ext
+/// toplevel stream
+enum PickedArea {
+    Region(OutputInfo, Crop),
+    /// ext identifier plus the window's rect at pick time (physical,
+    /// output-local), which places the control panel
+    Window(String, OutputInfo, Crop),
+}
+
+/// run the transparent recording picker and map the selection. `Ok(None)`
+/// = cancelled
 fn pick_recording_area(
     outputs: &[OutputInfo],
+    toplevels: Vec<crate::capture::ToplevelInfo>,
     warmed: &gpu::Prewarmed,
     space: crate::cli::CoordinateSpace,
-) -> Result<Option<(OutputInfo, Crop)>> {
-    let captures = outputs
-        .iter()
-        .map(|o| OutputCapture {
-            physical_size: (o.physical_width, o.physical_height),
-            logical_origin: (o.logical_x, o.logical_y),
-            logical_size: (o.logical_width as u32, o.logical_height as u32),
-            name: o.name.clone(),
-            // no pixels: the recording picker draws transparent glass
-            source: OutputSource::Shm(Vec::new()),
-            y_invert: false,
-        })
-        .collect();
-    let Some(picked) = crate::picker::pick(
-        captures,
-        warmed,
-        space,
-        crate::picker::InitialMode::Region,
-        Vec::new(),
-        crate::picker::PresentationMode::Recording,
-    )?
-    else {
+) -> Result<Option<PickedArea>> {
+    let Some(picked) = crate::picker::pick_for_recording(outputs, toplevels, warmed, space)? else {
         return Ok(None);
     };
     let (a, b) = (picked.corner_a, picked.corner_b);
@@ -222,13 +213,26 @@ fn pick_recording_area(
         .context("picked selection is outside every monitor")?;
     let rx = f64::from(output.physical_width) / f64::from(output.logical_width);
     let ry = f64::from(output.physical_height) / f64::from(output.logical_height);
-    let x = ((min_x - f64::from(output.logical_x)) * rx).round() as u32;
-    let y = ((min_y - f64::from(output.logical_y)) * ry).round() as u32;
-    // the picker already snapped the drag to even physical dims; the
-    // round + mask only guards float noise
-    let w = (((max_x - min_x) * rx).round() as u32).min(output.physical_width - x) & !1;
-    let h = (((max_y - min_y) * ry).round() as u32).min(output.physical_height - y) & !1;
-    Ok(Some((output, Crop { x, y, w, h })))
+    let x = ((min_x - f64::from(output.logical_x)) * rx)
+        .round()
+        .max(0.0) as u32;
+    let y = ((min_y - f64::from(output.logical_y)) * ry)
+        .round()
+        .max(0.0) as u32;
+    // the picker already snapped drag rects to even physical dims; the
+    // round + mask only guards float noise. window rects come back raw
+    // and get evenized at the converter crop instead
+    let w =
+        (((max_x - min_x) * rx).round() as u32).min(output.physical_width.saturating_sub(x)) & !1;
+    let h =
+        (((max_y - min_y) * ry).round() as u32).min(output.physical_height.saturating_sub(y)) & !1;
+    let rect = Crop { x, y, w, h };
+    if let Some(identifier) = picked.handles.wayland_identifier {
+        // window click: recorded via the toplevel stream, not a monitor
+        // crop. the rect only places the panel
+        return Ok(Some(PickedArea::Window(identifier, output, rect)));
+    }
+    Ok(Some(PickedArea::Region(output, rect)))
 }
 
 pub fn record(rec: &RecCli) -> Result<()> {
@@ -244,44 +248,87 @@ pub fn record(rec: &RecCli) -> Result<()> {
     let warmed = prewarm.wait()?;
     // the picker target resolves interactively (it needs the gpu for its
     // overlay); everything else resolves from the output list
-    let (output, area, picked_crop) = if let RecTarget::Picker(space) = &target {
-        let Some((output, crop)) = pick_recording_area(&outputs, &warmed, *space)? else {
-            bail!("selection cancelled; nothing written");
-        };
-        (output, Area::Whole, Some(crop))
+    enum Setup {
+        Output(OutputInfo, Area, Option<Crop>),
+        Window(String, OutputInfo, Crop),
+    }
+    let setup = if let RecTarget::Picker(space) = &target {
+        let toplevels = capturer.enumerate_toplevels();
+        match pick_recording_area(&outputs, toplevels, &warmed, *space)? {
+            None => bail!("selection cancelled; nothing written"),
+            Some(PickedArea::Region(output, crop)) => {
+                Setup::Output(output, Area::Whole, Some(crop))
+            }
+            Some(PickedArea::Window(id, output, rect)) => Setup::Window(id, output, rect),
+        }
     } else {
         let resolved = resolve_target(&target, &outputs)?;
-        (resolved.output, resolved.area, None)
+        Setup::Output(resolved.output, resolved.area, None)
     };
     let query = gpu::dmabuf_modifier_query(&warmed);
-    let mut stream = capturer.open_output_stream(&output, &query, !rec.no_cursor)?;
-    let crop = match picked_crop {
-        Some(c) => Some(c),
-        None => area_crop(&area, &output, &outputs, stream.width, stream.height)?,
+    // chrome geometry works in the physical space of the output the
+    // chrome sits on, which for windows is not the capture buffer
+    let (mut stream, crop, ui_mode, output_name, chrome_physical) = match setup {
+        Setup::Output(output, area, picked_crop) => {
+            let stream = capturer.open_output_stream(&output, &query, !rec.no_cursor)?;
+            let crop = match picked_crop {
+                Some(c) => Some(c),
+                None => area_crop(&area, &output, &outputs, stream.width, stream.height)?,
+            };
+            // a ring + panel around a sub-monitor region, or a transient
+            // countdown overlay when the whole monitor records (no
+            // outside space, persistent chrome would land in the frames)
+            let ui_mode = match crop {
+                Some(c) if (c.w, c.h) != (stream.width, stream.height) => {
+                    ui::UiMode::Region { crop: c }
+                }
+                _ => ui::UiMode::Fullscreen,
+            };
+            let physical = (stream.width, stream.height);
+            (
+                stream,
+                crop,
+                ui_mode,
+                output.name.unwrap_or_default(),
+                physical,
+            )
+        }
+        Setup::Window(identifier, output, rect) => {
+            let stream = capturer.open_toplevel_stream(&identifier, &query, !rec.no_cursor)?;
+            // window sizes aren't even-constrained; shave the odd edge
+            // pixel at the converter crop
+            let (ew, eh) = (stream.width & !1, stream.height & !1);
+            let crop = ((ew, eh) != (stream.width, stream.height)).then_some(Crop {
+                x: 0,
+                y: 0,
+                w: ew,
+                h: eh,
+            });
+            // panel near the window's rect at pick time; no ring, the
+            // window can move out from under one
+            (
+                stream,
+                crop,
+                ui::UiMode::Window { rect },
+                output.name.unwrap_or_default(),
+                (output.physical_width, output.physical_height),
+            )
+        }
     };
     let (width, height) = crop.map_or((stream.width, stream.height), |c| (c.w, c.h));
     if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-        bail!("monitor buffer {width}x{height} has odd dimensions; H.265 4:2:0 needs even");
+        bail!("capture buffer {width}x{height} has odd dimensions; H.265 4:2:0 needs even");
     }
 
     eprintln!(
-        "recording {} ({width}x{height} @ {}fps, {codec}); Ctrl-C to stop",
-        output.name.as_deref().unwrap_or("output"),
+        "recording {output_name} ({width}x{height} @ {}fps, {codec}); Ctrl-C to stop",
         rec.fps,
     );
     install_stop_handler();
 
-    // chrome: a ring + control panel around a sub-monitor region, or a
-    // transient countdown overlay when the whole monitor records (no
-    // outside space, and persistent chrome would land in the frames).
-    // the ui works in the same physical space as the crop, no conversion
-    let ui_mode = match crop {
-        Some(c) if (c.w, c.h) != (stream.width, stream.height) => ui::UiMode::Region { crop: c },
-        _ => ui::UiMode::Fullscreen,
-    };
     let chrome = ui::spawn(ui::UiSpec {
-        output_name: output.name.clone().unwrap_or_default(),
-        output_physical: (stream.width, stream.height),
+        output_name,
+        output_physical: chrome_physical,
         mode: ui_mode,
         countdown: rec.countdown,
     });
