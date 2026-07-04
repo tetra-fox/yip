@@ -165,7 +165,9 @@ const OVERLAY_H: u32 = 104;
 const COLOR_WHITE: u32 = 0xFFFF_FFFF;
 const COLOR_LIGHT_BLUE: u32 = 0xFF7A_B8F5;
 const COLOR_GREEN: u32 = 0xFF34_C759;
-const COLOR_PANEL_BG: u32 = 0xFF20_2022;
+const COLOR_PANEL_BG: u32 = 0xFF1C_1C1E;
+const COLOR_PANEL_OUTLINE: u32 = 0xFF3F_3F44;
+const COLOR_HOVER: u32 = 0xFF34_3438;
 const COLOR_TEXT: u32 = 0xFFF2_F2F2;
 const COLOR_GRAY: u32 = 0xFF6A_6A6A;
 const COLOR_RED: u32 = 0xFFE0_5050;
@@ -618,30 +620,62 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
                 damage.push(*r);
             }
             if let Some(panel) = &geom.panel {
-                p.rect_clipped(panel, COLOR_PANEL_BG);
-                let text = if phase == PHASE_COUNTDOWN {
-                    format!("{countdown_left}")
+                let u = |v: f64| ((v * geom.scale).round() as u32).max(1);
+                let corner = u(5.0);
+                // hairline outline: outline-colored rounded rect with the
+                // bg inset one physical px inside it
+                p.rounded_rect(panel, corner, COLOR_PANEL_OUTLINE);
+                let inner = Rect {
+                    x: panel.x + 1,
+                    y: panel.y + 1,
+                    w: panel.w - 2,
+                    h: panel.h - 2,
+                };
+                p.rounded_rect(&inner, corner.saturating_sub(1), COLOR_PANEL_BG);
+
+                let area = ((f64::from(TEXT_AREA_W) * geom.scale).round() as u32).min(panel.w);
+                if phase == PHASE_COUNTDOWN {
+                    // the digit alone, larger: it's the whole message
+                    let font = u(3.0);
+                    let text = format!("{countdown_left}");
+                    let tx = panel.x as u32 + area.saturating_sub(text_width(&text, font)) / 2;
+                    let ty = panel.y as u32 + (panel.h.saturating_sub(7 * font)) / 2;
+                    p.text(&text, tx, ty, font, COLOR_TEXT);
                 } else {
                     let e = recording_started.map_or(Duration::ZERO, |t| t.elapsed());
                     let total = e.as_secs();
-                    format!(
-                        "{}:{:02}.{}",
-                        total / 60,
-                        total % 60,
-                        e.subsec_millis() / 100
-                    )
-                };
-                // readout centered in the area left of the buttons. the
-                // font unit tracks display density like every other
-                // element; 2 logical per font px fits the widest elapsed
-                // form in the text area
-                let font = ((2.0 * geom.scale).round() as u32).max(1);
-                let tw = text_width(&text, font);
-                let area = ((f64::from(TEXT_AREA_W) * geom.scale).round() as u32).min(panel.w);
-                // panel.x >= 0 by the placement clamp
-                let tx = panel.x as u32 + area.saturating_sub(tw) / 2;
-                let ty = panel.y as u32 + (panel.h.saturating_sub(7 * font)) / 2;
-                p.text(&text, tx, ty, font, COLOR_TEXT);
+                    // tenths read well early and crowd the buttons past
+                    // ten minutes, where they stop meaning anything
+                    let text = if total >= 600 {
+                        format!("{}:{:02}", total / 60, total % 60)
+                    } else {
+                        format!(
+                            "{}:{:02}.{}",
+                            total / 60,
+                            total % 60,
+                            e.subsec_millis() / 100
+                        )
+                    };
+                    let font = u(2.0);
+                    // pulsing record dot + elapsed, the pair centered in
+                    // the area left of the buttons. the pulse breathes at
+                    // ~1hz, quantized by the 10hz redraw tick
+                    let dot_r = u(3.0);
+                    let dot_gap = u(4.0);
+                    let tw = text_width(&text, font);
+                    let total_w = 2 * dot_r + dot_gap + tw;
+                    let x0 = panel.x as u32 + area.saturating_sub(total_w) / 2;
+                    let cy = panel.y as u32 + panel.h / 2;
+                    let pulse = (e.as_secs_f32() * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                    p.circle(
+                        x0 + dot_r,
+                        cy,
+                        dot_r,
+                        lerp_color(COLOR_PANEL_BG, COLOR_RED, 0.45 + 0.55 * pulse),
+                    );
+                    let ty = panel.y as u32 + (panel.h.saturating_sub(7 * font)) / 2;
+                    p.text(&text, x0 + 2 * dot_r + dot_gap, ty, font, COLOR_TEXT);
+                }
 
                 let hover = *panel_pointer;
                 let hovered = |r: &Rect| hover.is_some_and(|(px, py)| r.contains(px, py));
@@ -651,18 +685,28 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
                     // grayed during countdown: nothing to save yet
                     COLOR_GRAY
                 };
-                let icon_unit = ((geom.scale).round() as u32).max(1);
+                let icon = u(10.0);
                 for (rect, is_stop) in [(&geom.stop, true), (&geom.abort, false)] {
                     if hovered(rect) {
-                        p.rect_clipped(rect, 0xFF3A_3A3E);
+                        p.rounded_rect(rect, u(4.0), COLOR_HOVER);
                     }
-                    let inset_x = rect.x as u32 + 8 * icon_unit;
-                    let inset_y = rect.y as u32 + 7 * icon_unit;
+                    // icons centered in their hit boxes
+                    let ix = (rect.x as u32 + rect.w / 2).saturating_sub(icon / 2);
+                    let iy = (rect.y as u32 + rect.h / 2).saturating_sub(icon / 2);
                     if is_stop {
-                        // filled square = stop
-                        p.rect(inset_x, inset_y, 10 * icon_unit, 10 * icon_unit, stop_color);
+                        // filled rounded square = stop
+                        p.rounded_rect(
+                            &Rect {
+                                x: ix as i32,
+                                y: iy as i32,
+                                w: icon,
+                                h: icon,
+                            },
+                            u(2.0),
+                            stop_color,
+                        );
                     } else {
-                        p.cross(inset_x, inset_y, 10 * icon_unit, COLOR_RED);
+                        p.cross(ix, iy, icon, COLOR_RED);
                     }
                 }
                 damage.push(*panel);
@@ -670,7 +714,15 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         }
         UiMode::Fullscreen => {
             let ov = &geom.overlay;
-            p.rect_clipped(ov, COLOR_PANEL_BG);
+            let corner = ((8.0 * geom.scale).round() as u32).max(1);
+            p.rounded_rect(ov, corner, COLOR_PANEL_OUTLINE);
+            let inner = Rect {
+                x: ov.x + 1,
+                y: ov.y + 1,
+                w: ov.w - 2,
+                h: ov.h - 2,
+            };
+            p.rounded_rect(&inner, corner.saturating_sub(1), COLOR_PANEL_BG);
             let digit = format!("{countdown_left}");
             let dfont = ((8.0 * geom.scale).round() as u32).max(1);
             let hfont = ((2.0 * geom.scale).round() as u32).max(1);
@@ -768,6 +820,55 @@ impl Painter<'_> {
         let y1 = (((f64::from(r.y + r.h as i32) * self.ratio).round()).max(0.0) as u32).min(bh);
         if x1 > x0 && y1 > y0 {
             fill_rect(self.canvas, self.width, x0, y0, x1 - x0, y1 - y0, color);
+        }
+    }
+
+    /// rounded-corner rect: full fill minus the corner pixels farther
+    /// than `radius` from the corner circle centers. hard 1px edges,
+    /// consistent with the ring
+    fn rounded_rect(&mut self, r: &Rect, radius: u32, color: u32) {
+        let (x0, y0) = (r.x.max(0) as u32, r.y.max(0) as u32);
+        let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
+        for dy in 0..r.h as i32 {
+            for dx in 0..r.w as i32 {
+                let cx = if dx < rad {
+                    Some(rad - 1 - dx)
+                } else if dx >= r.w as i32 - rad {
+                    Some(dx - (r.w as i32 - rad))
+                } else {
+                    None
+                };
+                let cy = if dy < rad {
+                    Some(rad - 1 - dy)
+                } else if dy >= r.h as i32 - rad {
+                    Some(dy - (r.h as i32 - rad))
+                } else {
+                    None
+                };
+                if let (Some(cx), Some(cy)) = (cx, cy)
+                    && cx * cx + cy * cy >= rad * rad
+                {
+                    continue;
+                }
+                self.rect(x0 + dx as u32, y0 + dy as u32, 1, 1, color);
+            }
+        }
+    }
+
+    fn circle(&mut self, cx: u32, cy: u32, radius: u32, color: u32) {
+        let r = radius as i32;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r * r {
+                    self.rect(
+                        (cx as i32 + dx).max(0) as u32,
+                        (cy as i32 + dy).max(0) as u32,
+                        1,
+                        1,
+                        color,
+                    );
+                }
+            }
         }
     }
 
