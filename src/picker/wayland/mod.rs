@@ -547,7 +547,7 @@ fn request_mag_capture(state: &mut AppState) {
     // shift the upload by under a pixel relative to the true grid; the
     // magnifier is a framing aid and the tooltip's readout stays exact
     let half_l =
-        f64::from(picker.magnifier_viewport_pixels / 2 + super::render::MAGNIFIER_HOLE_PAD)
+        f64::from(picker.magnifier_viewport_pixels / 2 + super::render::MAGNIFIER_REGION_PAD)
             / rx.min(ry);
     let x0 = (cv.0 - lx - half_l).floor().max(0.0);
     let y0 = (cv.1 - ly - half_l).floor().max(0.0);

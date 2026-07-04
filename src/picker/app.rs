@@ -3,7 +3,7 @@ use crate::capture::OutputCapture;
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-    Corners, DragClamp, MAGNIFIER_HOLE_PAD, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT,
+    Corners, DragClamp, MAGNIFIER_REGION_PAD, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT,
     PickerMode, PickerState, Tween, Uniforms,
 };
 use crate::stitch::{ensure_alloc_fits, intended_output};
@@ -316,6 +316,14 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
         if let Some(cv) = cursor_vd
             && state.hud_visible
         {
+            // live magnifier: the tooltip and box must clear the capture
+            // region around the cursor, or they'd be captured into their
+            // own zoom. frozen picker keeps the tight default
+            let chrome_clear = if state.live_mag {
+                (state.magnifier_viewport_pixels / 2 + MAGNIFIER_REGION_PAD + 4) as f32
+            } else {
+                0.0
+            };
             fill_tooltip(
                 &mut uniforms,
                 cv,
@@ -324,15 +332,17 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
                 pixel_size,
                 &state.placements,
                 state.tooltip_space,
+                chrome_clear,
             );
             if state.freeze || state.live_mag {
-                fill_magnifier(&mut uniforms, cv, placement, pixel_size, magnifier_viewport);
-                if !state.freeze && uniforms.magnifier_visible == 1 {
-                    // live path: carve the dim-free hole the screencopy
-                    // region reads through, padded so pointer motion
-                    // between commit and capture stays inside it
-                    uniforms.magnifier_hole_half_px = magnifier_viewport / 2 + MAGNIFIER_HOLE_PAD;
-                }
+                fill_magnifier(
+                    &mut uniforms,
+                    cv,
+                    placement,
+                    pixel_size,
+                    magnifier_viewport,
+                    chrome_clear,
+                );
             }
         }
         if win.last_uniforms == Some(uniforms) {
@@ -350,6 +360,7 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
 
 /// populate the tooltip fields on `uniforms`. shown on the monitor whose
 /// logical_rect contains the cursor; hidden elsewhere (tooltip_visible 0)
+#[allow(clippy::too_many_arguments)]
 fn fill_tooltip(
     uniforms: &mut Uniforms,
     cursor_vd: (f64, f64),
@@ -358,6 +369,7 @@ fn fill_tooltip(
     pixel_size: [f32; 2],
     all_placements: &[OutputCapture],
     tooltip_space: crate::cli::CoordinateSpace,
+    chrome_clear_px: f32,
 ) {
     let (lo_x, lo_y, lw, lh) = placement.logical_rect();
     let rel_x = cursor_vd.0 - lo_x;
@@ -434,7 +446,7 @@ fn fill_tooltip(
     let cursor_px_x = (rel_x / lw) as f32 * win_w_px;
     let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
 
-    let offset = 8.0 * display_scale;
+    let offset = (8.0 * display_scale).max(chrome_clear_px);
     // snap origin to integer physical pixels so font cells align to the
     // screen grid; a fractional origin puts glyph edges mid-pixel and
     // reads as soft
@@ -464,6 +476,7 @@ fn fill_magnifier(
     placement: &OutputCapture,
     pixel_size: [f32; 2],
     viewport_pixels: u32,
+    chrome_clear_px: f32,
 ) {
     let (lo_x, lo_y, lw, lh) = placement.logical_rect();
     let rel_x = cursor_vd.0 - lo_x;
@@ -491,7 +504,7 @@ fn fill_magnifier(
     let cursor_px_x = (rel_x / lw) as f32 * win_w_px;
     let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
 
-    let offset = 8.0 * display_scale;
+    let offset = (8.0 * display_scale).max(chrome_clear_px);
     // prefer upper-right of the cursor; flip below when there's no room
     // above. a partially-overlapping magnifier near the edge beats one
     // shoved off-screen

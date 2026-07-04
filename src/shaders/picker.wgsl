@@ -47,12 +47,9 @@ struct Uniforms {
     // dim becomes a translucent black overlay and the magnifier zooms
     // live screencopy pixels written into the texture by the backend
     freeze: u32,
-    // live magnifier only: half side of the dim-free hole around the
-    // cursor in physical pixels, so the screencopy region reads pure
-    // desktop instead of our own dim. 0 = no hole
-    magnifier_hole_half_px: u32,
     _pad0: u32,
     _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0) var t: texture_2d<f32>;
@@ -261,6 +258,20 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
         color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     } else {
         color = textureLoad(t, vec2<i32>(sample_texel), 0);
+        // live path: the screencopy region was captured through our own
+        // dim overlay, a known multiply. divide it back out to recover
+        // the true pixel, except inside the selection where the overlay
+        // is clear. quantization costs at most one code point. a texel
+        // on the 1px selection border line shows the (blown) line color;
+        // it's chrome that really is on screen there
+        if u.freeze == 0u {
+            let tex_uv = (sample_texel + vec2<f32>(0.5, 0.5)) / tex_dims;
+            let inside = u.has_selection == 1u &&
+                all(tex_uv >= u.selection_min) && all(tex_uv <= u.selection_max);
+            if !inside {
+                color = vec4<f32>(min(color.rgb / DIM_FACTOR, vec3<f32>(1.0)), 1.0);
+            }
+        }
     }
 
     // position inside this cell, reused for the center outline, grid
@@ -351,20 +362,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             base = color;
         } else {
             base = dim;
-        }
-    }
-
-    // live magnifier: a dim-free hole at the cursor lets the screencopy
-    // region capture pure desktop pixels instead of our own dim (and
-    // doubles as a lens: the pixels being magnified show true). chrome
-    // (selection edges) is suppressed inside so it can't contaminate the
-    // sample; the magnifier's red center cell marks the position anyway
-    if !frozen && u.magnifier_visible == 1u && u.magnifier_hole_half_px > 0u {
-        let frag_px = in.uv / u.pixel_size;
-        let d = abs(frag_px - u.magnifier_cursor_px);
-        let hole = f32(u.magnifier_hole_half_px);
-        if d.x <= hole && d.y <= hole {
-            base = vec4<f32>(0.0);
         }
     }
 
