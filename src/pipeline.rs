@@ -378,7 +378,7 @@ fn run_picker(
         cli.picker_space,
         initial_mode,
         toplevels,
-        crate::picker::PresentationMode::Screenshot,
+        true,
     )?
     else {
         return Ok(None);

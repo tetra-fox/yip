@@ -104,7 +104,11 @@ pub(crate) struct PickerState {
     /// topmost-first. empty -> window-mode falls back to per-monitor
     pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
     pub(super) mode: PickerMode,
-    pub(super) presentation: PresentationMode,
+    /// true: the base scene is a frozen capture (screenshots). false:
+    /// the live desktop shows through (recording); implies the
+    /// recording drag rules (single-monitor clamp, even snapping) and
+    /// no magnifier
+    pub(super) freeze: bool,
     /// see [`DragClamp`]; `None` outside recording or before a press
     pub(super) drag_clamp: Option<DragClamp>,
     /// one-shot stderr-hint flag for backends without a toplevel source
@@ -132,16 +136,6 @@ impl PickerState {
     pub(crate) const fn tween_active(&self) -> bool {
         self.tween.is_some()
     }
-}
-
-/// what the picker is picking for. screenshot presentation shows the
-/// frozen desktop capture and dims outside the selection; recording
-/// presentation is transparent glass over the live desktop (no captures
-/// exist yet), region-only, with dimensions snapped for the encoder
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub(crate) enum PresentationMode {
-    Screenshot,
-    Recording,
 }
 
 /// recording-mode drag constraint, captured at mouse-down: the monitor
@@ -342,14 +336,14 @@ pub(super) struct Uniforms {
     // cursor in screenshot-texture pixel coords; the shader floors it to
     // the center texel and offsets per cell
     pub(super) magnifier_cursor_px: [f32; 2],
-    // 0 = screenshot, 1 = recording (transparent glass). padded so the
+    // 1 = frozen capture base, 0 = live desktop base. padded so the
     // rust and wgsl struct sizes agree
-    pub(super) presentation_mode: u32,
+    pub(super) freeze: u32,
     pub(super) _pad: [u32; 3],
 }
 
 impl Uniforms {
-    pub(super) const fn empty(pixel_size: [f32; 2], presentation: PresentationMode) -> Self {
+    pub(super) const fn empty(pixel_size: [f32; 2], freeze: bool) -> Self {
         Self {
             selection_min: [0.0; 2],
             selection_max: [0.0; 2],
@@ -369,7 +363,7 @@ impl Uniforms {
             magnifier_origin: [0.0; 2],
             magnifier_size: [0.0; 2],
             magnifier_cursor_px: [0.0; 2],
-            presentation_mode: matches!(presentation, PresentationMode::Recording) as u32,
+            freeze: freeze as u32,
             _pad: [0; 3],
         }
     }
@@ -458,7 +452,7 @@ pub(crate) fn create_picker_state(
     toplevels: Vec<crate::picker::toplevels::WindowRect>,
     tooltip_space: crate::cli::CoordinateSpace,
     initial_mode: PickerMode,
-    presentation: PresentationMode,
+    freeze: bool,
 ) -> Result<PickerState> {
     // wgpu handles are Arc-backed; cloning yields handles to the same
     // instance/adapter/device/queue, so the daemon keeps its long-lived
@@ -578,11 +572,12 @@ pub(crate) fn create_picker_state(
             width: initial_size.0.max(1),
             height: initial_size.1.max(1),
             present_mode,
-            // recording draws transparent glass, which needs a
-            // non-opaque compositing mode from the compositor
-            alpha_mode: match presentation {
-                PresentationMode::Screenshot => surface_caps.alpha_modes[0],
-                PresentationMode::Recording => surface_caps
+            // the live picker's dim is a translucent overlay, which
+            // needs a non-opaque compositing mode from the compositor
+            alpha_mode: if freeze {
+                surface_caps.alpha_modes[0]
+            } else {
+                surface_caps
                     .alpha_modes
                     .iter()
                     .copied()
@@ -593,7 +588,7 @@ pub(crate) fn create_picker_state(
                                 | wgpu::CompositeAlphaMode::PostMultiplied
                         )
                     })
-                    .context("recording picker needs surface transparency; this compositor offers only opaque")?,
+                    .context("recording picker needs surface transparency; this compositor offers only opaque")?
             },
             view_formats: vec![],
             // the picker draws one fullscreen quad, so an extra in-flight
@@ -605,7 +600,7 @@ pub(crate) fn create_picker_state(
 
         let texture_view = &screenshot_views[placement_index];
 
-        let uniforms = Uniforms::empty(pixel_size, presentation);
+        let uniforms = Uniforms::empty(pixel_size, freeze);
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("uniforms"),
             contents: bytemuck::cast_slice(&[uniforms]),
@@ -677,7 +672,7 @@ pub(crate) fn create_picker_state(
         modifiers: Modifiers::default(),
         toplevels,
         mode: initial_mode,
-        presentation,
+        freeze,
         drag_clamp: None,
         window_mode_hint_shown: false,
         cursor_warp: None,
