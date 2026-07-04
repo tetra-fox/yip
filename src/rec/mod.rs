@@ -14,13 +14,14 @@ use clap::Parser;
 
 use crate::cli::{CoordinateSpace, DisplaySelector, Region, resolve_output_path};
 
-#[cfg(target_os = "linux")]
 mod audio;
 pub(crate) mod encoder;
 #[cfg(target_os = "linux")]
 mod frames;
 #[cfg(target_os = "linux")]
 mod record;
+mod session;
+mod source;
 #[cfg(target_os = "linux")]
 mod ui;
 
