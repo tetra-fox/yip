@@ -39,7 +39,10 @@ use smithay_client_toolkit::{
             LayerSurfaceConfigure,
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, SlotPool},
+    },
 };
 use wayland_backend::client::ObjectId;
 use wayland_client::{
@@ -156,9 +159,20 @@ const COLOR_TEXT: u32 = 0xFFF2_F2F2;
 const COLOR_GRAY: u32 = 0xFF6A_6A6A;
 const COLOR_RED: u32 = 0xFFE0_5050;
 
+/// which region edge a border strip sits on; picks where the visible
+/// line lands inside the strip's buffer (the line hugs the outer side,
+/// the gap side facing the region stays transparent)
+#[derive(Copy, Clone, PartialEq)]
+enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
 #[derive(Copy, Clone, PartialEq)]
 enum SurfaceKind {
-    Border,
+    Border(Edge),
     Panel,
     Overlay,
 }
@@ -169,6 +183,10 @@ struct UiSurface {
     /// logical size, fixed at creation
     size: (u32, u32),
     configured: bool,
+    /// the attached shm buffer, redrawn in place once the server
+    /// releases it. replaced-while-active buffers move to
+    /// [`UiState::retired`]
+    buffer: Option<Buffer>,
 }
 
 /// panel-local logical x where the readout area ends and buttons begin
@@ -203,6 +221,11 @@ struct UiState {
     /// last drawn (phase, animation step) per surface index, to skip
     /// no-op redraws
     drawn: Vec<(u8, u32)>,
+    /// buffers replaced while the server still held them. dropping a
+    /// Buffer returns its pool region to the freelist even when the
+    /// server is still scanning it out (sctk's Slot::drop doesn't check
+    /// activity), so these wait here until their slot goes inactive
+    retired: Vec<Buffer>,
 }
 
 impl UiState {
@@ -262,6 +285,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         keyboard: None,
         panel_pointer: None,
         drawn: Vec::new(),
+        retired: Vec::new(),
     };
 
     // two roundtrips: globals list, then per-output metadata (names)
@@ -280,31 +304,30 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     match spec.mode {
         UiMode::Region { x, y, w, h } => {
             let off = (BORDER_LOGICAL + BORDER_GAP) as i32;
-            // four border strips outside the region (see BORDER_GAP for
-            // why not flush against it): horizontals span the corners,
-            // verticals fill between them
+            let thick = BORDER_LOGICAL + BORDER_GAP;
+            // each strip is border line + gap in one 2-logical-px
+            // surface, with the gap pixel transparent. the gap keeps the
+            // line's physical footprint out of the crop at fractional
+            // scales (the two integer roundings can disagree by up to a
+            // physical pixel), and folding it into the surface keeps the
+            // surface box above the size hyprland mis-rounds to nothing:
+            // a 1-logical-px surface at a fractional physical offset
+            // (e.g. logical 603 at scale 1.6 = phys 964.8) is culled
+            // entirely, which showed as missing border sides.
+            // TODO: reduce and report upstream, then shrink to 1px strips
             let strips = [
-                (x - off, y - off, w + 2 * off as u32, BORDER_LOGICAL),
+                (x - off, y - off, w + 2 * off as u32, thick, Edge::Top),
                 (
                     x - off,
-                    y + h as i32 + BORDER_GAP as i32,
+                    y + h as i32,
                     w + 2 * off as u32,
-                    BORDER_LOGICAL,
+                    thick,
+                    Edge::Bottom,
                 ),
-                (
-                    x - off,
-                    y - BORDER_GAP as i32,
-                    BORDER_LOGICAL,
-                    h + 2 * BORDER_GAP,
-                ),
-                (
-                    x + w as i32 + BORDER_GAP as i32,
-                    y - BORDER_GAP as i32,
-                    BORDER_LOGICAL,
-                    h + 2 * BORDER_GAP,
-                ),
+                (x - off, y, thick, h, Edge::Left),
+                (x + w as i32, y, thick, h, Edge::Right),
             ];
-            for (sx, sy, sw, sh) in strips {
+            for (sx, sy, sw, sh, edge) in strips {
                 // clip to the output instead of skipping outright: a
                 // region flush with one monitor edge keeps its other
                 // three borders (the corner overshoot used to drop the
@@ -320,7 +343,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
                     &mut state,
                     &qh,
                     &wl_output,
-                    SurfaceKind::Border,
+                    SurfaceKind::Border(edge),
                     (cx, cy),
                     (cw as u32, ch as u32),
                 )?;
@@ -390,6 +413,8 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         if phase == PHASE_RECORDING && state.recording_started.is_none() {
             state.recording_started = Some(Instant::now());
         }
+        // keep while the server still holds them; drop frees the region
+        state.retired.retain(|b| b.slot().has_active_buffers());
         redraw_all(&mut state, &qh);
         event_queue.flush()?;
         // 10hz tick: elapsed readout at 0.1s precision and the countdown
@@ -438,7 +463,7 @@ fn create_surface(
             // exclusive grab would steal the whole keyboard mid-recording
             layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
         }
-        SurfaceKind::Border | SurfaceKind::Overlay => {
+        SurfaceKind::Border(_) | SurfaceKind::Overlay => {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             // clicks pass through to the desktop underneath
             let region = Region::new(&state.compositor)?;
@@ -455,6 +480,7 @@ fn create_surface(
         kind,
         size,
         configured: false,
+        buffer: None,
     });
     Ok(())
 }
@@ -495,38 +521,79 @@ fn draw_surface(state: &mut UiState, idx: usize, phase: u8) -> Result<()> {
     let s = state.scale;
     let (pw, ph) = ((lw * s) as i32, (lh * s) as i32);
     let stride = pw * 4;
-    let (buffer, canvas) = state
-        .pool
-        .create_buffer(pw, ph, stride, wl_shm::Format::Argb8888)
-        .map_err(|e| anyhow!("create_buffer: {e}"))?;
 
-    let kind = state.surfaces[idx].kind;
+    // redraw in place when the server released the previous buffer (the
+    // steady state at 10hz); allocate fresh only while it's still held,
+    // retiring the old one so its region can't be reused under the
+    // server. shm release means the content was consumed, so in-place
+    // writes don't tear
+    let reusable = state.surfaces[idx]
+        .buffer
+        .as_ref()
+        .is_some_and(|b| !b.slot().has_active_buffers());
+    if !reusable {
+        let (fresh, _) = state
+            .pool
+            .create_buffer(pw, ph, stride, wl_shm::Format::Argb8888)
+            .map_err(|e| anyhow!("create_buffer: {e}"))?;
+        if let Some(old) = state.surfaces[idx].buffer.replace(fresh) {
+            state.retired.push(old);
+        }
+    }
+    let UiState {
+        surfaces,
+        pool,
+        control,
+        countdown,
+        countdown_started,
+        recording_started,
+        panel_pointer,
+        ..
+    } = state;
+    let (countdown, countdown_started, recording_started, panel_pointer) = (
+        *countdown,
+        *countdown_started,
+        *recording_started,
+        *panel_pointer,
+    );
+    let _ = control;
+    let buffer = surfaces[idx].buffer.as_ref().expect("just ensured");
+    let canvas = buffer
+        .canvas(pool)
+        .context("buffer canvas unavailable after release check")?;
+
+    let kind = surfaces[idx].kind;
     match kind {
-        SurfaceKind::Border => {
+        SurfaceKind::Border(edge) => {
             // white -> light blue over the countdown, snap to green while
-            // recording
+            // recording. only the outer line pixel is painted; the gap
+            // pixel facing the region stays transparent
             let color = match phase {
                 PHASE_COUNTDOWN => {
-                    let t = (state.countdown_started.elapsed().as_secs_f32()
-                        / (state.countdown.max(1) as f32))
+                    let t = (countdown_started.elapsed().as_secs_f32() / (countdown.max(1) as f32))
                         .min(1.0);
                     lerp_color(COLOR_WHITE, COLOR_LIGHT_BLUE, t)
                 }
                 _ => COLOR_GREEN,
             };
-            fill(canvas, color);
+            fill(canvas, 0x0000_0000);
+            let t = BORDER_LOGICAL * s;
+            let (bx, by, bw, bh) = match edge {
+                Edge::Top => (0, 0, pw as u32, t),
+                Edge::Bottom => (0, t, pw as u32, t),
+                Edge::Left => (0, 0, t, ph as u32),
+                Edge::Right => (t, 0, t, ph as u32),
+            };
+            fill_rect(canvas, pw as u32, bx, by, bw, bh, color);
         }
         SurfaceKind::Panel => {
             fill(canvas, COLOR_PANEL_BG);
             let text = if phase == PHASE_COUNTDOWN {
-                let left = 0.max(
-                    i64::from(state.countdown) - state.countdown_started.elapsed().as_secs() as i64,
-                );
+                let left =
+                    0.max(i64::from(countdown) - countdown_started.elapsed().as_secs() as i64);
                 format!("{left}")
             } else {
-                let e = state
-                    .recording_started
-                    .map_or(Duration::ZERO, |t| t.elapsed());
+                let e = recording_started.map_or(Duration::ZERO, |t| t.elapsed());
                 let total = e.as_secs();
                 format!(
                     "{}:{:02}.{}",
@@ -544,7 +611,7 @@ fn draw_surface(state: &mut UiState, idx: usize, phase: u8) -> Result<()> {
             let ty = (ph as u32 - 7 * tscale) / 2;
             draw_text(canvas, pw as u32, &text, tx, ty, tscale, COLOR_TEXT);
 
-            let hover = state.panel_pointer;
+            let hover = panel_pointer;
             let stop_color = if phase == PHASE_RECORDING {
                 COLOR_TEXT
             } else {
@@ -561,9 +628,7 @@ fn draw_surface(state: &mut UiState, idx: usize, phase: u8) -> Result<()> {
         }
         SurfaceKind::Overlay => {
             fill(canvas, COLOR_PANEL_BG);
-            let left = 0.max(
-                i64::from(state.countdown) - state.countdown_started.elapsed().as_secs() as i64,
-            );
+            let left = 0.max(i64::from(countdown) - countdown_started.elapsed().as_secs() as i64);
             let digit = format!("{left}");
             let dscale = 8 * s;
             let dx = ((pw as u32).saturating_sub(text_width(&digit, dscale))) / 2;
@@ -583,7 +648,7 @@ fn draw_surface(state: &mut UiState, idx: usize, phase: u8) -> Result<()> {
         }
     }
 
-    let surface = state.surfaces[idx].layer.wl_surface();
+    let surface = surfaces[idx].layer.wl_surface();
     buffer
         .attach_to(surface)
         .map_err(|e| anyhow!("attach: {e}"))?;
