@@ -514,6 +514,7 @@ const fn map_keysym(sym: Keysym) -> Option<PickerKey> {
         Keysym::Down => Some(PickerKey::ArrowDown),
         Keysym::Left => Some(PickerKey::ArrowLeft),
         Keysym::Right => Some(PickerKey::ArrowRight),
+        Keysym::Tab => Some(PickerKey::Tab),
         _ => None,
     }
 }

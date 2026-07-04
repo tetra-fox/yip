@@ -39,6 +39,8 @@ pub(crate) enum PickerKey {
     ArrowDown,
     ArrowLeft,
     ArrowRight,
+    /// toggles the tooltip + magnifier overlay
+    Tab,
 }
 
 #[derive(Copy, Clone)]
