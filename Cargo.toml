@@ -74,6 +74,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     # window-mode: enumerate toplevels, their visible frame bounds + cloak state
     "Win32_Graphics_Dwm",
+    # PrintWindow, for per-window capture (lives under Storage_Xps in the metadata)
+    "Win32_Storage_Xps",
 ] }
 
 [features]

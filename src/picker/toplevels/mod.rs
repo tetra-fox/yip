@@ -33,6 +33,9 @@ pub(crate) struct WindowRect {
     /// capturer for `hyprland-toplevel-export-v1`, bypassing (app_id,
     /// title) matching
     pub hyprland_address: Option<String>,
+    /// win32 HWND as an isize address, set by the windows backend. the picker
+    /// forwards it to `capture_toplevel` for a PrintWindow grab
+    pub windows_hwnd: Option<isize>,
 }
 
 impl WindowRect {
@@ -184,6 +187,7 @@ mod tests {
             title: title.into(),
             identifier: None,
             hyprland_address: None,
+            windows_hwnd: None,
         }
     }
 

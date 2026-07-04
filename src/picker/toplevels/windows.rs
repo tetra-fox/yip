@@ -65,6 +65,7 @@ fn window_rect(hwnd: HWND) -> Option<WindowRect> {
         title: window_title(hwnd),
         identifier: None,
         hyprland_address: None,
+        windows_hwnd: Some(hwnd.0 as isize),
     })
 }
 

@@ -242,6 +242,7 @@ impl PickerState {
                     crate::capture::WindowHandles {
                         hyprland_address: w.hyprland_address.clone(),
                         wayland_identifier: w.identifier.clone(),
+                        windows_hwnd: w.windows_hwnd,
                     },
                 ));
             }

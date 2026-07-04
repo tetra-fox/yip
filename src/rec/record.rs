@@ -238,6 +238,7 @@ fn pick_recording_area(
             handles: crate::capture::WindowHandles {
                 hyprland_address: picked.handles.hyprland_address,
                 wayland_identifier: Some(identifier),
+                windows_hwnd: picked.handles.windows_hwnd,
             },
             output,
             rect,
