@@ -75,9 +75,18 @@ use crate::NAME;
 pub enum UiMode {
     /// ring + control panel around a physical crop of the output
     Region { crop: Crop },
-    /// control panel near a window's rect at pick time, no ring: the
-    /// window can move out from under one, the panel just stays put
-    Window { rect: Crop },
+    /// control panel near a window, no ring (the window moves; a ring
+    /// can't honestly follow between our 10hz polls). with a hyprland
+    /// address the panel follows the window's geometry; without one
+    /// (other compositors expose no toplevel geometry) it stays where
+    /// the window was picked
+    Window {
+        rect: Crop,
+        address: Option<String>,
+        /// the chrome output's logical origin, for converting the
+        /// window's global logical rect into output-local physical
+        output_logical_origin: (i32, i32),
+    },
     /// transient centered countdown, no chrome while recording
     Fullscreen,
 }
@@ -209,7 +218,7 @@ fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
 
     let (ring_rect, panel_rect) = match &spec.mode {
         UiMode::Region { crop } => (Some(crop), Some(crop)),
-        UiMode::Window { rect } => (None, Some(rect)),
+        UiMode::Window { rect, .. } => (None, Some(rect)),
         UiMode::Fullscreen => (None, None),
     };
     let (ring, panel) = if let Some(crop) = panel_rect {
@@ -248,45 +257,11 @@ fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
         } else {
             Vec::new()
         };
-        let (pw, ph) = (u(PANEL_W), u(PANEL_H));
-        let px = (cx + cw as i32 - pw as i32).max(0);
-        let below = cy + ch as i32 + off + u(PANEL_GAP) as i32;
-        let above = cy - off - u(PANEL_GAP) as i32 - ph as i32;
-        // below the region right-aligned, else above; neither fitting
-        // means ring-only (ctrl-c still stops)
-        let py = if below + ph as i32 <= out_h {
-            Some(below)
-        } else if above >= 0 {
-            Some(above)
-        } else {
-            None
-        };
-        (
-            ring,
-            py.map(|py| Rect {
-                x: px,
-                y: py,
-                w: pw,
-                h: ph,
-            }),
-        )
+        (ring, place_panel(crop, scale, out_h))
     } else {
         (Vec::new(), None)
     };
-    let button = |r: (u32, u32, u32, u32), p: &Rect| Rect {
-        x: p.x + u(r.0) as i32,
-        y: p.y + u(r.1) as i32,
-        w: u(r.2),
-        h: u(r.3),
-    };
-    let zero = Rect {
-        x: 0,
-        y: 0,
-        w: 0,
-        h: 0,
-    };
-    let stop = panel.as_ref().map_or(zero, |p| button(STOP_RECT, p));
-    let abort = panel.as_ref().map_or(zero, |p| button(ABORT_RECT, p));
+    let (stop, abort) = button_rects(panel.as_ref(), scale);
     let overlay = Rect {
         x: (out_w - u(OVERLAY_W) as i32) / 2,
         y: (out_h - u(OVERLAY_H) as i32) / 2,
@@ -302,6 +277,129 @@ fn build_geom(spec: &UiSpec, logical: (u32, u32), exact: bool) -> Geom {
         abort,
         overlay,
     }
+}
+
+/// clicks outside the panel fall through to the desktop; the panel
+/// itself takes pointer input (and keyboard focus when clicked).
+/// re-run whenever the panel moves
+fn apply_input_region(state: &mut UiState) -> Result<()> {
+    state.input_region_stale = false;
+    let Some(layer) = state.layer.as_ref() else {
+        return Ok(());
+    };
+    let Some(geom) = state.geom.as_ref() else {
+        return Ok(());
+    };
+    let region = Region::new(&state.compositor)?;
+    if let Some(panel) = &geom.panel {
+        // physical -> logical, rounded outward so the whole panel is
+        // clickable
+        let scale = geom.scale;
+        let lx = (f64::from(panel.x.max(0) as u32) / scale).floor() as i32;
+        let ly = (f64::from(panel.y.max(0) as u32) / scale).floor() as i32;
+        let lw = (f64::from(panel.w) / scale).ceil() as i32 + 1;
+        let lh = (f64::from(panel.h) / scale).ceil() as i32 + 1;
+        region.add(lx, ly, lw, lh);
+    }
+    layer
+        .wl_surface()
+        .set_input_region(Some(region.wl_region()));
+    layer.commit();
+    Ok(())
+}
+
+/// panel position for a target rect: below it right-aligned, else
+/// above; neither fitting means no panel (ctrl-c still stops)
+fn place_panel(target: &Crop, scale: f64, out_h: i32) -> Option<Rect> {
+    let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
+    let (cx, cy) = (target.x as i32, target.y as i32);
+    let off = (u(1) + u(1)) as i32;
+    let (pw, ph) = (u(PANEL_W), u(PANEL_H));
+    let px = (cx + target.w as i32 - pw as i32).max(0);
+    let below = cy + target.h as i32 + off + u(PANEL_GAP) as i32;
+    let above = cy - off - u(PANEL_GAP) as i32 - ph as i32;
+    let py = if below + ph as i32 <= out_h {
+        Some(below)
+    } else if above >= 0 {
+        Some(above)
+    } else {
+        None
+    };
+    py.map(|py| Rect {
+        x: px,
+        y: py,
+        w: pw,
+        h: ph,
+    })
+}
+
+fn button_rects(panel: Option<&Rect>, scale: f64) -> (Rect, Rect) {
+    let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
+    let button = |r: (u32, u32, u32, u32), p: &Rect| Rect {
+        x: p.x + u(r.0) as i32,
+        y: p.y + u(r.1) as i32,
+        w: u(r.2),
+        h: u(r.3),
+    };
+    let zero = Rect {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+    (
+        panel.map_or(zero, |p| button(STOP_RECT, p)),
+        panel.map_or(zero, |p| button(ABORT_RECT, p)),
+    )
+}
+
+/// follow the recorded window: poll its geometry (hyprland ipc; the
+/// only compositor that exposes it) and glide the panel along. a
+/// failed poll keeps the last known spot, so a closed window or a
+/// non-hyprland compositor degrades to the stationary panel
+fn track_window(state: &mut UiState) {
+    let UiMode::Window {
+        address: Some(address),
+        output_logical_origin: (ox, oy),
+        ..
+    } = &state.spec.mode
+    else {
+        return;
+    };
+    let Some(geom) = state.geom.as_mut() else {
+        return;
+    };
+    // errors mean the window closed or the compositor isn't hyprland;
+    // both leave the panel where it was
+    let Ok((wx, wy, ww, wh)) = crate::picker::toplevels::client_rect(address) else {
+        return;
+    };
+    let s = geom.scale;
+    let rect = Crop {
+        x: (((wx - f64::from(*ox)) * s).round().max(0.0)) as u32,
+        y: (((wy - f64::from(*oy)) * s).round().max(0.0)) as u32,
+        w: (ww * s).round() as u32,
+        h: (wh * s).round() as u32,
+    };
+    let out_h = (f64::from(state.spec.output_physical.1)).round() as i32;
+    let new_panel = place_panel(&rect, s, out_h);
+    let moved = match (&geom.panel, &new_panel) {
+        (Some(a), Some(b)) => (a.x, a.y) != (b.x, b.y),
+        (None, None) => false,
+        _ => true,
+    };
+    if !moved {
+        return;
+    }
+    // clear the old panel pixels on the next draw and repaint at the
+    // new spot; the input region moves with it
+    state.clear_rect = geom.panel;
+    let (stop, abort) = button_rects(new_panel.as_ref(), s);
+    geom.panel = new_panel;
+    geom.stop = stop;
+    geom.abort = abort;
+    state.drawn = (u8::MAX, u32::MAX);
+    state.input_region_stale = true;
 }
 
 struct UiState {
@@ -339,6 +437,11 @@ struct UiState {
 
     /// last drawn (phase, animation step), to skip no-op redraws
     drawn: (u8, u32),
+    /// panel pixels to blank on the next draw (the window-follow panel
+    /// moved away from here)
+    clear_rect: Option<Rect>,
+    /// the input region no longer matches the panel position
+    input_region_stale: bool,
 }
 
 impl UiState {
@@ -402,6 +505,8 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         keyboard: None,
         panel_pointer: None,
         drawn: (u8::MAX, u32::MAX),
+        clear_rect: None,
+        input_region_stale: false,
     };
 
     // two roundtrips: globals list, then per-output metadata (names)
@@ -455,26 +560,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         }
         event_queue.blocking_dispatch(&mut state)?;
     }
-    // clicks outside the panel fall through to the desktop; the panel
-    // itself takes pointer input (and keyboard focus when clicked)
-    if let (Some(panel), Some(layer)) = (
-        state.geom.as_ref().and_then(|g| g.panel),
-        state.layer.as_ref(),
-    ) {
-        let scale = state.geom.as_ref().expect("geom is Some").scale;
-        let region = Region::new(&state.compositor)?;
-        // physical -> logical, rounded outward so the whole panel is
-        // clickable
-        let lx = (f64::from(panel.x as u32) / scale).floor() as i32;
-        let ly = (f64::from(panel.y as u32) / scale).floor() as i32;
-        let lw = (f64::from(panel.w) / scale).ceil() as i32 + 1;
-        let lh = (f64::from(panel.h) / scale).ceil() as i32 + 1;
-        region.add(lx, ly, lw, lh);
-        layer
-            .wl_surface()
-            .set_input_region(Some(region.wl_region()));
-        layer.commit();
-    }
+    apply_input_region(&mut state)?;
 
     loop {
         let phase = state.phase();
@@ -488,6 +574,13 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         }
         if phase == PHASE_RECORDING && state.recording_started.is_none() {
             state.recording_started = Some(Instant::now());
+        }
+        track_window(&mut state);
+        if state.input_region_stale {
+            // best effort: a failed region rebuild leaves the old one
+            if let Err(e) = apply_input_region(&mut state) {
+                tracing::warn!("moving panel input region: {e:#}");
+            }
         }
         // keep while the server still holds them; drop frees the region
         state.retired.retain(|b| b.slot().has_active_buffers());
@@ -567,6 +660,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
             state.retired.push(old);
         }
     }
+    let clear_rect = state.clear_rect.take();
     let UiState {
         pool,
         spec,
@@ -595,6 +689,11 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         ratio,
     };
     let mut damage: Vec<Rect> = Vec::new();
+    if let Some(old_panel) = clear_rect {
+        // the window-follow panel moved; blank where it used to be
+        p.rect_clipped(&old_panel, 0x0000_0000);
+        damage.push(old_panel);
+    }
     match &spec.mode {
         UiMode::Region { .. } | UiMode::Window { .. } => {
             // ring: white -> light blue over the countdown, green while

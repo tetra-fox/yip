@@ -95,6 +95,30 @@ impl WindowSource for HyprlandSource {
 /// surface, so recording's --fullscreen leans on hyprland's IPC and
 /// other compositors get told to use -d
 #[cfg(feature = "rec")]
+/// current geometry of the window with hyprland address `address`, in
+/// global logical coords. recording's window-follow panel polls this;
+/// no portable protocol reports toplevel geometry, so non-hyprland
+/// compositors keep a stationary panel
+#[cfg(feature = "rec")]
+pub(crate) fn client_rect(address: &str) -> Result<(f64, f64, f64, f64)> {
+    #[derive(Deserialize)]
+    struct Client {
+        address: String,
+        at: (f64, f64),
+        size: (f64, f64),
+    }
+    let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+        .context("HYPRLAND_INSTANCE_SIGNATURE not set")?;
+    let src = HyprlandSource::new(&instance)?;
+    let raw = src.query("j/clients").context("hyprctl j/clients")?;
+    let clients: Vec<Client> = serde_json::from_slice(&raw).context("parse clients JSON")?;
+    clients
+        .iter()
+        .find(|c| c.address == address)
+        .map(|c| (c.at.0, c.at.1, c.size.0, c.size.1))
+        .ok_or_else(|| anyhow::anyhow!("window {address} is gone"))
+}
+
 pub(crate) fn cursor_pos() -> Result<(f64, f64)> {
     #[derive(Deserialize)]
     struct Pos {
