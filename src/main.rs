@@ -81,6 +81,10 @@ mod compositor;
 #[cfg(any(unix, windows))]
 mod daemon;
 mod gpu;
+// global hotkeys are registered by the daemon; the module has a backend only
+// where the OS allows a client to grab keys (windows), none on wayland
+#[cfg(any(unix, windows))]
+mod hotkey;
 mod image;
 mod log;
 mod picker;
