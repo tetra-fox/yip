@@ -53,13 +53,14 @@ impl Duplicator {
         // SAFETY: enum indices walk until the api returns an error (NOT_FOUND)
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(ai) } {
             ai += 1;
-            let (device, context) = match create_device(&adapter) {
-                Ok(dc) => dc,
-                Err(e) => {
-                    tracing::debug!("skipping adapter {ai}: {e}");
-                    continue;
-                }
-            };
+            // collect this adapter's attached outputs before creating a device.
+            // most adapters DXGI reports own no monitor: WARP, plus the
+            // duplicate entries a multi-monitor nvidia driver emits for the one
+            // physical gpu (one per display). a d3d11 device per adapter is
+            // wasted work, and creating several concurrently contends with the
+            // wgpu prewarm's d3d12 adapter probing on the same driver, so skip
+            // adapters that own no output
+            let mut outs: Vec<(u64, IDXGIOutput1)> = Vec::new();
             let mut oi = 0u32;
             while let Ok(output) = unsafe { adapter.EnumOutputs(oi) } {
                 oi += 1;
@@ -73,11 +74,24 @@ impl Duplicator {
                 if !desc.AttachedToDesktop.as_bool() {
                     continue;
                 }
+                outs.push((desc.Monitor.0 as usize as u64, output1));
+            }
+            if outs.is_empty() {
+                continue;
+            }
+            let (device, context) = match create_device(&adapter) {
+                Ok(dc) => dc,
+                Err(e) => {
+                    tracing::debug!("skipping adapter {ai}: {e}");
+                    continue;
+                }
+            };
+            for (hmonitor, output) in outs {
                 monitors.push(MonitorTarget {
-                    hmonitor: desc.Monitor.0 as usize as u64,
+                    hmonitor,
                     device: device.clone(),
                     context: context.clone(),
-                    output: output1,
+                    output,
                 });
             }
         }
