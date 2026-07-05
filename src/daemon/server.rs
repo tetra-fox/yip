@@ -21,6 +21,10 @@ enum DaemonMsg {
         req: Request,
         respond: SyncSender<Response>,
     },
+    /// a request fired by a global hotkey. no client is waiting, so the
+    /// response is dropped; the clipboard/file side effects happen inside
+    /// `handle_request`
+    Fire(Request),
     /// SIGINT / SIGTERM caught by the forwarder thread. breaks the main
     /// loop so `DaemonApp` and its wgpu state drop in order before exit
     Shutdown,
@@ -271,6 +275,26 @@ pub fn run(verbose: u8) -> Result<()> {
     install_shutdown_signals(tx.clone())?;
     let listener = transport::listen()?;
     tracing::info!("daemon listening on {}", transport::endpoint_display());
+
+    // register global hotkeys where the platform supports them. a press
+    // injects a request into the same mpsc the pipe feeds, so it serializes
+    // with client requests. None on wayland (no client-side global key), where
+    // the user binds `yip` in their compositor instead
+    if let Some(backend) = crate::hotkey::for_platform() {
+        let hk_tx = tx.clone();
+        let sink: crate::hotkey::ActionSink = Box::new(move |action| match action {
+            crate::hotkey::Action::Screenshot(cli) => {
+                let _ = hk_tx.send(DaemonMsg::Fire(Request { cli: cli.clone() }));
+            }
+        });
+        let bindings = crate::hotkey::default_bindings();
+        thread::spawn(move || {
+            if let Err(e) = backend.run(bindings, sink) {
+                tracing::warn!("global hotkeys unavailable: {e}");
+            }
+        });
+    }
+
     thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
@@ -306,6 +330,10 @@ pub fn run(verbose: u8) -> Result<()> {
             DaemonMsg::Request { req, respond } => {
                 let resp = app.handle_request(req);
                 let _ = respond.send(resp);
+            }
+            DaemonMsg::Fire(req) => {
+                // hotkey-fired: run it, drop the response (no client)
+                let _ = app.handle_request(req);
             }
             DaemonMsg::Shutdown => break,
         }
