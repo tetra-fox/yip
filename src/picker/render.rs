@@ -499,10 +499,15 @@ pub(crate) fn create_picker_state(
         stitch_pipeline,
         stitch_sampler,
     } = warmed.stitch_resources.clone();
+    // prewarm pre-builds the picker pipeline when the plan is a picker (and
+    // always for the daemon); build it here if it didn't, so this stays
+    // correct if a picker ever runs off a prewarm that skipped it
     let PickerResources {
         shader: picker_shader,
         pipeline: prewarmed_pipeline,
-    } = warmed.picker_resources.clone();
+    } = warmed.picker_resources.clone().unwrap_or_else(|| {
+        build_picker_resources(&device, &pipeline_layout, warmed.pipeline_cache.as_ref())
+    });
 
     tracing::debug!(count = captures.len(), "captures to place");
     if tracing::enabled!(tracing::Level::TRACE) {

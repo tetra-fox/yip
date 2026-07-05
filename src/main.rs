@@ -76,8 +76,9 @@ mod cli;
 mod clipboard;
 #[cfg(all(target_os = "linux", feature = "rec"))]
 mod compositor;
-// unix sockets + signal-driven shutdown; no windows named-pipe transport yet
-#[cfg(unix)]
+// unix socket + signal shutdown on unix; named pipe + console-ctrl shutdown
+// on windows
+#[cfg(any(unix, windows))]
 mod daemon;
 mod gpu;
 mod image;
@@ -104,8 +105,8 @@ use image::{Destination, output_summary, write_outputs};
     about,
     args_conflicts_with_subcommands = true,
 )]
-// the daemon subcommand is unix-only, so only advertise it there
-#[cfg_attr(unix, command(after_help = concat!(
+// advertise the daemon subcommand only where a transport exists
+#[cfg_attr(any(unix, windows), command(after_help = concat!(
     "Run `", env!("CARGO_PKG_NAME"),
     " daemon` to start a background server; subsequent invocations reuse \
      its capture-backend + warmed wgpu state for faster cold start."
@@ -123,7 +124,7 @@ enum Command {
     #[cfg(feature = "rec")]
     Rec(rec::RecCli),
     /// run the always-warm daemon (capture connection + wgpu state)
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Daemon(cli::DaemonCli),
     /// list available displays (index, name, geometry, scale)
     ///
@@ -185,7 +186,7 @@ fn main() -> Result<()> {
     match command {
         #[cfg(feature = "rec")]
         Command::Rec(rec_cli) => rec::run(rec_cli),
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         Command::Daemon(d) => daemon::server::run(d.verbose),
         Command::Displays => {
             log::init(0);
@@ -242,8 +243,8 @@ fn screenshot(mut cli: Cli) -> Result<()> {
         cli.output = Some(cli::resolve_output_path(p)?);
     }
     // forward to a running daemon if one is up, else fall through to
-    // in-process capture. no daemon on non-unix yet
-    #[cfg(unix)]
+    // in-process capture
+    #[cfg(any(unix, windows))]
     if let Some(code) = daemon::client::try_dispatch(&cli)? {
         std::process::exit(code);
     }
@@ -284,7 +285,9 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     // initializes the gpu driver, and on NVIDIA the driver's process-exit
     // cleanup blocks waiting for an in-flight init thread to finish,
     // hanging the process indefinitely. see [[nvidia-prewarm-hang]]
-    let prewarm = plan.needs_wgpu().then(gpu::start_prewarm);
+    let prewarm = plan
+        .needs_wgpu()
+        .then(|| gpu::start_prewarm(plan.needs_picker()));
     // prewarm runs on its own thread; overlap the capture with it. no-op on
     // wayland (its capture needs the warmed gpu), a background DDA grab on windows
     if prewarm.is_some() {

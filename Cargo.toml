@@ -76,6 +76,13 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     # PrintWindow, for per-window capture (lives under Storage_Xps in the metadata)
     "Win32_Storage_Xps",
+    # daemon IPC: named-pipe transport (Pipes + FileSystem for the pipe/file
+    # calls, System_IO for the OVERLAPPED param on ReadFile/WriteFile) and the
+    # console-ctrl handler for graceful shutdown
+    "Win32_System_Pipes",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Console",
 ] }
 
 [features]

@@ -266,7 +266,8 @@ pub fn record(rec: &RecCli) -> Result<()> {
     // cancelled countdown leaves no file behind
     let codec = encoder::pick(rec.encoder, rec.fps)?;
 
-    let prewarm = gpu::start_prewarm();
+    // the interactive recording target resolves through the picker overlay
+    let prewarm = gpu::start_prewarm(true);
     let mut capturer = WaylandCapturer::new()?;
     let outputs = capturer.ready_outputs();
     let warmed = prewarm.wait()?;
