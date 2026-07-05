@@ -3,8 +3,6 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
 use std::thread;
 
-#[cfg(windows)]
-use anyhow::Context;
 use anyhow::Result;
 
 use crate::capture::Capturer;
@@ -248,10 +246,14 @@ unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core
 fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
     *SHUTDOWN_TX.lock().expect("shutdown tx mutex poisoned") = Some(tx);
-    // SAFETY: console_ctrl_handler is a valid extern "system" fn; `true`
-    // registers it. it only sends on an mpsc, safe from the handler thread
-    unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), true) }
-        .context("SetConsoleCtrlHandler")?;
+    // best-effort: the handler only enables graceful Ctrl-C shutdown, which a
+    // console-less daemon (the hidden autostart) can't receive anyway. serving
+    // captures doesn't depend on it, so a failure warns rather than aborts
+    // SAFETY: console_ctrl_handler is a valid extern "system" fn; it only
+    // sends on an mpsc, safe from the handler thread
+    if let Err(e) = unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), true) } {
+        tracing::warn!("console ctrl handler not installed: {e}");
+    }
     Ok(())
 }
 

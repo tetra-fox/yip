@@ -83,6 +83,8 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Console",
+    # daemon autostart: the HKCU Run-key value
+    "Win32_System_Registry",
 ] }
 
 [features]

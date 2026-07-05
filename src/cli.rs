@@ -197,16 +197,39 @@ pub struct Cli {
     pub picker_space: CoordinateSpace,
 }
 
-/// `yip daemon` flags
+/// `yip daemon` flags. bare `yip daemon` runs the server; `install` /
+/// `uninstall` (windows) manage the logon autostart
 #[cfg(any(unix, windows))]
 #[derive(Parser, Debug)]
 pub struct DaemonCli {
+    /// install/uninstall the logon autostart; omit to run the daemon
+    #[cfg(windows)]
+    #[command(subcommand)]
+    pub action: Option<DaemonAction>,
+
+    /// internal: hide the console window. set by the autostart entry so the
+    /// logon-launched daemon doesn't leave a console sitting open
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    pub hidden: bool,
+
     /// verbosity: -v info, -vv debug, -vvv trace (default warn)
     ///
     /// applies to the daemon's own logs; clients pass their -v per
     /// request. `RUST_LOG` overrides when set
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     pub verbose: u8,
+}
+
+/// autostart management for `yip daemon`. per-user, no admin: a value under
+/// `HKCU\...\Run` that launches the daemon at logon
+#[cfg(windows)]
+#[derive(clap::Subcommand, Debug)]
+pub enum DaemonAction {
+    /// start the daemon now and register it to start at every logon
+    Install,
+    /// remove the logon autostart registration
+    Uninstall,
 }
 
 /// shell completion targets for `yip completions`. mirrors
