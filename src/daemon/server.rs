@@ -1,7 +1,10 @@
+#[cfg(unix)]
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
 use std::thread;
 
+#[cfg(windows)]
+use anyhow::Context;
 use anyhow::Result;
 
 use crate::capture::Capturer;
@@ -141,6 +144,7 @@ fn tune_allocator_for_repeating_large_buffers() {}
 
 /// write fd of the signal handler's self-pipe, installed once in
 /// [`install_shutdown_signals`] and read by the forwarder thread
+#[cfg(unix)]
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
 /// async-signal-safe handler: writes one byte to the self-pipe. the
@@ -214,7 +218,40 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
     });
     Ok(())
 }
-#[cfg(not(unix))]
+/// sender the console control handler posts `Shutdown` through. set once in
+/// [`install_shutdown_signals`] before the handler is registered
+#[cfg(windows)]
+static SHUTDOWN_TX: std::sync::Mutex<Option<Sender<DaemonMsg>>> = std::sync::Mutex::new(None);
+
+/// console control handler for Ctrl-C / console-close. runs on a
+/// windows-injected thread (not a signal context), so it can send on the
+/// mpsc directly. posts `Shutdown` so the main loop breaks and `DaemonApp`
+/// drops in order before exit; returning TRUE tells windows we handled it,
+/// so it doesn't terminate us mid-drop. the ordered drop keeps the gpu
+/// driver's atexit cleanup from running against a live device, which
+/// deadlocks on NVIDIA. see [[nvidia-prewarm-hang]]
+#[cfg(windows)]
+unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core::BOOL {
+    if let Ok(guard) = SHUTDOWN_TX.lock()
+        && let Some(tx) = guard.as_ref()
+    {
+        let _ = tx.send(DaemonMsg::Shutdown);
+    }
+    windows::core::BOOL(1)
+}
+
+#[cfg(windows)]
+fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
+    *SHUTDOWN_TX.lock().expect("shutdown tx mutex poisoned") = Some(tx);
+    // SAFETY: console_ctrl_handler is a valid extern "system" fn; `true`
+    // registers it. it only sends on an mpsc, safe from the handler thread
+    unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), true) }
+        .context("SetConsoleCtrlHandler")?;
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn install_shutdown_signals(_tx: Sender<DaemonMsg>) -> Result<()> {
     Ok(())
 }
@@ -248,8 +285,9 @@ pub fn run(verbose: u8) -> Result<()> {
 
     // run the two slow startups in parallel: wgpu prewarm and the wayland
     // capture-backend connect. the first request waits on the slower one,
-    // not the sum
-    let prewarm_h = start_prewarm();
+    // not the sum. the daemon serves any request, so build the picker
+    // pipeline up front
+    let prewarm_h = start_prewarm(true);
 
     // the capture backend re-reads its output list per request, so
     // hot-plug just works without extra wiring

@@ -27,9 +27,10 @@ pub(crate) struct Prewarmed {
     /// rebuilding
     pub(crate) stitch_resources: StitchResources,
     /// shared picker shader + render pipeline pre-built against the
-    /// prewarmed surface format, so create_picker_state skips the pipeline
-    /// build on the common linux path
-    pub(crate) picker_resources: PickerResources,
+    /// prewarmed surface format, so create_picker_state clones a handle
+    /// instead of building. `None` on the one-shot stitch paths that don't
+    /// open the picker; create_picker_state then builds it on demand
+    pub(crate) picker_resources: Option<PickerResources>,
     /// staging buffers (`MAP_READ | COPY_DST`) recycled across stitches.
     /// a repeating-shape workload (the daemon serving the same full-desktop
     /// screenshot) reuses the buffer instead of re-mmapping ~96 MB
@@ -85,7 +86,7 @@ impl StagingBufferPool {
     }
 }
 
-pub(crate) fn prewarm() -> Result<Prewarmed> {
+pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
     pollster::block_on(async {
         let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         #[cfg(target_os = "windows")]
@@ -132,11 +133,17 @@ pub(crate) fn prewarm() -> Result<Prewarmed> {
             .map_err(|e| anyhow!("request_device: {e}"))?;
         let pipeline_cache = load_pipeline_cache(&device, &adapter);
         let stitch_resources = build_stitch_resources(&device, pipeline_cache.as_ref());
-        let picker_resources = build_picker_resources(
-            &device,
-            &stitch_resources.pipeline_layout,
-            pipeline_cache.as_ref(),
-        );
+        // the picker pipeline's fragment shader dominates the pipeline build
+        // (~65ms vs ~6ms for stitch). one-shot stitch paths never use it and
+        // dx12 has no on-disk pipeline cache, so build it only when the plan
+        // will open the picker
+        let picker_resources = needs_picker.then(|| {
+            build_picker_resources(
+                &device,
+                &stitch_resources.pipeline_layout,
+                pipeline_cache.as_ref(),
+            )
+        });
         // persist after both pipelines build so the next cold start reuses
         // the cache instead of recompiling
         if let Some(cache) = pipeline_cache.as_ref() {
@@ -170,10 +177,12 @@ impl Prewarm {
 }
 
 /// spawn wgpu init on a background thread so the vulkan-loader + adapter
-/// selection overlaps with capture-backend setup
-pub fn start_prewarm() -> Prewarm {
+/// selection overlaps with capture-backend setup. `needs_picker` gates
+/// building the picker render pipeline: `true` for the picker plan and the
+/// daemon (which serves any later request), `false` for one-shot stitch
+pub fn start_prewarm(needs_picker: bool) -> Prewarm {
     Prewarm {
-        handle: std::thread::spawn(prewarm),
+        handle: std::thread::spawn(move || prewarm(needs_picker)),
     }
 }
 

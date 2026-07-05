@@ -62,6 +62,14 @@ impl CapturePlan {
     pub const fn needs_wgpu(&self) -> bool {
         !matches!(self, Self::SingleOutput { .. })
     }
+
+    /// true when this request will open the interactive overlay, so prewarm
+    /// should build the picker render pipeline. the stitch one-shot paths
+    /// (full-desktop, region) need wgpu but never the picker pipeline, so on
+    /// dx12 (no on-disk pipeline cache) they skip its shader compile
+    pub const fn needs_picker(&self) -> bool {
+        matches!(self, Self::Picker { .. })
+    }
 }
 
 /// project a rect from logical coords (`-r`, slurp/grim/wayshot units) into
