@@ -27,13 +27,6 @@ profile-build:
 check:
     cargo check
 
-# type-check against the musl target. catches musl-hostile deps before tag-push.
-# PKG_CONFIG_ALLOW_CROSS lets sctk/etc find host-installed libxkbcommon headers
-# during cross-target build script runs (only a cargo check, no actual link).
-# the env var is a no-op when host triple == target triple
-check-musl:
-    PKG_CONFIG_ALLOW_CROSS=1 cargo check --target x86_64-unknown-linux-musl --all-targets
-
 clippy:
     cargo clippy --all-targets -- -D warnings
 
@@ -44,7 +37,7 @@ fmt-check:
     cargo fmt --check
 
 # pre-merge sanity sweep. mirrors .github/workflows/ci.yml's job set. ordered cheapest-fail-first
-ci: fmt-check check clippy check-musl test
+ci: fmt-check check clippy test
 
 test:
     cargo test

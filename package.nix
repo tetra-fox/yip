@@ -11,8 +11,16 @@
   libdrm,
   ffmpeg,
   pipewire,
-}:
-rustPlatform.buildRustPackage {
+  patchelf,
+}: let
+  # the binary runs off a normal distro, not the nix store, so its ELF
+  # interpreter is reset to the distro-standard loader for the arch.
+  sysInterpreter =
+    if stdenv.hostPlatform.isAarch64
+    then "/lib/ld-linux-aarch64.so.1"
+    else "/lib64/ld-linux-x86-64.so.2";
+in
+  rustPlatform.buildRustPackage {
   pname = "yip";
   version = "0.1.0";
 
@@ -34,6 +42,7 @@ rustPlatform.buildRustPackage {
     # ffmpeg-sys-the-third generates its bindings with bindgen at build
     # time, which needs libclang plus nix-aware include paths
     rustPlatform.bindgenHook
+    patchelf
   ];
   buildInputs = [
     wayland
@@ -45,11 +54,24 @@ rustPlatform.buildRustPackage {
     pipewire
   ];
 
+  # link ffmpeg statically (via ffmpeg-the-third/static) so the binary
+  # carries it instead of asking users to install one.
+  buildFeatures = ["ffmpeg-static"];
+
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
     installShellCompletion --cmd yip \
       --bash <($out/bin/yip --completions bash) \
       --zsh <($out/bin/yip --completions zsh) \
       --fish <($out/bin/yip --completions fish)
+  '';
+
+  # point the binary at the distro loader and drop the nix RUNPATH. ffmpeg
+  # is static so it isn't NEEDED; the remaining NEEDED libs (glibc, wayland,
+  # xkbcommon, gbm, drm, libstdc++) resolve from the system on any modern
+  # wayland desktop. runs after postInstall's completion probe, which still
+  # needs the un-patched binary to execute in the build sandbox.
+  postFixup = ''
+    patchelf --set-interpreter ${sysInterpreter} --remove-rpath $out/bin/yip
   '';
 
   meta = {

@@ -26,6 +26,26 @@
             pkgs = nixpkgs.legacyPackages.${system};
           }
       );
+
+    # ffmpeg built as static archives, linked into the portable release
+    # binary so users don't need a system ffmpeg. only the encoders the
+    # recording path names get enabled (see src/rec/encoder.rs): libx265
+    # (software hevc, the always-present fallback) and nvenc, which is
+    # dlopen'd at runtime so it adds no hard NEEDED. vaapi is off for now:
+    # it would add a hard NEEDED libva.so, so a box without vaapi couldn't
+    # even start the binary. enabling it needs a static libva too, follow-up.
+    ffmpegStatic = pkgs:
+      (pkgs.ffmpeg.override {
+        withX265 = true;
+        withNvcodec = true;
+        withVaapi = false;
+      })
+      .overrideAttrs (old: {
+        configureFlags =
+          (old.configureFlags or [])
+          ++ ["--enable-static" "--pkg-config-flags=--static"];
+        dontDisableStatic = true;
+      });
   in {
     packages = forAllSystems (
       {
@@ -33,7 +53,11 @@
         system,
       }: {
         default = self.packages.${system}.yip;
-        yip = pkgs.callPackage ./package.nix {};
+        # the only build: static ffmpeg linked in, ELF interpreter reset to
+        # the distro-standard path so the binary runs off the nix store.
+        yip = pkgs.callPackage ./package.nix {
+          ffmpeg = ffmpegStatic pkgs;
+        };
       }
     );
 
@@ -42,13 +66,14 @@
         pkgs,
         system,
       }: let
-        rustToolchain = fenix.packages.${system}.combine [
-          fenix.packages.${system}.stable.defaultToolchain
-          fenix.packages.${system}.targets.x86_64-unknown-linux-musl.stable.rust-std
-        ];
+        rustToolchain = fenix.packages.${system}.stable.defaultToolchain;
       in {
         default = pkgs.mkShell {
-          inputsFrom = [self.packages.${system}.yip];
+          # dev builds link ffmpeg dynamically (fast, cached from the binary
+          # cache), so pull build inputs from a plain-ffmpeg instance. using
+          # the release package here would force a from-source static ffmpeg
+          # build just to enter the shell.
+          inputsFrom = [(pkgs.callPackage ./package.nix {})];
           packages = [
             rustToolchain
             pkgs.rust-analyzer
