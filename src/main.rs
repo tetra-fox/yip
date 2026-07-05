@@ -190,8 +190,19 @@ fn main() -> Result<()> {
     match command {
         #[cfg(feature = "rec")]
         Command::Rec(rec_cli) => rec::run(rec_cli),
-        #[cfg(any(unix, windows))]
+        #[cfg(unix)]
         Command::Daemon(d) => daemon::server::run(d.verbose),
+        #[cfg(windows)]
+        Command::Daemon(d) => match d.action {
+            Some(cli::DaemonAction::Install) => daemon::autostart::install(),
+            Some(cli::DaemonAction::Uninstall) => daemon::autostart::uninstall(),
+            None => {
+                if d.hidden {
+                    daemon::autostart::hide_console();
+                }
+                daemon::server::run(d.verbose)
+            }
+        },
         Command::Displays => {
             log::init(0);
             let mut capturer = capture::new_for_platform()?;

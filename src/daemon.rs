@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::NAME;
 use crate::cli::Cli;
 
+#[cfg(windows)]
+pub mod autostart;
 pub mod client;
 pub mod server;
 pub mod transport;
