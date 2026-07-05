@@ -37,7 +37,9 @@ pub(crate) struct Stream {
 }
 
 // a pipe handle is a kernel object usable from any thread; the daemon hands
-// each accepted stream to a worker thread
+// each accepted stream to a worker thread. the raw HANDLE isn't auto-Send,
+// which is exactly what this impl asserts is safe here
+#[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for Stream {}
 
 impl Stream {
@@ -99,7 +101,9 @@ pub(crate) struct Listener {
 }
 
 // the stored HANDLE is only touched from the accept thread that owns the
-// Listener; wrapping it lets the daemon move the Listener onto that thread
+// Listener; wrapping it lets the daemon move the Listener onto that thread.
+// the Cell<Option<HANDLE>> isn't auto-Send, which this impl asserts is safe
+#[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for Listener {}
 
 impl Listener {
@@ -214,7 +218,7 @@ pub(crate) fn listen() -> Result<Listener> {
 }
 
 /// no-op: a named pipe has no filesystem entry to remove
-pub(crate) fn cleanup() {}
+pub(crate) const fn cleanup() {}
 
 /// human-readable endpoint for log lines
 pub(crate) fn endpoint_display() -> String {
@@ -237,6 +241,6 @@ fn pipe_name_wide() -> Vec<u16> {
 /// low word of a FACILITY_WIN32 HRESULT is the original win32 error code.
 /// windows-rs wraps GetLastError as `HRESULT_FROM_WIN32`, so this recovers
 /// the code to compare against `WIN32_ERROR` constants
-fn win32_code(e: &windows::core::Error) -> u32 {
+const fn win32_code(e: &windows::core::Error) -> u32 {
     e.code().0 as u32 & 0xffff
 }
