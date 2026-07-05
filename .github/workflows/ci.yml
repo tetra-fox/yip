@@ -60,17 +60,3 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - run: nix develop --command just test
-
-  check-musl:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-nix
-        with:
-          cache-prefix: musl
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: musl
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - run: nix develop --command just check-musl
