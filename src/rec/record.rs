@@ -383,7 +383,9 @@ pub fn record(rec: &RecCli) -> Result<()> {
 
     let handles = stream.take_handles();
     let conv = FrameConverter::new(&warmed, handles, (stream.width, stream.height), crop);
-    let mut enc = encoder::open(rec.encoder, &rec.output, width, height, rec.fps, rec.audio)?;
+    // TODO(linux): default fps to the wayland output's refresh rate like the
+    // windows path does (DuplicationStream::refresh_hz); 60 until that's wired
+    let fps = rec.fps.unwrap_or(60);
     // capture starts after the countdown so no countdown-time audio
     // leaks in; from here both clocks (video ticks, audio samples)
     // count from the same start
@@ -393,9 +395,15 @@ pub fn record(rec: &RecCli) -> Result<()> {
         None
     };
 
-    let max_frames = rec
-        .duration
-        .map(|secs| i64::from(secs) * i64::from(rec.fps));
+    let params = session::RecordParams {
+        choice: rec.encoder,
+        output: rec.output.clone(),
+        width,
+        height,
+        fps,
+        audio: rec.audio,
+        max_frames: rec.duration.map(|secs| i64::from(secs) * i64::from(fps)),
+    };
     let mut source = WaylandFrameSource {
         stream,
         conv,
@@ -403,20 +411,10 @@ pub fn record(rec: &RecCli) -> Result<()> {
         target: (width, height),
     };
     source.stream.arm(0)?;
-    let (stats, result) = session::run_loop(
-        &mut source,
-        &mut enc,
-        &chrome.control,
-        &STOP,
-        audio_capture.as_ref(),
-        rec.fps,
-        max_frames,
-    );
+    let result = session::run_recording(&mut source, params, &chrome.control, &STOP, audio_capture);
 
-    // teardown order: chrome and capture session first, then finalize
-    // the file even when the loop errored, so whatever got muxed stays
-    // playable
+    // chrome teardown after the recording finalizes (run_recording owns the
+    // encoder thread and writes the trailer before returning)
     chrome.shutdown();
-    drop(source);
-    session::finalize(enc, audio_capture, &stats, result, &rec.output, rec.fps)
+    result
 }
