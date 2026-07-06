@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::cli::Cli;
 
 use super::transport;
-use super::{Request, read_response, write_msg};
+use super::{ClientMessage, read_response, write_msg};
 
 /// try to dispatch through a running daemon. `Ok(Some(exit_code))` if the
 /// daemon handled it, `Ok(None)` if no daemon is reachable (caller falls
@@ -16,8 +16,7 @@ pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
         return Ok(None);
     };
 
-    let req = Request { cli: cli.clone() };
-    write_msg(&mut stream, &req)?;
+    write_msg(&mut stream, &ClientMessage::Screenshot(cli.clone()))?;
 
     // stream the response straight to stdout so the daemon's large PNG
     // payload (`-o -`) never sits in client memory
@@ -28,4 +27,20 @@ pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
         let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
     }
     Ok(Some(resp.exit_code))
+}
+
+/// ask a running daemon to shut down (`yip daemon stop`). a no-op with a
+/// note when nothing is running, so it's safe to call unconditionally
+pub fn stop() -> Result<()> {
+    let Ok(mut stream) = transport::connect() else {
+        eprintln!("{}: no daemon running", crate::NAME);
+        return Ok(());
+    };
+    write_msg(&mut stream, &ClientMessage::Shutdown)?;
+    let stdout = std::io::stdout();
+    let resp = read_response(&mut stream, &mut stdout.lock())?;
+    if !resp.stderr.is_empty() {
+        let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
+    }
+    Ok(())
 }

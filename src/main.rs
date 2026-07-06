@@ -112,8 +112,8 @@ use image::{Destination, output_summary, write_outputs};
 // advertise the daemon subcommand only where a transport exists
 #[cfg_attr(any(unix, windows), command(after_help = concat!(
     "Run `", env!("CARGO_PKG_NAME"),
-    " daemon` to start a background server; subsequent invocations reuse \
-     its capture-backend + warmed wgpu state for faster cold start."
+    " daemon start` to launch a background server; subsequent invocations \
+     reuse its capture-backend + warmed wgpu state for faster cold start."
 )))]
 struct TopCli {
     #[command(subcommand)]
@@ -190,18 +190,25 @@ fn main() -> Result<()> {
     match command {
         #[cfg(feature = "rec")]
         Command::Rec(rec_cli) => rec::run(rec_cli),
-        #[cfg(unix)]
-        Command::Daemon(d) => daemon::server::run(d.verbose),
-        #[cfg(windows)]
+        #[cfg(any(unix, windows))]
         Command::Daemon(d) => match d.action {
-            Some(cli::DaemonAction::Install) => daemon::autostart::install(),
-            Some(cli::DaemonAction::Uninstall) => daemon::autostart::uninstall(),
-            None => {
-                if d.hidden {
+            cli::DaemonAction::Start { verbose } => daemon::start(verbose),
+            cli::DaemonAction::Serve {
+                verbose,
+                #[cfg(windows)]
+                hidden,
+            } => {
+                #[cfg(windows)]
+                if hidden {
                     daemon::autostart::hide_console();
                 }
-                daemon::server::run(d.verbose)
+                daemon::server::run(verbose)
             }
+            cli::DaemonAction::Stop => daemon::client::stop(),
+            #[cfg(windows)]
+            cli::DaemonAction::Install => daemon::autostart::install(),
+            #[cfg(windows)]
+            cli::DaemonAction::Uninstall => daemon::autostart::uninstall(),
         },
         Command::Displays => {
             log::init(0);

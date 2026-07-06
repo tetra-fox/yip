@@ -1,8 +1,8 @@
 //! ipc daemon. the server holds a long-lived capture backend and warmed
 //! wgpu state across invocations; the client forwards a parsed [`Cli`]
 //! over a [`transport`] stream and prints the daemon's stdout/stderr
-//! verbatim. start with `yip daemon`, stop with SIGTERM. clients fall
-//! back to in-process when no daemon is reachable
+//! verbatim. `yip daemon start` launches it, `yip daemon stop` tells it to
+//! exit. clients fall back to in-process when no daemon is reachable
 
 use std::io::{Read, Write};
 
@@ -18,9 +18,38 @@ pub mod client;
 pub mod server;
 pub mod transport;
 
+/// `yip daemon start`: on windows, launch the server as a hidden background
+/// process and return (symmetric with `stop`); on unix, run it in the
+/// foreground the way an init system or `&` expects
+pub fn start(verbose: u8) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = verbose; // a backgrounded daemon has no visible console to log to
+        if transport::connect().is_ok() {
+            println!("{NAME}: daemon already running");
+            return Ok(());
+        }
+        autostart::spawn_daemon()?;
+        println!("{NAME}: daemon started");
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        server::run(verbose)
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Request {
     pub cli: Cli,
+}
+
+/// what a client sends over the transport. a screenshot carries the parsed
+/// Cli; Shutdown asks the daemon to exit (`yip daemon stop`)
+#[derive(Serialize, Deserialize, Debug)]
+pub(crate) enum ClientMessage {
+    Screenshot(Cli),
+    Shutdown,
 }
 
 /// `stdout` is `Vec<u8>` so the daemon can ship raw PNG bytes back for a
