@@ -47,7 +47,10 @@ struct Uniforms {
     // dim becomes a translucent black overlay and the magnifier zooms
     // live screencopy pixels written into the texture by the backend
     freeze: u32,
-    _pad0: u32,
+    // whole-overlay fade-in, 0..1. cross-fades the picker output over the
+    // plain frozen sample so the dim + chrome ease in like a window opening.
+    // 1.0 where a compositor already animates the window (wayland)
+    fade: f32,
     _pad1: u32,
     _pad2: u32,
 };
@@ -374,8 +377,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         over = vec4<f32>(mix(base.rgb, tt.rgb, tt.a), 1.0);
     }
     let mag = magnifier_color(in.uv);
+    var result: vec4<f32>;
     if mag.a == 0.0 {
-        return over;
+        result = over;
+    } else {
+        result = vec4<f32>(mag.rgb, 1.0);
     }
-    return vec4<f32>(mag.rgb, 1.0);
+    // fade the overlay in by cross-fading over the plain frozen sample. the
+    // overlay is opaque (wgpu's transparent dx12 surface sets ALLOW_TEARING,
+    // which composition swapchains reject), but the frozen capture is the
+    // live desktop pixel-for-pixel at freeze time, so easing the dim + chrome
+    // in over it reads as the window fading in. fade is 1.0 elsewhere, where
+    // the compositor animates the window itself
+    let plain = select(result, vec4<f32>(sampled.rgb, 1.0), u.freeze == 1u);
+    return mix(plain, result, u.fade);
 }

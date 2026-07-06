@@ -37,7 +37,7 @@ use crate::capture::{OutputCapture, ToplevelInfo};
 use crate::gpu::Prewarmed;
 use crate::picker::Picked;
 use crate::picker::app::{
-    PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty, tick_tween,
+    PickerOutcome, handle_picker_input, mark_window_dirty, tick_tween, update_uniforms_and_redraw,
 };
 use crate::picker::geom::Modifiers;
 use crate::picker::input::{PickerButton, PickerInput, PickerKey};
@@ -160,15 +160,24 @@ pub(crate) fn run(
     // doesn't discard the nudged position
     picker.cursor_warp = Some(Box::new(WindowsCursorWarp));
 
-    // the overlays were created hidden so the slow setup above (texture
-    // upload, pipeline build) doesn't flash a black window. reveal each one
-    // and hand it a fresh swapchain: create_picker_state configured the
-    // surface while the window was hidden, which leaves the DXGI swapchain
-    // occluded, and only a reconfigure on the now-visible window clears it
+    // start the fade and write the fade=0 frame into the surface buffers while
+    // the overlays are still hidden, so the first thing each window presents is
+    // the frozen desktop (== the live desktop), not an empty swapchain
+    picker.fade_start = Some(std::time::Instant::now());
+    update_uniforms_and_redraw(&mut picker);
+
+    // reveal each overlay and immediately present its first frame. the overlays
+    // were created hidden so the slow setup above (upload, pipeline) doesn't
+    // show. a swapchain configured while hidden stays occluded, so reconfigure
+    // on the now-visible window, then render before moving on: the window's
+    // first composited frame is the fade=0 scene rather than a black buffer
     for (idx, &hwnd) in hwnds.iter().enumerate() {
         let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
         reconfigure_surface(&mut picker, idx);
+        render_window(&mut picker, idx)?;
     }
+    picker.dirty.clear();
+
     // pull keyboard focus to an overlay so key events (esc/arrows/space/tab)
     // arrive regardless of which monitor the pointer is over
     if let Some(&first) = hwnds.first() {
@@ -177,9 +186,6 @@ pub(crate) fn run(
             let _ = SetFocus(Some(first));
         }
     }
-    // paint the frozen scene before the first input so the overlay isn't blank
-    mark_all_dirty(&mut picker);
-    pump_dirty(&mut picker)?;
 
     let outcome = event_loop(&mut picker)?;
 
@@ -220,7 +226,7 @@ pub(crate) fn run(
 /// animation advances
 fn event_loop(picker: &mut PickerState) -> Result<PickerOutcome> {
     loop {
-        let timeout = if picker.tween_active() { 16 } else { INFINITE };
+        let timeout = if picker.animating() { 16 } else { INFINITE };
         unsafe {
             MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
@@ -236,7 +242,7 @@ fn event_loop(picker: &mut PickerState) -> Result<PickerOutcome> {
         if let Some(outcome) = drain_events(picker)? {
             return Ok(outcome);
         }
-        if picker.tween_active() {
+        if picker.animating() {
             tick_tween(picker);
         }
         pump_dirty(picker)?;

@@ -18,6 +18,10 @@ pub(super) type Corners = ((f64, f64), (f64, f64));
 /// window. 150ms with ease-out-cubic
 const TWEEN_DURATION: Duration = Duration::from_millis(150);
 
+/// how long the whole overlay takes to fade in at open (windows only; other
+/// compositors animate the window themselves). ease-out-cubic
+const FADE_DURATION: Duration = Duration::from_millis(250);
+
 /// running tween between two rects, live only in window-mode while the
 /// rect is mid-flight; cleared once it settles
 pub(super) struct Tween {
@@ -136,6 +140,9 @@ pub(crate) struct PickerState {
     pub(super) last_window_corners: Option<Corners>,
     /// active rect-slide animation, set only while a tween is in progress
     pub(super) tween: Option<Tween>,
+    /// start of the open fade-in, set by the windows backend once the overlay
+    /// is shown. `None` on platforms whose compositor animates the window
+    pub(super) fade_start: Option<Instant>,
     /// windows pending redraw; pushed from the input handler, drained
     /// between dispatches
     pub(crate) dirty: Vec<usize>,
@@ -146,6 +153,32 @@ impl PickerState {
     /// this to decide whether to schedule the next frame
     pub(crate) const fn tween_active(&self) -> bool {
         self.tween.is_some()
+    }
+
+    /// the open fade-in factor, 0..1. 1.0 (fully in) once the fade elapses or
+    /// when no fade is running
+    pub(crate) fn fade_value(&self) -> f32 {
+        let Some(start) = self.fade_start else {
+            return 1.0;
+        };
+        let elapsed = start.elapsed();
+        if elapsed >= FADE_DURATION {
+            return 1.0;
+        }
+        let t = elapsed.as_secs_f32() / FADE_DURATION.as_secs_f32();
+        // ease-out-cubic, matching the rect tween's feel
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    /// true while the open fade-in is still ramping
+    pub(crate) fn fade_active(&self) -> bool {
+        self.fade_start
+            .is_some_and(|start| start.elapsed() < FADE_DURATION)
+    }
+
+    /// true while any animation (rect tween or open fade) needs another frame
+    pub(crate) fn animating(&self) -> bool {
+        self.tween_active() || self.fade_active()
     }
 }
 
@@ -348,10 +381,11 @@ pub(super) struct Uniforms {
     // cursor in screenshot-texture pixel coords; the shader floors it to
     // the center texel and offsets per cell
     pub(super) magnifier_cursor_px: [f32; 2],
-    // 1 = frozen capture base, 0 = live desktop base. padded so the
-    // rust and wgsl struct sizes agree
+    // 1 = frozen capture base, 0 = live desktop base
     pub(super) freeze: u32,
-    pub(super) _pad: [u32; 3],
+    // whole-overlay fade-in 0..1 (windows); 1.0 elsewhere
+    pub(super) fade: f32,
+    pub(super) _pad: [u32; 2],
 }
 
 impl Uniforms {
@@ -376,7 +410,10 @@ impl Uniforms {
             magnifier_size: [0.0; 2],
             magnifier_cursor_px: [0.0; 2],
             freeze: freeze as u32,
-            _pad: [0; 3],
+            // default fully faded-in; the windows backend ramps it during the
+            // opening animation, every other path leaves it at 1.0
+            fade: 1.0,
+            _pad: [0; 2],
         }
     }
 }
@@ -604,8 +641,11 @@ pub(crate) fn create_picker_state(
             width: initial_size.0.max(1),
             height: initial_size.1.max(1),
             present_mode,
-            // the live picker's dim is a translucent overlay, which
-            // needs a non-opaque compositing mode from the compositor
+            // the live picker's dim is a translucent overlay, which needs a
+            // non-opaque compositing mode from the compositor. the frozen
+            // windows overlay stays opaque and fades via a shader cross-fade
+            // instead (wgpu's transparent dx12 path sets ALLOW_TEARING, which
+            // CreateSwapChainForComposition rejects)
             alpha_mode: if freeze {
                 surface_caps.alpha_modes[0]
             } else {
@@ -714,6 +754,7 @@ pub(crate) fn create_picker_state(
         magnifier_viewport_pixels: DEFAULT_MAGNIFIER_VIEWPORT,
         last_window_corners: None,
         tween: None,
+        fade_start: None,
         dirty: Vec::new(),
     })
 }

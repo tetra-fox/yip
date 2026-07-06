@@ -287,7 +287,7 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
 /// buffer and the frame-callback chain keeps firing; without it a
 /// sub-pixel tick that changes no uniforms would stall the animation
 pub(crate) fn tick_tween(state: &mut PickerState) {
-    if !state.tween_active() {
+    if !state.animating() {
         return;
     }
     update_uniforms_and_redraw(state);
@@ -296,10 +296,11 @@ pub(crate) fn tick_tween(state: &mut PickerState) {
     }
 }
 
-fn update_uniforms_and_redraw(state: &mut PickerState) {
+pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
     let corners = animated_corners(state);
     let cursor_vd = state.cursor_vd;
     let magnifier_viewport = state.magnifier_viewport_pixels;
+    let fade = state.fade_value();
     for i in 0..state.windows.len() {
         let win = &mut state.windows[i];
         let pixel_size = win.pixel_size();
@@ -307,6 +308,7 @@ fn update_uniforms_and_redraw(state: &mut PickerState) {
         let sel = corners.and_then(|(a, b)| local_uv_for_selection(a, b, placement));
 
         let mut uniforms = Uniforms::empty(pixel_size, state.freeze);
+        uniforms.fade = fade;
         if let Some(sel) = sel {
             uniforms.selection_min = [sel.min_uv.0, sel.min_uv.1];
             uniforms.selection_max = [sel.max_uv.0, sel.max_uv.1];
