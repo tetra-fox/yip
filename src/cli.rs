@@ -197,38 +197,48 @@ pub struct Cli {
     pub picker_space: CoordinateSpace,
 }
 
-/// `yip daemon` flags. bare `yip daemon` runs the server; `install` /
-/// `uninstall` (windows) manage the logon autostart
+/// `yip daemon <action>`: start/stop the server, or (windows) manage the
+/// logon autostart. bare `yip daemon` prints the action list
 #[cfg(any(unix, windows))]
 #[derive(Parser, Debug)]
+#[command(arg_required_else_help = true)]
 pub struct DaemonCli {
-    /// install/uninstall the logon autostart; omit to run the daemon
-    #[cfg(windows)]
     #[command(subcommand)]
-    pub action: Option<DaemonAction>,
-
-    /// internal: hide the console window. set by the autostart entry so the
-    /// logon-launched daemon doesn't leave a console sitting open
-    #[cfg(windows)]
-    #[arg(long, hide = true)]
-    pub hidden: bool,
-
-    /// verbosity: -v info, -vv debug, -vvv trace (default warn)
-    ///
-    /// applies to the daemon's own logs; clients pass their -v per
-    /// request. `RUST_LOG` overrides when set
-    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
-    pub verbose: u8,
+    pub action: DaemonAction,
 }
 
-/// autostart management for `yip daemon`. per-user, no admin: a value under
-/// `HKCU\...\Run` that launches the daemon at logon
-#[cfg(windows)]
+/// daemon actions. `start`/`stop` are the control commands; `serve` is the
+/// server loop `start` launches (hidden); `install`/`uninstall` are the
+/// windows-only logon autostart
+#[cfg(any(unix, windows))]
 #[derive(clap::Subcommand, Debug)]
 pub enum DaemonAction {
-    /// start the daemon now and register it to start at every logon
+    /// start the daemon (backgrounds it on windows, foreground on unix)
+    ///
+    /// the daemon holds the warmed capture backend + gpu state, so captures
+    /// and hotkeys skip the cold-start prewarm
+    Start {
+        /// verbosity: -v info, -vv debug, -vvv trace (default warn)
+        #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+        verbose: u8,
+    },
+    /// internal: run the server loop in the foreground (what `start` launches)
+    #[command(hide = true)]
+    Serve {
+        #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+        verbose: u8,
+        /// hide the console window; the logon autostart entry sets this
+        #[cfg(windows)]
+        #[arg(long)]
+        hidden: bool,
+    },
+    /// stop the running daemon
+    Stop,
+    /// (windows) start the daemon now and register it to run at every logon
+    #[cfg(windows)]
     Install,
-    /// remove the logon autostart registration
+    /// (windows) remove the logon autostart registration
+    #[cfg(windows)]
     Uninstall,
 }
 

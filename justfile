@@ -62,7 +62,7 @@ pick-debug:
 
 # start the daemon in the foreground (Ctrl-C to stop)
 daemon:
-    cargo run -- daemon
+    cargo run -- daemon start
 
 # kill any running daemon
 daemon-kill:

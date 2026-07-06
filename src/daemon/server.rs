@@ -11,7 +11,7 @@ use crate::image::{Destination, Picture, output_summary, write_outputs};
 
 use super::transport;
 
-use super::{Request, Response, read_msg, write_response};
+use super::{ClientMessage, Request, Response, read_msg, write_response};
 
 /// cross-thread messages into the daemon main loop
 enum DaemonMsg {
@@ -242,7 +242,10 @@ unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core
     windows::core::BOOL(1)
 }
 
+// returns Result to match the unix version's signature at the shared `?`
+// call site, even though registering the handler is now best-effort
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
     *SHUTDOWN_TX.lock().expect("shutdown tx mutex poisoned") = Some(tx);
@@ -346,26 +349,43 @@ pub fn run(verbose: u8) -> Result<()> {
 }
 
 fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) {
-    let req: Request = match read_msg(&mut stream) {
-        Ok(r) => r,
+    let msg: ClientMessage = match read_msg(&mut stream) {
+        Ok(m) => m,
         Err(e) => {
             let _ = write_response(&mut stream, &Response::err(format!("read request: {e}")));
             return;
         }
     };
-    let (resp_tx, resp_rx) = sync_channel::<Response>(1);
-    if tx
-        .send(DaemonMsg::Request {
-            req,
-            respond: resp_tx,
-        })
-        .is_err()
-    {
-        let _ = write_response(&mut stream, &Response::err("daemon shutting down"));
-        return;
+    match msg {
+        // `yip daemon stop`: wake the main loop so it drops the app in order
+        // and exits, and ack the client so it knows the daemon is going down
+        ClientMessage::Shutdown => {
+            let _ = tx.send(DaemonMsg::Shutdown);
+            let _ = write_response(
+                &mut stream,
+                &Response {
+                    exit_code: 0,
+                    stdout: Vec::new(),
+                    stderr: format!("{}: daemon stopped\n", crate::NAME),
+                },
+            );
+        }
+        ClientMessage::Screenshot(cli) => {
+            let (resp_tx, resp_rx) = sync_channel::<Response>(1);
+            if tx
+                .send(DaemonMsg::Request {
+                    req: Request { cli },
+                    respond: resp_tx,
+                })
+                .is_err()
+            {
+                let _ = write_response(&mut stream, &Response::err("daemon shutting down"));
+                return;
+            }
+            let resp = resp_rx
+                .recv()
+                .unwrap_or_else(|_| Response::err("daemon dropped response"));
+            let _ = write_response(&mut stream, &resp);
+        }
     }
-    let resp = resp_rx
-        .recv()
-        .unwrap_or_else(|_| Response::err("daemon dropped response"));
-    let _ = write_response(&mut stream, &resp);
 }

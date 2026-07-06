@@ -25,7 +25,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// start it now
 pub fn install() -> Result<()> {
     let exe = std::env::current_exe().context("locate the yip executable")?;
-    let command = format!("\"{}\" daemon --hidden", exe.display());
+    // the logon entry runs the server loop directly; explorer can't pass
+    // CREATE_NO_WINDOW, so --hidden hides the console it gets
+    let command = format!("\"{}\" daemon serve --hidden", exe.display());
     let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
     let name = value_name();
 
@@ -47,12 +49,7 @@ pub fn install() -> Result<()> {
 
     let started = super::transport::connect().is_err();
     if started {
-        // SAFETY of the flag: CREATE_NO_WINDOW is a documented creation flag
-        std::process::Command::new(&exe)
-            .arg("daemon")
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .context("start the daemon")?;
+        spawn_daemon()?;
     }
 
     println!(
@@ -63,6 +60,20 @@ pub fn install() -> Result<()> {
             " (already running)"
         }
     );
+    Ok(())
+}
+
+/// spawn the daemon server as a hidden background process (no console
+/// window). shared by `yip daemon start` and `install`
+pub(super) fn spawn_daemon() -> Result<()> {
+    let exe = std::env::current_exe().context("locate the yip executable")?;
+    // SAFETY of the flag: CREATE_NO_WINDOW is a documented creation flag
+    std::process::Command::new(&exe)
+        .arg("daemon")
+        .arg("serve")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .context("start the daemon")?;
     Ok(())
 }
 
@@ -77,8 +88,9 @@ pub fn uninstall() -> Result<()> {
         bail!("remove autostart registry value (error {})", status.0);
     }
     println!(
-        "autostart disabled. a running daemon keeps running until you stop it \
-         (Task Manager) or log out"
+        "autostart disabled. a running daemon keeps running; `{} daemon stop` \
+         ends it, otherwise it just won't return at the next logon",
+        crate::NAME
     );
     Ok(())
 }
