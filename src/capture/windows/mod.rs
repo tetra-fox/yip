@@ -11,6 +11,7 @@ use crate::capture::{
     Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, ToplevelInfo, WindowHandles,
 };
 
+mod cursor;
 mod dda;
 mod dpi;
 mod monitor;
@@ -20,6 +21,7 @@ mod window;
 /// matching `capture_outputs`
 struct PendingCapture {
     ids: Vec<u64>,
+    include_cursor: bool,
     handle: std::thread::JoinHandle<Result<Vec<OutputCapture>>>,
 }
 
@@ -38,13 +40,18 @@ impl WindowsCapturer {
     }
 }
 
-/// capture every listed output to shm through one DDA duplicator
-fn capture_all(outputs: &[OutputInfo]) -> Result<Vec<OutputCapture>> {
+/// capture every listed output to shm through one DDA duplicator, drawing the
+/// OS cursor onto the monitor it sits over when `include_cursor` is set (DDA
+/// itself omits the cursor)
+fn capture_all(outputs: &[OutputInfo], include_cursor: bool) -> Result<Vec<OutputCapture>> {
     let dupl = dda::Duplicator::new()?;
     outputs
         .iter()
         .map(|info| {
-            let frame = dupl.capture(info.id)?;
+            let mut frame = dupl.capture(info.id)?;
+            if include_cursor {
+                cursor::composite(&mut frame, info);
+            }
             Ok(OutputCapture::from_shm_frame(info, frame))
         })
         .collect()
@@ -55,14 +62,15 @@ impl Capturer for WindowsCapturer {
         monitor::enumerate()
     }
 
-    fn start_background_capture(&mut self, outputs: &[OutputInfo]) {
+    fn start_background_capture(&mut self, outputs: &[OutputInfo], include_cursor: bool) {
         let owned = outputs.to_vec();
         let ids = owned.iter().map(|o| o.id).collect();
         // the DDA path is d3d11 + cpu readback, independent of wgpu, so it can
         // run while the prewarm builds the d3d12 device and pipelines
         self.pending = Some(PendingCapture {
             ids,
-            handle: std::thread::spawn(move || capture_all(&owned)),
+            include_cursor,
+            handle: std::thread::spawn(move || capture_all(&owned, include_cursor)),
         });
     }
 
@@ -72,7 +80,9 @@ impl Capturer for WindowsCapturer {
         // include_cursor has no effect yet
         let request_ids: Vec<u64> = request.outputs.iter().map(|o| o.id).collect();
         if let Some(p) = self.pending.take() {
-            if p.ids == request_ids {
+            // the prefetch is reusable only if it captured the same outputs and
+            // made the same cursor choice
+            if p.ids == request_ids && p.include_cursor == request.include_cursor {
                 return p
                     .handle
                     .join()
@@ -81,7 +91,7 @@ impl Capturer for WindowsCapturer {
             // request differs from the prefetch; its result is dropped and we
             // capture fresh below
         }
-        capture_all(request.outputs)
+        capture_all(request.outputs, request.include_cursor)
     }
 
     fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo> {

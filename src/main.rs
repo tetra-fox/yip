@@ -313,7 +313,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     // prewarm runs on its own thread; overlap the capture with it. no-op on
     // wayland (its capture needs the warmed gpu), a background DDA grab on windows
     if prewarm.is_some() {
-        capturer.start_background_capture(&outputs);
+        capturer.start_background_capture(&outputs, cli.include_cursor);
     }
     let warmed = prewarm.map(gpu::Prewarm::wait).transpose()?;
     #[cfg(yip_prof)]
