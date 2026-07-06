@@ -1,0 +1,127 @@
+//! optional cursor compositing for screenshots. DXGI Desktop Duplication
+//! omits the OS cursor, so with `--cursor` we draw the current cursor onto
+//! the monitor it sits over. GetCursorInfo gives the live position + handle,
+//! which is reliable for a single grab (unlike the frame-tied DDA pointer
+//! info), and DrawIconEx renders every cursor format (monochrome, color,
+//! masked) alpha-blended over the captured pixels
+
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, HGDIOBJ, SelectObject,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HICON, ICONINFO,
+};
+
+use crate::capture::OutputInfo;
+use crate::image::Picture;
+
+/// draw the OS cursor into `pic` if it sits over the monitor `info` describes.
+/// no-op when the cursor is hidden or over another monitor. windows keeps
+/// logical == physical (per-monitor-v2 dpi), so the monitor origin is
+/// `logical_x/y` and one capture-buffer pixel is one virtual-desktop pixel
+pub fn composite(pic: &mut Picture, info: &OutputInfo) {
+    let mut ci = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: ci is a valid out-param with cbSize set
+    if unsafe { GetCursorInfo(&mut ci) }.is_err()
+        || ci.flags.0 & CURSOR_SHOWING.0 == 0
+        || ci.hCursor.is_invalid()
+    {
+        return;
+    }
+
+    let (w, h) = (pic.width as i32, pic.height as i32);
+    // cursor position in this monitor's capture-buffer pixels
+    let rel_x = ci.ptScreenPos.x - info.logical_x;
+    let rel_y = ci.ptScreenPos.y - info.logical_y;
+    // reject cursors well outside this monitor; a cursor straddling the edge
+    // still draws its visible part, so keep a cursor-sized margin
+    const MARGIN: i32 = 128;
+    if rel_x < -MARGIN || rel_y < -MARGIN || rel_x >= w + MARGIN || rel_y >= h + MARGIN {
+        return;
+    }
+
+    // DrawIconEx positions the icon's top-left; the cursor's hotspot is what
+    // sits at the reported position, so offset back by it. GetIconInfo also
+    // allocates the mask/color bitmaps, freed right after
+    let mut ii = ICONINFO::default();
+    // SAFETY: hCursor is live; ii is a valid out-param
+    if unsafe { GetIconInfo(HICON(ci.hCursor.0), &mut ii) }.is_err() {
+        return;
+    }
+    let draw_x = rel_x - ii.xHotspot as i32;
+    let draw_y = rel_y - ii.yHotspot as i32;
+    // SAFETY: these bitmaps came from GetIconInfo and are ours to free. a
+    // monochrome cursor has no color bitmap
+    unsafe {
+        let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+        if !ii.hbmColor.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
+        }
+    }
+
+    // DrawIconEx needs a GDI DC holding the background to blend over, so
+    // round-trip the capture through a DIB
+    // SAFETY: None yields a screen-compatible memory DC
+    let dc = unsafe { CreateCompatibleDC(None) };
+    if dc.0.is_null() {
+        return;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            // negative height selects top-down rows, matching our rgba layout
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0 as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: bmi describes a valid top-down 32bpp DIB; bits receives the
+    // pixel pointer owned by the returned bitmap
+    let hbmp = match unsafe { CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
+    {
+        Ok(h) if !bits.is_null() => h,
+        _ => {
+            // SAFETY: dc is a DC we created
+            let _ = unsafe { DeleteDC(dc) };
+            return;
+        }
+    };
+    // SAFETY: hbmp is a valid bitmap selected into our dc
+    let old = unsafe { SelectObject(dc, HGDIOBJ(hbmp.0)) };
+
+    // SAFETY: the DIB holds w*h top-down 32-bit pixels
+    let dib = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize) };
+    // load the capture into the DIB, reordering our RGBA to the DIB's BGRA
+    for (d, s) in dib.chunks_exact_mut(4).zip(pic.rgba.chunks_exact(4)) {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+        d[3] = s[3];
+    }
+    // SAFETY: dc has the DIB selected; hCursor is a live cursor. 0 sizes draw
+    // the cursor at its native dimensions
+    let _ = unsafe { DrawIconEx(dc, draw_x, draw_y, HICON(ci.hCursor.0), 0, 0, 0, None, DI_NORMAL) };
+    // read the composited pixels back, reordering BGRA to our RGBA
+    for (s, d) in dib.chunks_exact(4).zip(pic.rgba.chunks_exact_mut(4)) {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+        d[3] = s[3];
+    }
+
+    // SAFETY: restore the DC and free what we created
+    unsafe {
+        SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        let _ = DeleteDC(dc);
+    }
+}
