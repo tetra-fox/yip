@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use anyhow::bail;
 use clap::Parser;
 
@@ -20,6 +20,8 @@ pub(crate) mod encoder;
 mod frames;
 #[cfg(target_os = "linux")]
 mod record;
+#[cfg(windows)]
+mod record_windows;
 mod session;
 mod source;
 #[cfg(target_os = "linux")]
@@ -88,11 +90,12 @@ pub struct RecCli {
 
     /// frames per second (constant frame rate)
     ///
-    /// output PTS is synthetic from the frame index; when the compositor
-    /// delivers no new frame for a tick, the previous frame repeats.
-    /// hardware encoders compress repeats to near-zero bitrate
-    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=240))]
-    pub fps: u32,
+    /// defaults to the recorded display's refresh rate. output PTS is synthetic
+    /// from the frame index; when the source delivers no new frame for a tick
+    /// the previous frame repeats, which hardware encoders compress to near-zero
+    /// bitrate
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=240))]
+    pub fps: Option<u32>,
 
     /// which encoder to use
     #[arg(long, value_enum, default_value_t = EncoderChoice::Auto)]
@@ -188,7 +191,11 @@ pub fn run(mut rec: RecCli) -> Result<()> {
     {
         record::record(&rec)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        record_windows::record(&rec)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         bail!("recording is not implemented on this platform yet");
     }

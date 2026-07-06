@@ -36,7 +36,7 @@ impl AudioCapture {
     /// blocks until the backend is connected so a broken audio stack
     /// fails the recording up front instead of producing a silent track
     pub fn desktop() -> Result<Self> {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
         #[cfg(target_os = "linux")]
         {
             let backend = pipewire::start(tx)?;

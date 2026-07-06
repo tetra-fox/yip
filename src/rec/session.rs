@@ -1,22 +1,33 @@
-//! the platform-neutral half of a recording: the countdown, the CFR
-//! pacing loop, and the finalize policy. platform fronts (record.rs on
-//! linux, a windows sibling later) construct the capture source, the
-//! chrome, and the stop signal, then hand everything here. this file
-//! is the part that must never fork per platform: the loop encodes
-//! hard-won invariants (wall-clock pacing, repeat-frame catch-up,
-//! convert-inside-the-pump) that took shipped bugs to learn
+//! the platform-neutral half of a recording: the countdown, and the
+//! producer/consumer loop that keeps capture at the display's refresh rate.
+//! platform fronts (record.rs on linux, record_windows.rs on windows)
+//! construct the capture source, the stop signal, and the encoder params,
+//! then hand everything here. this file is the part that must never fork per
+//! platform: it encodes the hard-won invariants (wall-clock pacing,
+//! repeat-frame catch-up, finalize policy).
 //!
-//! [`UiControl`] lives here rather than in the chrome because the loop
-//! consumes it; a platform without chrome still shares the flags
+//! the loop is two threads joined by a bounded frame pool. a capture producer
+//! runs the source on this thread, converting each present into a pooled
+//! buffer and handing it off; an encoder-pacer thread owns the ffmpeg encoder,
+//! paces itself to the wall clock, and encodes the newest handed-off frame
+//! each tick (repeating the last when none arrived). decoupling encode from
+//! capture is what lets capture hit the refresh rate: neither waits on the
+//! other, so a tick is capture-wait *or* encode, not their sum.
+//!
+//! [`UiControl`] lives here rather than in the chrome because both threads
+//! consume it; a platform without chrome still shares the flags
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
+use super::EncoderChoice;
 use super::audio::AudioCapture;
-use super::encoder::Encoder;
+use super::encoder;
 use super::source::FrameSource;
 
 pub const PHASE_COUNTDOWN: u8 = 0;
@@ -61,7 +72,7 @@ pub fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) -> Resu
             eprintln!("{left}...");
             next_print = left.saturating_sub(1);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(100));
         if hard_stop.load(Ordering::Acquire)
             || control.cancel.load(Ordering::Acquire)
             || control.abort.load(Ordering::Acquire)
@@ -71,116 +82,229 @@ pub fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) -> Resu
     }
 }
 
-pub struct LoopStats {
-    pub aborted: bool,
-    pub captured: u64,
+/// how the encoder-pacer thread opens the encoder (which it owns, so ffmpeg's
+/// non-Send context never crosses a thread boundary) and when to stop
+pub struct RecordParams {
+    pub choice: EncoderChoice,
+    pub output: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub audio: bool,
+    /// stop after this many encoded frames (a `--duration` limit), or run
+    /// until a stop signal
+    pub max_frames: Option<i64>,
 }
 
-/// the CFR recording loop. pacing comes from the wall clock, not the
-/// loop count: a consumer running slower than the frame rate (debug
-/// builds, load spikes) repeats the newest frame for every missed tick
-/// so the output stays realtime instead of becoming a timelapse.
-/// repeats cost the encoder almost nothing
-pub fn run_loop(
+/// how many pooled frame buffers cycle between the producer and the encoder.
+/// enough to smooth a little jitter without a large uncompressed backlog (each
+/// is width*height*4, ~33 MB at 4k)
+const POOL_FRAMES: usize = 4;
+
+/// run a recording to completion. the capture producer runs `source` on this
+/// thread; an encoder-pacer thread owns the encoder and finalizes the file.
+/// returns the encoder thread's result (the file is written, or the failure
+/// that stopped it)
+pub fn run_recording(
     source: &mut dyn FrameSource,
-    enc: &mut Encoder,
+    params: RecordParams,
     control: &UiControl,
     hard_stop: &AtomicBool,
+    audio: Option<AudioCapture>,
+) -> Result<()> {
+    let frame_bytes = params.width as usize * params.height as usize * 4;
+    let (frame_tx, frame_rx) = channel::<Vec<u8>>();
+    let (pool_tx, pool_rx) = channel::<Vec<u8>>();
+    let (audio_tx, audio_rx) = channel::<Vec<f32>>();
+    // prime the pool, then move the only remaining pool sender into the encoder
+    // thread. when that thread exits (stop or max_frames) its sender drops, so
+    // the producer's `pool_rx.recv()` errors and the producer stops too
+    for _ in 0..POOL_FRAMES {
+        let _ = pool_tx.send(vec![0u8; frame_bytes]);
+    }
+    let captured = AtomicU64::new(0);
+    let audio_wanted = audio.is_some();
+
+    thread::scope(|s| -> Result<()> {
+        let enc = s.spawn(|| {
+            encode_loop(
+                &params,
+                frame_rx,
+                pool_tx,
+                audio_rx,
+                audio_wanted,
+                control,
+                hard_stop,
+                &captured,
+            )
+        });
+        capture_produce(
+            source,
+            &frame_tx,
+            &pool_rx,
+            audio.as_ref(),
+            &audio_tx,
+            control,
+            hard_stop,
+            &captured,
+        );
+        // producer stopped; drop the frame sender so a blocked encoder recv
+        // wakes, then join and surface its result
+        drop(frame_tx);
+        drop(audio_tx);
+        enc.join().map_err(|_| anyhow!("encoder thread panicked"))?
+    })
+}
+
+/// the capture producer: convert each present into a pooled buffer and hand it
+/// to the encoder. runs unpaced (the source's `next_frame` blocks for the next
+/// present) so the per-frame convert + copy never lands on the encoder's
+/// pacing path. exits on a stop flag or when the encoder drops the pool
+fn capture_produce(
+    source: &mut dyn FrameSource,
+    frame_tx: &Sender<Vec<u8>>,
+    pool_rx: &Receiver<Vec<u8>>,
     audio: Option<&AudioCapture>,
-    fps: u32,
-    max_frames: Option<i64>,
-) -> (LoopStats, Result<()>) {
-    let frame_dur = Duration::from_secs_f64(1.0 / f64::from(fps));
+    audio_tx: &Sender<Vec<f32>>,
+    control: &UiControl,
+    hard_stop: &AtomicBool,
+    captured: &AtomicU64,
+) {
+    loop {
+        if hard_stop.load(Ordering::Acquire)
+            || control.stop.load(Ordering::Acquire)
+            || control.abort.load(Ordering::Acquire)
+        {
+            return;
+        }
+        // forward whatever audio arrived; the encoder muxes it
+        if let Some(cap) = audio {
+            while let Ok(chunk) = cap.rx.try_recv() {
+                let _ = audio_tx.send(chunk);
+            }
+        }
+        // wait up to 100 ms for the next present, so a stop is noticed promptly
+        // on a static screen
+        let deadline = Instant::now() + Duration::from_millis(100);
+        match source.next_frame(deadline) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                tracing::error!("capture stopped: {e:#}");
+                return;
+            }
+        }
+        // a free buffer to hand off; recv errors once the encoder exits and
+        // drops the pool sender, which is how max_frames stops the producer
+        let mut buf = match pool_rx.recv() {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+        let rgba = source.rgba();
+        buf.clear();
+        buf.extend_from_slice(rgba);
+        if frame_tx.send(buf).is_err() {
+            return;
+        }
+        // Relaxed: only read once, at finalize, after the threads join
+        captured.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// the encoder-pacer: own the encoder, CFR-pace to the wall clock, and encode
+/// the newest handed-off frame each tick (repeating the last when none
+/// arrived). the wall-clock `due` count keeps the output realtime instead of a
+/// timelapse when encode falls behind. finalizes the file before returning
+#[allow(clippy::too_many_arguments)]
+fn encode_loop(
+    params: &RecordParams,
+    frame_rx: Receiver<Vec<u8>>,
+    pool_tx: Sender<Vec<u8>>,
+    audio_rx: Receiver<Vec<f32>>,
+    audio_wanted: bool,
+    control: &UiControl,
+    hard_stop: &AtomicBool,
+    captured: &AtomicU64,
+) -> Result<()> {
+    let mut enc = encoder::open(
+        params.choice,
+        &params.output,
+        params.width,
+        params.height,
+        params.fps,
+        audio_wanted,
+    )?;
+
+    let frame_dur = Duration::from_secs_f64(1.0 / f64::from(params.fps));
     let start = Instant::now();
-    let mut has_frame = false;
-    let mut ticks: u64 = 0;
-    let mut captured: u64 = 0;
+    let mut current: Option<Vec<u8>> = None;
     let mut aborted = false;
 
-    let result = (|| -> Result<()> {
+    let loop_result = (|| -> Result<()> {
         loop {
             if hard_stop.load(Ordering::Acquire) || control.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
             if control.abort.load(Ordering::Acquire) {
-                // finalize even on abort so the file has a valid trailer
-                // for the moment before the unlink; a failed unlink then
-                // leaves a playable partial instead of a corrupt one
+                // finalize even on abort so the file has a valid trailer for the
+                // moment before the unlink; a failed unlink then leaves a
+                // playable partial instead of a corrupt one
                 aborted = true;
                 return Ok(());
             }
-            if let Some(max) = max_frames
+            if let Some(max) = params.max_frames
                 && enc.frames_pushed() >= max
             {
                 return Ok(());
             }
-            let deadline = start + frame_dur.mul_f64((ticks + 1) as f64);
-            // pump the capture until the tick, converting every frame as
-            // it lands: the capture cadence follows the compositor's
-            // rate, not the encode-tick rate
-            let converted = source.pump(deadline)?;
-            captured += u64::from(converted);
-            has_frame |= converted > 0;
-            ticks += 1;
-            // nothing captured yet (the compositor hasn't produced the
-            // first frame): skip the tick rather than encode garbage
-            if !has_frame {
-                continue;
-            }
-            enc.push_rgba(source.rgba())?;
-            let due = (start.elapsed().as_secs_f64() * f64::from(fps)).floor() as i64 + 1;
-            let due = match max_frames {
-                Some(max) => due.min(max),
-                None => due,
-            };
-            while enc.frames_pushed() < due {
-                enc.push_rgba(source.rgba())?;
-            }
-            ticks = ticks.max(enc.frames_pushed() as u64);
-            // interleave whatever audio arrived during this tick
-            if let Some(cap) = audio {
-                while let Ok(chunk) = cap.rx.try_recv() {
-                    enc.push_audio(&chunk)?;
+            // take the newest handed-off frame, recycling the previous one and
+            // any older ones still queued
+            while let Ok(buf) = frame_rx.try_recv() {
+                if let Some(old) = current.replace(buf) {
+                    let _ = pool_tx.send(old);
                 }
+            }
+            // interleave whatever audio arrived this tick
+            while let Ok(chunk) = audio_rx.try_recv() {
+                enc.push_audio(&chunk)?;
+            }
+            // encode up to the frame count the wall clock says should exist by
+            // now, repeating `current` for missed ticks. repeats compress to
+            // near-zero bitrate. nothing to encode until the first frame lands
+            if let Some(buf) = current.as_deref() {
+                let due = (start.elapsed().as_secs_f64() * f64::from(params.fps)).floor() as i64 + 1;
+                let due = params.max_frames.map_or(due, |max| due.min(max));
+                while enc.frames_pushed() < due {
+                    enc.push_rgba(buf)?;
+                }
+            }
+            // sleep to the next frame boundary; if we're behind, loop straight
+            // back to catch up
+            let next = start + frame_dur.mul_f64(enc.frames_pushed().max(1) as f64);
+            let now = Instant::now();
+            if next > now {
+                thread::sleep((next - now).min(frame_dur));
             }
         }
     })();
 
-    (LoopStats { aborted, captured }, result)
-}
-
-/// flush the trailing audio, finalize the file, and report. the
-/// finalize-even-on-error policy lives here: whatever got muxed stays
-/// playable, and an abort unlinks only after the trailer is written
-pub fn finalize(
-    mut enc: Encoder,
-    audio: Option<AudioCapture>,
-    stats: &LoopStats,
-    loop_result: Result<()>,
-    output: &Path,
-    fps: u32,
-) -> Result<()> {
-    if let Some(cap) = audio {
-        let chunks: Vec<_> = cap.rx.try_iter().collect();
-        cap.stop();
-        for chunk in chunks {
-            // an error here shouldn't stop finalization; the video is
-            // still worth the trailer
-            if let Err(e) = enc.push_audio(&chunk) {
-                tracing::warn!("flushing trailing audio: {e:#}");
-                break;
-            }
+    // drain any audio the producer forwarded before stopping
+    while let Ok(chunk) = audio_rx.try_recv() {
+        if let Err(e) = enc.push_audio(&chunk) {
+            tracing::warn!("flushing trailing audio: {e:#}");
+            break;
         }
     }
+
     let frames = enc.frames_pushed();
-    // the opened encoder is the authority on what actually ran
     let codec = enc.codec;
     let finalize = enc.finish();
+    let output = &params.output;
     match (loop_result, finalize) {
-        (Ok(()), Ok(())) if stats.aborted => {
-            // stdout can't be unlinked; the trailer is written and the
-            // consumer decides what to do with the bytes
-            if output != Path::new(crate::cli::STDOUT_SENTINEL) {
+        (Ok(()), Ok(())) if aborted => {
+            // stdout can't be unlinked; the trailer is written and the consumer
+            // decides what to do with the bytes
+            if output.as_os_str() != crate::cli::STDOUT_SENTINEL {
                 std::fs::remove_file(output)
                     .with_context(|| format!("deleting {} after abort", output.display()))?;
             }
@@ -188,14 +312,14 @@ pub fn finalize(
             Ok(())
         }
         (Ok(()), Ok(())) => {
-            let secs = frames as f64 / f64::from(fps);
-            // captured vs encoded tells the effective capture rate: a
-            // static screen legitimately captures few, and a big gap on
-            // busy content means the machine can't keep up
+            let secs = frames as f64 / f64::from(params.fps);
+            // captured vs encoded tells the effective capture rate: a static
+            // screen legitimately captures few, and a big gap on busy content
+            // means the machine can't keep up
             eprintln!(
                 "wrote {} ({frames} frames / {} captured, {secs:.1}s, {codec})",
                 output.display(),
-                stats.captured,
+                captured.load(Ordering::Relaxed),
             );
             Ok(())
         }

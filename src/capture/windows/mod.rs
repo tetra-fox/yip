@@ -17,6 +17,10 @@ mod dpi;
 mod monitor;
 mod window;
 
+// the continuous duplication stream backs the recording frame source
+#[cfg(feature = "rec")]
+pub use dda::DuplicationStream;
+
 /// an in-flight [`WindowsCapturer::start_background_capture`], joined by the
 /// matching `capture_outputs`
 struct PendingCapture {

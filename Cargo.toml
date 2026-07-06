@@ -9,6 +9,8 @@ edition = "2024"
 raw-window-handle = "0.6"
 mtpng = { version = "0.4", default-features = false, features = ["zlib-rs", "crc32fast"] }
 anyhow = "1"
+# EAGAIN for the encoder drain (all platforms) + unix signal/syscall glue (linux)
+libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 clap_complete_nushell = "4"
@@ -46,7 +48,6 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-hyprland = { version = "1", features = ["client"] }
 smithay-client-toolkit = "0.20"
 memmap2 = "0.9"
-libc = "0.2"
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 drm-fourcc = "2"
 ash = "0.38"
