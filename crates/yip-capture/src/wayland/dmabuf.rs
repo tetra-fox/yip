@@ -16,11 +16,13 @@ use wayland_client::{
   protocol::{wl_buffer, wl_output},
 };
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
-use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+  zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
 
 use crate::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
 
-use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
+use super::{Bindings, CaptureSession, State};
 
 /// per-output result of a successful dmabuf capture: the dmabuf handle
 /// plus the frame's transform, so the picker can flip y-inverted captures
@@ -31,47 +33,22 @@ pub(crate) struct DmabufCapture {
 }
 
 impl Bindings {
-  /// whether the compositor exposed linux-dmabuf-v1 at setup. callers
-  /// check this before trying `capture_outputs_dmabuf`
-  pub(crate) const fn dmabuf_available(&self) -> bool {
-    self.linux_dmabuf.is_some()
-  }
-
-  /// capture every output into a freshly-allocated dmabuf. all-or-
-  /// nothing: if any output lacks dmabuf or any gbm allocation fails,
-  /// returns `Ok(None)` so the caller falls back to
-  /// [`Self::capture_outputs_shm`]. protocol/dispatch errors propagate
-  /// as `Err`.
+  /// run the negotiation, allocation and capture loop against a list of
+  /// already-opened sessions, each into a freshly-allocated dmabuf.
+  /// all-or-nothing: if any session lacks dmabuf or any gbm allocation
+  /// fails, returns `Ok(None)` so the caller falls back to shm.
+  /// protocol/dispatch errors propagate as `Err`.
   ///
   /// `driver_modifiers` queries the driver's supported modifiers for a
   /// fourcc, passed in as a closure so the capture trait stays decoupled
-  /// from wgpu
-  pub(crate) fn capture_outputs_dmabuf(
-    &self,
-    ext: &ExtCapture,
-    outputs: &[WaylandOutput],
-    event_queue: &mut EventQueue<State>,
-    state: &mut State,
-    driver_modifiers: &dyn Fn(u32) -> Vec<u64>,
-    include_cursor: bool,
-  ) -> Result<Option<Vec<DmabufCapture>>> {
-    if self.linux_dmabuf.is_none() {
-      return Ok(None);
-    }
-    let opts = cursor_opts(include_cursor);
-    let sessions = ext.open_output_sessions(outputs, opts, &self.qh, state);
-    self.drive_dmabuf_capture(sessions, event_queue, state, driver_modifiers)
-  }
-
-  /// run the negotiation, allocation and capture loop against a list of
-  /// already-opened sessions. caller must ensure `self.linux_dmabuf` is
-  /// `Some` first.
+  /// from wgpu.
   ///
   /// teardown runs on every exit path (success, shm fallback, error):
   /// the daemon reuses this connection and the session ids, so leaked
   /// proxies from a failed attempt would poison later requests
   pub(super) fn drive_dmabuf_capture(
     &self,
+    linux_dmabuf: &ZwpLinuxDmabufV1,
     sessions: Vec<CaptureSession>,
     event_queue: &mut EventQueue<State>,
     state: &mut State,
@@ -81,6 +58,7 @@ impl Bindings {
     // whose proxies the teardown below destroys
     let mut per_capture: Vec<PerDmabufCapture> = Vec::with_capacity(sessions.len());
     let result = self.dmabuf_capture_inner(
+      linux_dmabuf,
       &sessions,
       event_queue,
       state,
@@ -113,17 +91,13 @@ impl Bindings {
   /// caller's job either way
   fn dmabuf_capture_inner(
     &self,
+    linux_dmabuf: &ZwpLinuxDmabufV1,
     sessions: &[CaptureSession],
     event_queue: &mut EventQueue<State>,
     state: &mut State,
     driver_modifiers: &dyn Fn(u32) -> Vec<u64>,
     per_capture: &mut Vec<PerDmabufCapture>,
   ) -> Result<Option<Vec<DmabufCapture>>> {
-    let linux_dmabuf = self
-      .linux_dmabuf
-      .as_ref()
-      .expect("caller must check linux_dmabuf before opening sessions");
-
     // phase 1: negotiate. await Done on each session, collect each
     // session's (dmabuf_device, dmabuf_formats)
     while sessions.iter().any(|(id, _, _)| {

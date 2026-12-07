@@ -533,28 +533,25 @@ impl Bindings {
     let t0 = std::time::Instant::now();
     let resolved = state.resolve(outputs)?;
 
-    if self.dmabuf_available()
-      && let Some(dmabufs) = self.capture_outputs_dmabuf(
-        ext,
-        &resolved,
-        event_queue,
-        state,
-        modifier_query,
-        include_cursor,
-      )?
-    {
-      tracing::debug!(
-        outputs = dmabufs.len(),
-        elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0,
-        "dmabuf capture",
-      );
-      return Ok(
-        outputs
-          .iter()
-          .zip(dmabufs)
-          .map(|(info, cap)| OutputCapture::from_dmabuf(info, cap.handle, cap.y_invert))
-          .collect(),
-      );
+    if let Some(linux_dmabuf) = &self.linux_dmabuf {
+      let opts = cursor_opts(include_cursor);
+      let sessions = ext.open_output_sessions(&resolved, opts, &self.qh, state);
+      if let Some(dmabufs) =
+        self.drive_dmabuf_capture(linux_dmabuf, sessions, event_queue, state, modifier_query)?
+      {
+        tracing::debug!(
+          outputs = dmabufs.len(),
+          elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0,
+          "dmabuf capture",
+        );
+        return Ok(
+          outputs
+            .iter()
+            .zip(dmabufs)
+            .map(|(info, cap)| OutputCapture::from_dmabuf(info, cap.handle, cap.y_invert))
+            .collect(),
+        );
+      }
     }
 
     let frames = self.capture_outputs_shm(ext, &resolved, event_queue, state, include_cursor)?;
