@@ -36,10 +36,11 @@ use super::{
   ExtCapture, OutputPath, SessionState, State, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts,
 };
 
-/// how many buffers the compositor rotates through. two suffices for
-/// the arm-after-consume sequencing; a third would only matter if the
-/// consumer overlapped reads across ticks, which the recording loop
-/// doesn't
+/// how many buffers the compositor rotates through
+///
+/// two suffice for the arm-after-consume sequencing. a third would only
+/// matter if the consumer overlapped reads across ticks, which the
+/// recording loop doesn't
 pub const STREAM_BUFFERS: usize = 2;
 
 /// how long a stream waits for its first frame at open. a frame request
@@ -47,8 +48,9 @@ pub const STREAM_BUFFERS: usize = 2;
 /// switched-off output
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// a live recording stream on one output. exclusive-borrows the
-/// capturer: recording never captures anything else concurrently, and
+/// a live recording stream on one output or window
+///
+/// exclusive-borrows the capturer: recording never captures anything else concurrently, and
 /// the borrow keeps the screenshot paths from clearing this session's
 /// state out from under it
 pub struct OutputStream<'a> {
@@ -75,15 +77,18 @@ pub struct OutputStream<'a> {
 pub enum WaitOutcome {
   /// the compositor finished writing this buffer
   Ready(usize),
-  /// deadline passed; the armed frame stays armed
+  /// deadline passed, the armed frame stays armed
   Deadline,
-  /// the source changed size (window resized); the caller must
-  /// [`OutputStream::renegotiate`] and re-import before arming again
+  /// the source changed size (window resized)
+  ///
+  /// the caller must [`OutputStream::renegotiate`] and re-import before
+  /// arming again
   Resized,
 }
 
-/// a live feed of one output or window for recording, by whichever route
-/// the compositor offers
+/// a live recording feed of one output or window
+///
+/// by whichever route the compositor offers
 // one value per recording, moved a few times before it settles, so the
 // size gap costs nothing worth a box
 #[allow(clippy::large_enum_variant)]
@@ -95,8 +100,10 @@ pub enum Feed<'a> {
 }
 
 impl WaylandCapturer {
-  /// open a recording feed on `output`, the one place that picks the
-  /// ext session or KWin's screencast for an output
+  /// open a recording feed on `output`
+  ///
+  /// the one place that picks the ext session or KWin's screencast for an
+  /// output
   pub fn open_output_feed<'a>(
     &'a mut self,
     output: &OutputInfo,
@@ -115,8 +122,9 @@ impl WaylandCapturer {
     }
   }
 
-  /// open a recording feed on the window `handle` names, by the route its
-  /// compositor keys that handle to
+  /// open a recording feed on the window `handle` names
+  ///
+  /// by the route its compositor keys that handle to
   pub fn open_window_feed<'a>(
     &'a mut self,
     handle: &WindowHandle,
@@ -351,9 +359,10 @@ fn split_pair(
 }
 
 impl OutputStream<'_> {
-  /// how the newest frame's buffer is rotated or mirrored against the
-  /// screen. the transform only arrives with a frame, so the stream
-  /// captures one at open and this holds from then on
+  /// how the newest frame's buffer is rotated or mirrored against the screen
+  ///
+  /// the transform only arrives with a frame, so the stream captures one at
+  /// open and this holds from then on
   pub fn transform(&self) -> BufferTransform {
     self.cap.state.sessions[&self.session_id].buffer_transform()
   }
@@ -383,22 +392,25 @@ impl OutputStream<'_> {
     }
   }
 
-  /// the buffer holding the frame captured at open. ext-image-copy-capture
-  /// only promises a prompt copy for a session's first frame, later ones may
+  /// the buffer holding the frame captured at open
+  ///
+  /// ext-image-copy-capture only promises a prompt copy for a session's first frame, later ones may
   /// wait for damage, so a static source has nothing else to start from
   pub const fn first_frame(&self) -> usize {
     self.first_frame
   }
 
-  /// the import descriptions for the buffer pair, in arm-index order.
-  /// callable once; the fds transfer to the gpu import
+  /// the import descriptions for the buffer pair, in arm-index order
+  ///
+  /// callable once. the fds transfer to the gpu import
   pub const fn take_handles(&mut self) -> [DmabufHandle; STREAM_BUFFERS] {
     self.handles.take().expect("take_handles called once")
   }
 
-  /// request the next frame into buffer `index`. the compositor
-  /// writes it and signals ready; exactly one frame may be armed at
-  /// a time
+  /// request the next frame into buffer `index`
+  ///
+  /// the compositor writes it and signals ready. exactly one frame may be
+  /// armed at a time
   pub fn arm(&mut self, index: usize) -> Result<()> {
     assert!(self.armed.is_none(), "one armed frame at a time");
     let s = self
@@ -421,14 +433,15 @@ impl OutputStream<'_> {
     Ok(())
   }
 
-  /// pump events until the armed frame completes or `deadline`
-  /// passes. the socket is drained with a zero timeout even when the
+  /// pump events until the armed frame completes or `deadline` passes
+  ///
+  /// the socket is drained with a zero timeout even when the
   /// deadline has already passed: a consumer running slower than the
-  /// frame rate (debug builds, encoder hiccups) arrives here with
+  /// frame rate (debug builds, encoder stalls) arrives here with
   /// every deadline expired, and returning early without reading
   /// would pin the recording to the last frame ever read. a
   /// buffer-constraints failure (the window resized) reports
-  /// [`WaitOutcome::Resized`] for the caller to renegotiate; a stop
+  /// [`WaitOutcome::Resized`] for the caller to renegotiate. a stop
   /// (source closed, output unplugged) stays fatal
   pub fn wait_ready(&mut self, deadline: Instant) -> Result<WaitOutcome> {
     if self.armed.is_none() {
@@ -510,9 +523,10 @@ impl OutputStream<'_> {
 }
 
 impl OutputStream<'_> {
-  /// the source changed size: reallocate the buffer pair against the
-  /// session's new constraint batch, which may name another device or
-  /// format, and hand back fresh import descriptions. the caller rebuilds
+  /// reallocate the buffer pair after the source changed size
+  ///
+  /// the session's new constraint batch may name another device or
+  /// format. returns fresh import descriptions, and the caller rebuilds
   /// its gpu side and re-arms
   pub fn renegotiate(&mut self) -> Result<[DmabufHandle; STREAM_BUFFERS]> {
     // the compositor sends the new batch alongside the frame failure. a
