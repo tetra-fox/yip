@@ -38,9 +38,9 @@ use yip_render::output::{Destination, output_summary, write_outputs};
 )]
 // advertise the daemon subcommand only where a transport exists
 #[cfg_attr(any(unix, windows), command(after_help = concat!(
-    "Run `", env!("CARGO_PKG_NAME"),
-    " daemon start` to launch a background server; subsequent invocations \
-     reuse its capture-backend + warmed wgpu state for faster cold start."
+    "run `", env!("CARGO_PKG_NAME"),
+    " daemon start` to keep the capture backend and gpu warm between captures, \
+     so later captures skip the cold start"
 )))]
 struct TopCli {
   #[command(subcommand)]
@@ -57,7 +57,7 @@ enum Command {
   /// record a region or monitor to an H.265 MP4
   #[cfg(feature = "rec")]
   Rec(yip_rec::RecCli),
-  /// run the always-warm daemon (capture connection + wgpu state)
+  /// manage the daemon that keeps the capture backend and gpu warm
   #[cfg(any(unix, windows))]
   Daemon(cli::DaemonCli),
   /// list available displays (index, name, geometry, scale)
@@ -68,18 +68,18 @@ enum Command {
   Displays,
   /// print a shell completion script to stdout
   ///
-  /// usage: `yip completions zsh > ~/.zfunc/_yip`, etc
+  /// example: `yip completions zsh > ~/.zfunc/_yip`
   Completions {
     #[arg(value_enum)]
     shell: CompletionShell,
   },
   /// print version info
   ///
-  /// tty stdout renders a figlet banner with a random italic tagline;
-  /// piped/redirected prints the bare `yip <version>`
+  /// a terminal gets a figlet banner with a random italic tagline. piped
+  /// or redirected output gets the bare `yip <version>`
   Version,
   /// internal: serve a clipboard payload from stdin until replaced.
-  /// spawned by `-c`; not for direct use
+  /// spawned by `-c`
   #[cfg(target_os = "linux")]
   #[command(hide = true)]
   ClipboardServe,

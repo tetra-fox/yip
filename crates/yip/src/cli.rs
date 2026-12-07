@@ -63,8 +63,8 @@ pub(crate) struct Cli {
   /// capture an explicit region in logical (slurp) coords: "x,y wxh"
   ///
   /// drop-in for `yip -r "$(slurp)"`. origin (0,0) is the primary
-  /// display's top-left; negative x/y reach into displays positioned
-  /// left/above; the rect may span multiple displays. use -i to pick
+  /// display's top-left. negative x/y reach into displays positioned left
+  /// or above, and the rect may span multiple displays. use -i to pick
   /// interactively. incompatible with -R, -i, -I, -D, -d
   #[arg(
         short = 'r', long = "region",
@@ -81,11 +81,10 @@ pub(crate) struct Cli {
 
   /// capture an explicit region in physical pixels: "x,y wxh"
   ///
-  /// each captured pixel is one pixel of the saved PNG, so e.g.
-  /// `-R "0,0 3840x2160"` on a 4k panel captures the whole panel at
-  /// native resolution regardless of the compositor's scale factor.
-  /// use -I to pick interactively with a physical-coord tooltip.
-  /// incompatible with -r, -i, -I, -D, -d
+  /// each captured pixel is one pixel of the saved PNG: `-R "0,0 3840x2160"`
+  /// on a 4k panel captures the whole panel at native resolution whatever
+  /// the compositor's scale factor. use -I to pick interactively with a
+  /// physical-pixels tooltip. incompatible with -r, -i, -I, -D, -d
   #[arg(
         short = 'R', long = "region-physical",
         value_name = "X,Y WxH",
@@ -119,7 +118,7 @@ pub(crate) struct Cli {
   /// pick a display interactively
   ///
   /// opens the picker in display-snap mode: the highlighted rect
-  /// follows the monitor under the cursor, click commits the full
+  /// follows the display under the cursor, click commits the full
   /// display. incompatible with -r, -R, -i, -I, -d
   #[arg(
         short = 'D', long = "interactive-display",
@@ -130,57 +129,52 @@ pub(crate) struct Cli {
     )]
   pub interactive_display: bool,
 
-  /// capture one display by index or name; omit for all displays stitched
+  /// capture one display by index or name (default: all, stitched)
   ///
-  /// numeric value is a 0-based index (`-d 0`, `-d 1`). non-numeric
-  /// value is matched against the display's name (`-d DP-1`, `-d eDP-1`).
-  /// run `yip displays` to see what's available
+  /// a number is a 0-based index (`-d 0`), anything else a display name
+  /// (`-d DP-1`). `yip displays` lists them
   #[arg(short, long, value_name = "INDEX|NAME")]
   pub display: Option<DisplaySelector>,
 
-  /// output file (`-` for stdout, strftime expanded)
+  /// write to this file (`-` for stdout, strftime expanded)
   ///
-  /// omit when piping stdout (`yip > foo.png`, `yip | wl-copy
-  /// --type image/png`). at least one of -o, -c, or a piped/redirected
-  /// stdout must be present -- running with no destination at an
-  /// interactive terminal is an error. strftime codes are expanded
-  /// against local time: `-o snap-%Y%m%d-%H%M%S.png` ->
-  /// `snap-20260515-143208.png`. write `%%` for a literal `%`. (avoid
-  /// `%Q` and `%D` in path components -- they can contain `/` and
-  /// split your path.) summary always goes to stderr
+  /// omit when stdout is piped or redirected (`yip > shot.png`, `yip |
+  /// wl-copy --type image/png`). with no -o, no -c and stdout at a
+  /// terminal, yip exits with an error. strftime codes expand against
+  /// local time: `-o snap-%Y%m%d-%H%M%S.png` -> `snap-20260515-143208.png`.
+  /// `%%` is a literal `%`. `%Q` and `%D` can expand to text containing
+  /// `/`, which splits the path. the summary line goes to stderr
   #[arg(short, long)]
   pub output: Option<PathBuf>,
 
   /// copy the captured image to the system clipboard
   ///
-  /// a small detached helper process serves the image until the next
-  /// copy replaces it, so the clipboard survives yip exiting. combine
+  /// on linux a small detached helper process serves the image until the
+  /// next copy replaces it, so the clipboard survives yip exiting. combine
   /// with -o (or `-o -`) to also write a file or pipe to stdout
   #[arg(short, long)]
   pub clipboard: bool,
 
   /// composite the OS cursor onto the captured frame
   ///
-  /// off by default; the picker draws its own UI and the OS cursor is
-  /// rarely what you want in a screenshot. uses the capture protocol's
-  /// cursor option (`paint_cursors` on ext-image-copy-capture-v1,
-  /// `overlay_cursor` on hyprland-toplevel-export-v1, `include-cursor` on
-  /// KWin's ScreenShot2); windows composites it via GetCursorInfo +
-  /// DrawIconEx after the DDA grab
+  /// off by default. the picker draws its own UI, and a screenshot rarely
+  /// needs the OS cursor. uses the capture protocol's cursor option
+  /// (`paint_cursors` on ext-image-copy-capture-v1, `overlay_cursor` on
+  /// hyprland-toplevel-export-v1, `include-cursor` on KWin's ScreenShot2).
+  /// windows composites it via GetCursorInfo + DrawIconEx after the DDA grab
   #[arg(long, visible_alias = "cursor")]
   pub include_cursor: bool,
 
-  /// PNG compression level
+  /// set the PNG compression level
   ///
-  /// mtpng wraps zlib at levels 1 / 6 / 9 respectively; intermediate
-  /// zlib levels would produce identical output to one of these
-  /// three, so we expose only the buckets that matter. default
-  /// `fast` is yip's "hotkey screenshot" identity -- screenshots
-  /// aren't archival, encode latency matters more
+  /// fast, default and high are zlib levels 1, 6 and 9 in mtpng. every
+  /// other zlib level gives the same output as one of these three. `fast`
+  /// is the default because screenshots aren't archival and encode latency
+  /// matters more than file size
   #[arg(short = 'l', long = "compression", default_value_t = Compression::Fast, value_enum)]
   pub compression: Compression,
 
-  /// verbosity: -v info, -vv debug, -vvv trace (default warn)
+  /// log more (-v info, -vv debug, -vvv trace, default warn)
   ///
   /// `RUST_LOG` overrides this when set, e.g.
   /// `RUST_LOG=yip_capture=trace` for per-crate filtering. a capture
@@ -206,20 +200,15 @@ pub(crate) struct DaemonCli {
   pub action: DaemonAction,
 }
 
-/// daemon actions:
-///
-/// - `start`, `stop` and `status` control the daemon
-/// - `serve` is the server loop `start` launches (hidden)
-/// - `install` and `uninstall` manage the windows-only logon autostart
 #[cfg(any(unix, windows))]
 #[derive(clap::Subcommand, Debug)]
 pub(crate) enum DaemonAction {
-  /// start the daemon (backgrounds it on windows, foreground on unix)
+  /// start the daemon (in the background on windows, the foreground on unix)
   ///
-  /// the daemon holds the warmed capture backend + gpu state, so captures
-  /// and hotkeys skip the cold-start prewarm
+  /// captures and hotkeys reuse its warm capture backend and gpu, skipping
+  /// the cold start
   Start {
-    /// verbosity: -v info, -vv debug, -vvv trace (default warn)
+    /// log more (-v info, -vv debug, -vvv trace, default warn)
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     verbose: u8,
   },
@@ -228,7 +217,7 @@ pub(crate) enum DaemonAction {
   Serve {
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     verbose: u8,
-    /// hide the console window; the logon autostart entry sets this
+    /// hide the console window. the logon autostart entry sets this
     #[cfg(windows)]
     #[arg(long)]
     hidden: bool,
