@@ -43,14 +43,9 @@ impl Bindings {
         "compositor does not advertise ext-foreign-toplevel-image-capture-source-manager-v1"
       );
     };
-    let handle = state
-      .toplevels
-      .values()
-      .find(|t| t.ready && t.identifier == identifier)
-      .map(|t| t.handle.clone())
-      .ok_or_else(|| {
-        anyhow::anyhow!("toplevel {identifier:?} is no longer mapped or was never seen")
-      })?;
+    let handle = state.toplevel(identifier).ok_or_else(|| {
+      anyhow::anyhow!("toplevel {identifier:?} is no longer mapped or was never seen")
+    })?;
     let opts = cursor_opts(include_cursor);
     let id = TOPLEVEL_SESSION_ID;
     state.sessions.insert(id, SessionState::default());

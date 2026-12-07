@@ -27,14 +27,7 @@ use super::{Bindings, ExtCapture, OutputPath, State};
 ///
 /// roundtrips until every wl_output has its xdg-output layout, after which
 /// outputs are accessible via [`State::ready_outputs`]
-pub(super) fn setup(
-  conn: &Connection,
-) -> Result<(
-  Bindings,
-  State,
-  EventQueue<State>,
-  Option<ExtForeignToplevelListV1>,
-)> {
+pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<State>)> {
   let (globals, mut event_queue) = registry_queue_init::<State>(conn)?;
   let qh = event_queue.handle();
 
@@ -56,11 +49,11 @@ pub(super) fn setup(
        logical layout under fractional scaling)"
     );
   }
-  // optional. with the ext toplevel source manager it gives hyprland
-  // windows an ext identifier, which their stills fall back to and their
-  // recording needs
-  let toplevel_list: Option<ExtForeignToplevelListV1> = globals.bind(&qh, 1..=1, ()).ok();
-  let output_path = bind_output_path(&globals, &qh, toplevel_list.is_some())?;
+  // the toplevel list is optional. with the ext toplevel source manager it
+  // gives hyprland windows an ext identifier, which their stills fall back
+  // to and their recording needs
+  let toplevel_list_bound = state.advertises::<ExtForeignToplevelListV1>();
+  let output_path = bind_output_path(&globals, &qh, toplevel_list_bound)?;
   // Hyprland-only, preferred when present (address-based capture has no
   // metadata-matching ambiguity). other compositors use the ext path
   let hypr_export_mgr: Option<HyprlandToplevelExportManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
@@ -79,7 +72,6 @@ pub(super) fn setup(
     },
     state,
     event_queue,
-    toplevel_list,
   ))
 }
 

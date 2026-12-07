@@ -1,22 +1,24 @@
 //! Wayland `Dispatch` event handlers for [`super::State`]
 //!
 //! each handler folds one protocol's events into the matching `State` field
-//! (capture-session progress, toplevel list, hyprland frame state, KWin
-//! screencast replies). the capture drivers and recording feeds read those
-//! fields between blocking dispatches. the registry and output layout go
-//! through sctk's handlers
+//! (capture-session progress, hyprland frame state, KWin screencast
+//! replies). the capture drivers and recording feeds read those
+//! fields between blocking dispatches. the registry, output layout and
+//! toplevel list go through sctk's handlers
 
+use smithay_client_toolkit::foreign_toplevel_list::{
+  ForeignToplevelList, ForeignToplevelListHandler,
+};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
-use smithay_client_toolkit::{delegate_output, delegate_registry, registry_handlers};
+use smithay_client_toolkit::{
+  delegate_foreign_toplevel_list, delegate_output, delegate_registry, registry_handlers,
+};
 use wayland_client::{
-  Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
+  Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
   protocol::{wl_buffer, wl_output, wl_shm, wl_shm_pool},
 };
-use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
-  ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
-  ext_foreign_toplevel_list_v1::{self, EVT_TOPLEVEL_OPCODE, ExtForeignToplevelListV1},
-};
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use wayland_protocols::ext::image_capture_source::v1::client::{
   ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
   ext_image_capture_source_v1::ExtImageCaptureSourceV1,
@@ -40,7 +42,7 @@ use wayland_protocols_plasma::screencast::v1::client::{
   zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1,
 };
 
-use super::{SessionState, State, ToplevelEntry};
+use super::{SessionState, State};
 use crate::BufferTransform;
 
 impl Dispatch<wl_shm::WlShm, ()> for State {
@@ -76,8 +78,36 @@ impl OutputHandler for State {
   fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
+// lookups scan ForeignToplevelList on each request, so a change needs no
+// bookkeeping here
+impl ForeignToplevelListHandler for State {
+  fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelList {
+    &mut self.toplevels
+  }
+
+  fn new_toplevel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: ExtForeignToplevelHandleV1) {
+  }
+
+  fn update_toplevel(
+    &mut self,
+    _: &Connection,
+    _: &QueueHandle<Self>,
+    _: ExtForeignToplevelHandleV1,
+  ) {
+  }
+
+  fn toplevel_closed(
+    &mut self,
+    _: &Connection,
+    _: &QueueHandle<Self>,
+    _: ExtForeignToplevelHandleV1,
+  ) {
+  }
+}
+
 delegate_registry!(State);
 delegate_output!(State);
+delegate_foreign_toplevel_list!(State);
 
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_buffer::WlBuffer);
@@ -202,75 +232,6 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for State {
         reason: WEnum::Value(r),
       } => {
         s.failed = Some(r);
-      }
-      _ => {}
-    }
-  }
-}
-
-impl Dispatch<ExtForeignToplevelListV1, ()> for State {
-  fn event(
-    state: &mut Self,
-    _: &ExtForeignToplevelListV1,
-    event: ext_foreign_toplevel_list_v1::Event,
-    (): &(),
-    _: &Connection,
-    _: &QueueHandle<Self>,
-  ) {
-    if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } = event {
-      state.toplevels.insert(
-        toplevel.id(),
-        ToplevelEntry {
-          handle: toplevel,
-          title: String::new(),
-          app_id: String::new(),
-          identifier: String::new(),
-          ready: false,
-        },
-      );
-    }
-  }
-
-  event_created_child!(State, ExtForeignToplevelListV1, [
-      EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
-  ]);
-}
-
-impl Dispatch<ExtForeignToplevelHandleV1, ()> for State {
-  fn event(
-    state: &mut Self,
-    handle: &ExtForeignToplevelHandleV1,
-    event: ext_foreign_toplevel_handle_v1::Event,
-    (): &(),
-    _: &Connection,
-    _: &QueueHandle<Self>,
-  ) {
-    let id = handle.id();
-    match event {
-      ext_foreign_toplevel_handle_v1::Event::Closed => {
-        if let Some(entry) = state.toplevels.remove(&id) {
-          entry.handle.destroy();
-        }
-      }
-      ext_foreign_toplevel_handle_v1::Event::Done => {
-        if let Some(entry) = state.toplevels.get_mut(&id) {
-          entry.ready = true;
-        }
-      }
-      ext_foreign_toplevel_handle_v1::Event::Title { title } => {
-        if let Some(entry) = state.toplevels.get_mut(&id) {
-          entry.title = title;
-        }
-      }
-      ext_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
-        if let Some(entry) = state.toplevels.get_mut(&id) {
-          entry.app_id = app_id;
-        }
-      }
-      ext_foreign_toplevel_handle_v1::Event::Identifier { identifier } => {
-        if let Some(entry) = state.toplevels.get_mut(&id) {
-          entry.identifier = identifier;
-        }
       }
       _ => {}
     }

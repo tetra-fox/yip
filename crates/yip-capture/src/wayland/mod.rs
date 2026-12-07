@@ -18,9 +18,9 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
+use smithay_client_toolkit::foreign_toplevel_list::ForeignToplevelList;
 use smithay_client_toolkit::output::{Mode, OutputState};
 use smithay_client_toolkit::registry::RegistryState;
-use wayland_backend::client::ObjectId;
 use wayland_client::{
   Connection, EventQueue, Proxy, QueueHandle,
   globals::GlobalList,
@@ -144,11 +144,11 @@ pub(super) struct State {
   /// the live global list. its handler binds hot-plugged outputs
   registry: RegistryState,
   outputs: OutputState,
-  /// currently-mapped toplevels, keyed by the handle proxy's ObjectId
+  /// mapped toplevels from ext-foreign-toplevel-list-v1
   ///
-  /// populated by ext-foreign-toplevel-list-v1 events, removed on `closed`.
-  /// empty when the compositor doesn't expose the protocol
-  toplevels: HashMap<ObjectId, ToplevelEntry>,
+  /// a toplevel shows up after its first `done`. empty when the compositor
+  /// doesn't expose the protocol
+  toplevels: ForeignToplevelList,
   /// in-flight Hyprland-native capture session
   ///
   /// captures run sequentially, so one slot suffices instead of a session id
@@ -189,33 +189,35 @@ pub(super) struct HyprSessionState {
   pub(super) failed: bool,
 }
 
-/// one mapped toplevel as advertised by ext-foreign-toplevel-list-v1
-///
-/// `identifier` is the compositor-assigned stable string two independent
-/// clients agree on. the picker uses it as the cross-connection key into the
-/// capturer
-pub(super) struct ToplevelEntry {
-  pub(super) handle: ExtForeignToplevelHandleV1,
-  pub(super) title: String,
-  pub(super) app_id: String,
-  pub(super) identifier: String,
-  /// true once the handle's first `done` arrived
-  ///
-  /// title, app_id and identifier are populated by then
-  pub(super) ready: bool,
-}
-
 impl State {
   fn new(globals: &GlobalList, qh: &QueueHandle<Self>) -> Self {
     Self {
       sessions: HashMap::new(),
       registry: RegistryState::new(globals),
       outputs: OutputState::new(globals, qh),
-      toplevels: HashMap::new(),
+      toplevels: ForeignToplevelList::new(globals, qh),
       hypr_session: None,
       last_dmabuf_dev: None,
       screencast: None,
     }
+  }
+
+  /// returns the mapped toplevel with this ext identifier
+  ///
+  /// the identifier is the stable string two independent clients agree on,
+  /// so the picker uses it as the cross-connection key into the capturer
+  pub(super) fn toplevel(&self, identifier: &str) -> Option<ExtForeignToplevelHandleV1> {
+    self
+      .toplevels
+      .toplevels()
+      .iter()
+      .find(|t| {
+        self
+          .toplevels
+          .info(t)
+          .is_some_and(|info| info.identifier == identifier)
+      })
+      .cloned()
   }
 
   /// whether the compositor currently advertises the global `I`
@@ -386,25 +388,18 @@ pub struct WaylandCapturer {
   pub(super) bindings: Bindings,
   pub(super) state: State,
   pub(super) event_queue: EventQueue<State>,
-  /// toplevel list, kept bound so its events keep flowing
-  ///
-  /// kept alive so toplevel-list events keep flowing across requests. `None`
-  /// when the compositor doesn't expose the protocol. `enumerate_toplevels`
-  /// distinguishes list-bound-but-source-mgr-missing from neither-bound
-  pub(super) toplevel_list: Option<ExtForeignToplevelListV1>,
 }
 
 impl WaylandCapturer {
   /// connects, binds globals, and roundtrips until outputs are advertised
   pub fn new() -> Result<Self> {
     let conn = Connection::connect_to_env().context("connecting to the wayland compositor")?;
-    let (bindings, state, event_queue, toplevel_list) = setup::setup(&conn)?;
+    let (bindings, state, event_queue) = setup::setup(&conn)?;
     Ok(Self {
       conn,
       bindings,
       state,
       event_queue,
-      toplevel_list,
     })
   }
 
@@ -493,7 +488,7 @@ impl crate::Capturer for WaylandCapturer {
       })
     ) {
       tracing::debug!(
-        list_bound = self.toplevel_list.is_some(),
+        list_bound = self.state.advertises::<ExtForeignToplevelListV1>(),
         "no ext toplevels: compositor lacks ext-image-copy-capture-v1, \
          ext-foreign-toplevel-list-v1 or \
          ext-foreign-toplevel-image-capture-source-manager-v1",
@@ -506,20 +501,21 @@ impl crate::Capturer for WaylandCapturer {
     if let Err(e) = self.roundtrip() {
       tracing::warn!("roundtrip during toplevel enumeration: {e}");
     }
-    let out: Vec<ToplevelInfo> = self
-      .state
-      .toplevels
-      .values()
-      .filter(|t| t.ready && !t.identifier.is_empty())
+    let toplevels = &self.state.toplevels;
+    let out: Vec<ToplevelInfo> = toplevels
+      .toplevels()
+      .iter()
+      .filter_map(|t| toplevels.info(t))
+      .filter(|t| !t.identifier.is_empty())
       .map(|t| ToplevelInfo {
-        identifier: t.identifier.clone(),
-        title: t.title.clone(),
-        app_id: t.app_id.clone(),
+        identifier: t.identifier,
+        title: t.title,
+        app_id: t.app_id,
       })
       .collect();
     tracing::debug!(
-      mapped = self.state.toplevels.len(),
-      ready = out.len(),
+      mapped = toplevels.toplevels().len(),
+      identified = out.len(),
       "enumerated toplevels",
     );
     if tracing::enabled!(tracing::Level::TRACE) {

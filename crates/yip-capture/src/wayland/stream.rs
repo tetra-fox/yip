@@ -192,10 +192,7 @@ impl WaylandCapturer {
     self.roundtrip()?;
     let handle = self
       .state
-      .toplevels
-      .values()
-      .find(|t| t.ready && t.identifier == identifier)
-      .map(|t| t.handle.clone())
+      .toplevel(identifier)
       .ok_or_else(|| anyhow!("toplevel {identifier:?} is no longer mapped or was never seen"))?;
     self.open_stream_from(
       |ext, qh| {
