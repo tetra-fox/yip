@@ -421,9 +421,6 @@ fn fill_tooltip(
     Some(t) => encode_text(t),
     None => ([0u32; 4], 0),
   };
-  if count == 0 {
-    return;
-  }
 
   // font scale = integer physical pixels per font-bitmap pixel. snapping
   // to integer makes each font pixel cover exactly N screen pixels, so
