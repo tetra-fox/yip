@@ -1003,7 +1003,7 @@ pub(crate) fn ensure_alloc_fits(width: u32, height: u32) -> Result<()> {
   if bytes_needed * 2 > u128::from(available) {
     const GIB: f64 = (1u64 << 30) as f64;
     bail!(
-      "{}x{} would need ~{:.1} GiB with headroom; only {:.1} GiB available",
+      "{}x{} would need ~{:.1} GiB with headroom, only {:.1} GiB available",
       width,
       height,
       bytes_needed as f64 * 2.0 / GIB,
