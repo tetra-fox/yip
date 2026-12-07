@@ -254,15 +254,21 @@ fn check_surface(
   Ok(())
 }
 
+/// refresh rate in Hz assumed when the display's own can't be read
+const FALLBACK_REFRESH_HZ: u32 = 60;
+
 /// returns the current refresh rate of `output`'s monitor, in Hz
 ///
-/// read from its active display mode. 60 if the query fails or reports the
-/// hardware default
+/// read from its active display mode. [`FALLBACK_REFRESH_HZ`] if the query
+/// fails or reports the hardware default
 fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
   // SAFETY: output is a live DXGI output
   let Ok(desc) = (unsafe { output.GetDesc() }) else {
-    tracing::debug!("output description unavailable, assuming 60 Hz");
-    return 60;
+    tracing::debug!(
+      hz = FALLBACK_REFRESH_HZ,
+      "output description unavailable, assuming fallback refresh rate"
+    );
+    return FALLBACK_REFRESH_HZ;
   };
   let mut dm = DEVMODEW {
     dmSize: size_of::<DEVMODEW>() as u16,
@@ -283,9 +289,10 @@ fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
   } else {
     tracing::debug!(
       frequency = dm.dmDisplayFrequency,
-      "display refresh rate unknown, assuming 60 Hz",
+      hz = FALLBACK_REFRESH_HZ,
+      "display refresh rate unknown, assuming fallback refresh rate",
     );
-    60
+    FALLBACK_REFRESH_HZ
   }
 }
 
