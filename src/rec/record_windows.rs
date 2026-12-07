@@ -116,7 +116,6 @@ pub fn record(rec: &RecCli) -> Result<()> {
         width,
         height,
         fps,
-        audio: false,
         max_frames: rec.duration.map(|secs| i64::from(secs) * i64::from(fps)),
     };
     session::run_recording(&mut stream, params, &control, &STOP, None)
