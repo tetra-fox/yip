@@ -97,8 +97,8 @@ mod tests {
   #[test]
   fn touching_edge_does_not_intersect() {
     // the rects share only the edge at x=1000, a zero-area intersection.
-    // counting it would pull the neighbouring monitor into single-output
-    // fast-path detection
+    // counting it would pull the neighbouring monitor into the stitch, and
+    // its scale into the output size
     let a = Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0);
     let b = Rect::from_xywh(1000.0, 0.0, 1000.0, 1000.0);
     assert_eq!(a.intersect(&b), None);
