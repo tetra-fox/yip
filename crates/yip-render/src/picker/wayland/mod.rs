@@ -339,11 +339,8 @@ pub(crate) fn run(
         scale_120: None,
       }
     } else {
-      let scale = {
-        let phys = capture.physical_size.0 as f64;
-        let log = capture.logical_size.0.max(1) as f64;
-        (phys / log).ceil().max(1.0) as u32
-      };
+      let scale =
+        crate::overlay::integer_buffer_scale(capture.physical_size.0, capture.logical_size.0);
       layer.wl_surface().set_buffer_scale(scale as i32);
       Scaling::Integer { scale }
     };

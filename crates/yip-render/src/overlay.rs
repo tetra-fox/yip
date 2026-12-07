@@ -4,6 +4,15 @@
 
 use wayland_client::globals::GlobalList;
 
+/// the wl_surface buffer scale for an overlay covering an output without
+/// wp_viewporter: the physical/logical ratio rounded up, so the buffer has
+/// at least one pixel per physical pixel and the compositor scales down
+pub fn integer_buffer_scale(physical_w: u32, logical_w: u32) -> u32 {
+  (f64::from(physical_w) / f64::from(logical_w.max(1)))
+    .ceil()
+    .max(1.0) as u32
+}
+
 /// the compositor, as far as the overlays treat it differently
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {

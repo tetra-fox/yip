@@ -68,7 +68,7 @@ use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use yip_render::overlay::Host;
+use yip_render::overlay::{Host, integer_buffer_scale};
 
 use super::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
 use yip_capture::OutputInfo;
@@ -207,6 +207,9 @@ struct Geom {
   /// physical px per logical px, for element sizing and pointer
   /// coordinate conversion
   scale: f64,
+  /// the wl_surface buffer scale: 1 on the viewport path, the integer
+  /// scale on the fallback
+  buffer_scale: u32,
   /// buffer px per physical px: 1.0 on the viewport path, larger on
   /// the integer-scale fallback
   ratio: f64,
@@ -228,15 +231,17 @@ fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exact: bool) -
   let out = &spec.outputs[out_idx];
   let (out_w, out_h) = (out.physical_width as i32, out.physical_height as i32);
   let scale = f64::from(out.physical_width) / f64::from(logical.0.max(1));
-  let ratio = if exact {
-    1.0
+  let buffer_scale = if exact {
+    1
   } else {
-    (f64::from(logical.0.max(1)) * scale.ceil()) / f64::from(out.physical_width)
+    integer_buffer_scale(out.physical_width, logical.0)
   };
+  let ratio = f64::from(logical.0.max(1) * buffer_scale) / f64::from(out.physical_width);
   let border = to_phys(1.0, scale);
   let (ow, oh) = (to_phys(OVERLAY_W, scale), to_phys(OVERLAY_H, scale));
   let mut geom = Geom {
     scale,
+    buffer_scale,
     ratio,
     border,
     gap: if exact { 0 } else { border },
@@ -438,7 +443,6 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
     // exact-physical path: buffer at the output's native resolution,
     // viewport maps it onto the surface's logical size
     state.viewport = Some(vp.get_viewport(layer.wl_surface(), qh, ()));
-    layer.wl_surface().set_buffer_scale(1);
   }
   layer.commit();
   state.layer = Some(layer);
@@ -1416,7 +1420,7 @@ impl LayerShellHandler for UiState {
     &mut self,
     _: &Connection,
     _: &QueueHandle<Self>,
-    _: &LayerSurface,
+    layer: &LayerSurface,
     configure: LayerSurfaceConfigure,
     _serial: u32,
   ) {
@@ -1424,12 +1428,17 @@ impl LayerShellHandler for UiState {
     if let Some(vp) = &self.viewport {
       vp.set_destination(logical.0 as i32, logical.1 as i32);
     }
-    self.geom = Some(build_geom(
+    let geom = build_geom(
       &self.spec,
       self.current_output,
       logical,
       self.viewport.is_some(),
-    ));
+    );
+    // set before the first attach, so no buffer is read at the wrong scale
+    layer
+      .wl_surface()
+      .set_buffer_scale(geom.buffer_scale as i32);
+    self.geom = Some(geom);
     // force a repaint even if phase/step haven't moved
     self.drawn = (u8::MAX, u32::MAX);
     self.repaint_all = true;
