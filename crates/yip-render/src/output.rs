@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::png::{Compression, save_image, write_png};
+use crate::png::{Compression, write_png};
 use yip_capture::Picture;
 
 /// `-o -` writes the PNG to stdout. used as a sentinel inside the path field
@@ -82,7 +82,7 @@ pub fn write_outputs<W: Write>(
   stdout_writer: W,
 ) -> Result<()> {
   match output {
-    Some(Destination::File(path)) => save_image(picture, compression, path)?,
+    Some(file @ Destination::File(_)) => write_png(picture, compression, file.open()?)?,
     Some(Destination::Stdout) => write_png(picture, compression, stdout_writer)?,
     None => {}
   }
@@ -104,5 +104,24 @@ pub fn output_summary(
     (None, true) => format!("copied to clipboard ({dims})"),
     // unreachable: Cli normalization guarantees a destination
     (None, false) => format!("captured {dims} (no destination)"),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn file_error_names_the_path() {
+    let path = Path::new("/nonexistent-yip-dir/x.png");
+    let picture = Picture {
+      rgba: vec![0, 0, 0, 255],
+      width: 1,
+      height: 1,
+    };
+    let dest = Destination::File(path.to_path_buf());
+    let err = write_outputs(&picture, Some(&dest), Compression::Fast, std::io::sink())
+      .expect_err("parent dir doesn't exist");
+    assert!(err.to_string().contains(&path.display().to_string()), "{err}");
   }
 }

@@ -1,8 +1,6 @@
 //! PNG encoding through mtpng
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::io::Write;
 
 use anyhow::{Result, anyhow, bail};
 use mtpng::{ColorType, Header, encoder::Options};
@@ -203,17 +201,6 @@ pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: 
         .write_image_rows(rows)
         .map_err(|e| anyhow!("mtpng write_image_rows: {e}"))
     },
-  )
-}
-
-pub fn save_image(picture: &Picture, compression: Compression, path: &Path) -> Result<()> {
-  let file = File::create(path)?;
-  // matches Destination::open's capacity; smaller would split mtpng's
-  // strip writes into multiple syscalls per strip
-  write_png(
-    picture,
-    compression,
-    BufWriter::with_capacity(256 * 1024, file),
   )
 }
 

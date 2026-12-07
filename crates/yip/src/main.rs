@@ -21,7 +21,7 @@ mod prof;
 use yip_capture::NAME;
 
 use cli::{Cli, CompletionShell};
-use yip_render::output::{output_summary, write_outputs};
+use yip_render::output::{Destination, output_summary, write_outputs};
 
 /// the whole grammar: bare `yip [flags]` screenshots, everything else
 /// is a subcommand. screenshot flags and subcommands are mutually
@@ -281,14 +281,12 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   let (width, height) = produced.dims();
   if let pipeline::Produced::Picture(picture) = &produced {
     // buffered sink: encode now (the streaming sink already wrote PNG to
-    // its writer inside produce). 256 KiB matches Destination::open;
-    // mtpng's strip writes are larger than the std 8 KiB default
-    let stdout = std::io::stdout();
+    // its writer inside produce)
     write_outputs(
       picture,
       dest.as_ref(),
       cli.compression,
-      std::io::BufWriter::with_capacity(256 * 1024, stdout.lock()),
+      Destination::Stdout.open()?,
     )?;
     if cli.clipboard {
       clipboard::copy(picture)?;
