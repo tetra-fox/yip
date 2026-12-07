@@ -35,7 +35,7 @@ pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
   let (globals, queue) = match registry_queue_init::<State>(&conn) {
     Ok(init) => init,
     Err(e) => {
-      tracing::debug!("wayland registry for the kwin window list: {e}");
+      tracing::debug!("no wayland registry for the kwin window list: {e}");
       return None;
     }
   };
