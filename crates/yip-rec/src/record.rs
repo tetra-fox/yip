@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use yip_capture::stream::Screencast;
 use yip_capture::stream::WaylandCapturer;
 use yip_capture::stream::{Feed, OutputStream};
-use yip_capture::{BufferTransform, Capturer, OutputCapture, OutputInfo, WindowHandle};
+use yip_capture::{BufferTransform, Capturer, OutputInfo, WindowHandle};
 use yip_render::gpu;
 use yip_render::picker::MIN_RECORD_SIDE_PX;
 
@@ -75,16 +75,16 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
       })
     }
     RecTarget::RegionPhysical(r) => {
-      let scale = OutputCapture::info_global_scale(outputs)
+      let scale = OutputInfo::global_scale(outputs)
         .context("no monitor reports a physical mode, which -R needs")?;
       let output = outputs
         .iter()
         .find(|o| {
-          let (px, py, pw, ph) = o.physical_bounds(scale);
-          f64::from(r.x) >= px
-            && f64::from(r.y) >= py
-            && f64::from(r.x + r.w as i32) <= px + pw
-            && f64::from(r.y + r.h as i32) <= py + ph
+          let b = o.physical_bounds(scale);
+          f64::from(r.x) >= b.min_x
+            && f64::from(r.y) >= b.min_y
+            && f64::from(r.x + r.w as i32) <= b.max_x
+            && f64::from(r.y + r.h as i32) <= b.max_y
         })
         .cloned()
         .with_context(|| region_error(r))?;
@@ -134,14 +134,14 @@ fn area_crop(
       )
     }
     Area::Physical(r) => {
-      let scale = OutputCapture::info_global_scale(outputs)
-        .expect("resolve_target already required a physical mode");
-      let (px, py, pw, _) = o.physical_bounds(scale);
+      let scale =
+        OutputInfo::global_scale(outputs).expect("resolve_target already required a physical mode");
+      let b = o.physical_bounds(scale);
       // space units -> this output's on-screen pixels
-      let k = f64::from(screen_w) / pw.max(1.0);
+      let k = f64::from(screen_w) / b.width().max(1.0);
       (
-        (f64::from(r.x) - px) * k,
-        (f64::from(r.y) - py) * k,
+        (f64::from(r.x) - b.min_x) * k,
+        (f64::from(r.y) - b.min_y) * k,
         f64::from(r.w) * k,
         f64::from(r.h) * k,
       )
@@ -491,3 +491,4 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   chrome.shutdown();
   result
 }
+

@@ -16,8 +16,8 @@
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::cli::Cli;
+use yip_capture::OutputInfo;
 use yip_capture::{CoordinateSpace, NAME, Region};
-use yip_capture::{OutputCapture, OutputInfo};
 use yip_render::picker::InitialMode;
 
 /// capture path a request resolves to
@@ -122,7 +122,7 @@ pub(crate) fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
     return Ok(());
   }
   if let Some(logical) = &cli.region {
-    let scale = OutputCapture::info_global_scale(outputs).context(
+    let scale = OutputInfo::global_scale(outputs).context(
       "-r can't convert logical coords: a display has reported no mode yet. \
        use -R (physical coords) instead",
     )?;
@@ -186,14 +186,15 @@ fn single_output(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<CapturePlan
   let Some(r) = &cli.region else {
     return Ok(None);
   };
-  let Some(global_scale) = OutputCapture::info_global_scale(outputs) else {
+  let Some(global_scale) = OutputInfo::global_scale(outputs) else {
     return Ok(None);
   };
   // epsilon tolerates rounding from fractional scale (logical_width *
   // global_scale isn't always an exact integer)
   let approx_eq = |a: f64, b: f64| (a - b).abs() < 0.5;
   for (i, o) in outputs.iter().enumerate() {
-    let (px, py, pw, ph) = o.physical_bounds(global_scale);
+    let b = o.physical_bounds(global_scale);
+    let (px, py, pw, ph) = (b.min_x, b.min_y, b.width(), b.height());
     if approx_eq(r.x as f64, px)
       && approx_eq(r.y as f64, py)
       && approx_eq(r.w as f64, pw)
@@ -242,8 +243,8 @@ fn region_stitch(region: &Region, outputs: &[OutputInfo]) -> Result<CapturePlan>
   match intersecting_outputs(outputs, region) {
     Some(filtered) if filtered.is_empty() => Err(off_desktop(region)),
     Some(filtered) => {
-      let scale = OutputCapture::info_global_scale(outputs)
-        .expect("info_global_scale matched in intersecting_outputs");
+      let scale =
+        OutputInfo::global_scale(outputs).expect("global_scale matched in intersecting_outputs");
       Ok(CapturePlan::RegionStitch {
         region: region.clone(),
         capture_set: filtered,
@@ -279,18 +280,12 @@ pub(crate) fn off_desktop(r: &Region) -> anyhow::Error {
 /// desktop returns `Some(empty)`, which [`region_stitch`] bails on before
 /// any compositor work
 fn intersecting_outputs(outputs: &[OutputInfo], r: &Region) -> Option<Vec<OutputInfo>> {
-  let scale = OutputCapture::info_global_scale(outputs)?;
-  let rx = r.x as f64;
-  let ry = r.y as f64;
-  let rw = r.w as f64;
-  let rh = r.h as f64;
+  let scale = OutputInfo::global_scale(outputs)?;
+  let r = r.rect();
   Some(
     outputs
       .iter()
-      .filter(|o| {
-        let (px, py, pw, ph) = o.physical_bounds(scale);
-        rx < px + pw && rx + rw > px && ry < py + ph && ry + rh > py
-      })
+      .filter(|o| o.physical_bounds(scale).intersects(&r))
       .cloned()
       .collect(),
   )

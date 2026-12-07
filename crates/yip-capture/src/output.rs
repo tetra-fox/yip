@@ -221,19 +221,6 @@ impl OutputCapture {
       .unwrap_or(1.0)
   }
 
-  /// like [`Self::global_scale`], from [`OutputInfo`] mode sizes
-  ///
-  /// works before capture. `None` if any output lacks a mode or a positive
-  /// logical size. 1.0 for an empty slice
-  pub fn info_global_scale(infos: &[OutputInfo]) -> Option<f64> {
-    let mut max: Option<f64> = None;
-    for i in infos {
-      let s = i.scale()?;
-      max = Some(max.map_or(s, |m| m.max(s)));
-    }
-    Some(max.unwrap_or(1.0))
-  }
-
   /// returns the bounding box of `placements` in compositor logical pixels
   ///
   /// `None` only if the slice is empty
@@ -304,16 +291,40 @@ impl OutputInfo {
     Some(f64::from(self.physical_width) / f64::from(self.logical_width))
   }
 
-  /// returns `(x, y, w, h)` in the physical max-scale space
+  /// like [`OutputCapture::global_scale`], from the outputs' modes
+  ///
+  /// works before capture. `None` if any output has no [`Self::scale`]. 1.0
+  /// for an empty slice
+  pub fn global_scale(infos: &[Self]) -> Option<f64> {
+    let mut max: Option<f64> = None;
+    for i in infos {
+      let s = i.scale()?;
+      max = Some(max.map_or(s, |m| m.max(s)));
+    }
+    Some(max.unwrap_or(1.0))
+  }
+
+  /// returns the rect it covers, in compositor logical pixels
+  pub const fn logical_rect(&self) -> Rect {
+    Rect::from_xywh(
+      self.logical_x as f64,
+      self.logical_y as f64,
+      self.logical_width as f64,
+      self.logical_height as f64,
+    )
+  }
+
+  /// returns the rect it covers in the physical max-scale space
   ///
   /// `scale` is the desktop's global physical/logical ratio. the physical
   /// max-scale space is the unit of `-R` and of the saved PNG's pixels
-  pub fn physical_bounds(&self, scale: f64) -> (f64, f64, f64, f64) {
-    (
-      self.logical_x as f64 * scale,
-      self.logical_y as f64 * scale,
-      self.logical_width as f64 * scale,
-      self.logical_height as f64 * scale,
+  pub const fn physical_bounds(&self, scale: f64) -> Rect {
+    let r = self.logical_rect();
+    Rect::from_xywh(
+      r.min_x * scale,
+      r.min_y * scale,
+      r.width() * scale,
+      r.height() * scale,
     )
   }
 
@@ -321,14 +332,8 @@ impl OutputInfo {
   ///
   /// the right and bottom edges are exclusive, so a point on a seam belongs
   /// to the output that starts there
-  pub fn contains_logical(&self, x: f64, y: f64) -> bool {
-    Rect::from_xywh(
-      self.logical_x.into(),
-      self.logical_y.into(),
-      self.logical_width.into(),
-      self.logical_height.into(),
-    )
-    .contains((x, y))
+  pub const fn contains_logical(&self, x: f64, y: f64) -> bool {
+    self.logical_rect().contains((x, y))
   }
 }
 
@@ -354,7 +359,8 @@ pub fn write_display_list<W: std::io::Write>(
         o.name.as_deref().unwrap_or("?").to_string(),
         format!("{},{}", o.logical_x, o.logical_y),
         format!("{}x{}", o.logical_width, o.logical_height),
-        o.scale().map_or_else(|| "?".to_string(), |s| format!("{s:.3}")),
+        o.scale()
+          .map_or_else(|| "?".to_string(), |s| format!("{s:.3}")),
       ]
     })
     .collect();
@@ -449,7 +455,7 @@ mod tests {
   }
 
   #[test]
-  fn info_global_scale_below_one_is_kept() {
+  fn output_info_global_scale_below_one_is_kept() {
     let info = OutputInfo {
       id: 0,
       name: None,
@@ -460,7 +466,7 @@ mod tests {
       physical_width: 1920,
       physical_height: 1080,
     };
-    assert_eq!(OutputCapture::info_global_scale(&[info]), Some(0.5));
+    assert_eq!(OutputInfo::global_scale(&[info]), Some(0.5));
   }
 
   #[cfg(target_os = "linux")]

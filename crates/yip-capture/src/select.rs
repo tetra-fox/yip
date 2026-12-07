@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow, bail};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use super::OutputInfo;
+use super::{OutputInfo, Rect};
 
 /// a display as the user names it on `-d`
 ///
@@ -90,6 +90,13 @@ pub enum CoordinateSpace {
   ///
   /// one unit = one PNG pixel in the saved file
   Physical,
+}
+
+impl Region {
+  /// returns the rect it covers, in its own space
+  pub fn rect(&self) -> Rect {
+    Rect::from_xywh(self.x.into(), self.y.into(), self.w.into(), self.h.into())
+  }
 }
 
 impl FromStr for Region {
