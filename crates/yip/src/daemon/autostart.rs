@@ -1,7 +1,8 @@
-//! per-user logon autostart for the windows daemon. a value under
-//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` launches the daemon
-//! at logon, with no admin and no service. the launched instance passes `--hidden`
-//! so it doesn't leave a console window open
+//! per-user logon autostart for the windows daemon
+//!
+//! a value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+//! launches the daemon at logon, with no admin and no service. the launched
+//! instance passes `--hidden` so it doesn't leave a console window open
 
 use anyhow::{Context, Result, bail};
 use std::os::windows::process::CommandExt;
@@ -17,13 +18,16 @@ use yip_capture::NAME;
 /// the Run key the value lives under. explorer runs each value here at logon
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
-/// spawn the daemon with no console window, for the immediate start on
-/// install. the logon path can't pass this (the Run key just runs a command
-/// line), so it relies on `--hidden` instead
+/// process flag that starts the daemon without a console
+///
+/// used for the immediate start on install. the logon path can't pass this
+/// (the Run key just runs a command line), so it relies on `--hidden`
+/// instead
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// register the daemon to start at logon and, unless one is already running,
-/// start it now
+/// registers the daemon to start at logon and starts it now
+///
+/// the immediate start is skipped when a daemon is already running
 pub(crate) fn install() -> Result<()> {
   let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
   let command = format!("\"{}\" daemon serve --hidden", exe.display());
@@ -62,8 +66,9 @@ pub(crate) fn install() -> Result<()> {
   Ok(())
 }
 
-/// spawn the daemon server as a hidden background process (no console
-/// window). shared by `yip daemon start` and `install`
+/// spawns the daemon server as a hidden background process
+///
+/// no console window. shared by `yip daemon start` and `install`
 pub(super) fn spawn_daemon() -> Result<()> {
   let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
   std::process::Command::new(&exe)
@@ -75,8 +80,10 @@ pub(super) fn spawn_daemon() -> Result<()> {
   Ok(())
 }
 
-/// remove the logon autostart value. a daemon already running keeps running
-/// and doesn't come back at the next logon
+/// removes the logon autostart value
+///
+/// a daemon already running keeps running and doesn't come back at the next
+/// logon
 pub(crate) fn uninstall() -> Result<()> {
   let name = value_name();
   // SAFETY: RUN_KEY and name are valid null-terminated wide strings
@@ -91,9 +98,11 @@ pub(crate) fn uninstall() -> Result<()> {
   Ok(())
 }
 
-/// hide this process's console window. the logon-launched daemon gets a
-/// console from explorer that it doesn't want. `--hidden` calls this at
-/// startup. a no-op when there's no console (e.g. the CREATE_NO_WINDOW start)
+/// hides this process's console window
+///
+/// the logon-launched daemon gets a console from explorer that it doesn't
+/// want. `--hidden` calls this at startup. a no-op when there's no console
+/// (e.g. the CREATE_NO_WINDOW start)
 pub(crate) fn hide_console() {
   // SAFETY: returns a null handle when the process has no console
   let hwnd = unsafe { GetConsoleWindow() };
