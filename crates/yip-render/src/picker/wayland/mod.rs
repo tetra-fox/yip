@@ -769,13 +769,20 @@ fn copy_mag_buffer(state: &mut AppState) {
     return;
   };
   if state.mag_pool.is_none() {
-    state.mag_pool =
-      smithay_client_toolkit::shm::slot::SlotPool::new((stride * h).max(4096) as usize, &state.shm)
-        .ok();
+    match smithay_client_toolkit::shm::slot::SlotPool::new(
+      (stride * h).max(4096) as usize,
+      &state.shm,
+    ) {
+      Ok(pool) => state.mag_pool = Some(pool),
+      Err(e) => {
+        tracing::warn!("creating the magnifier shm pool: {e}");
+        cap.frame.destroy();
+        state.mag_capture = None;
+        return;
+      }
+    }
   }
-  let Some(pool) = state.mag_pool.as_mut() else {
-    return;
-  };
+  let pool = state.mag_pool.as_mut().expect("the shm pool exists");
   match pool.create_buffer(w as i32, h as i32, stride as i32, format) {
     Ok((buffer, _canvas)) => {
       cap.frame.copy(buffer.wl_buffer());
