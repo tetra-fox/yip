@@ -47,3 +47,63 @@ pub(crate) enum PickerKey {
 pub(crate) enum PickerButton {
   Left,
 }
+
+/// turns high-resolution wheel deltas into whole [`PickerInput::PointerScroll`]
+/// steps. wayland's `value120` and win32's `WHEEL_DELTA` both count 120 per
+/// notch, and high-resolution wheels and touchpads send fractions of that
+#[derive(Default)]
+pub(crate) struct WheelSteps {
+  /// the part of a notch not yet emitted, in (-120, 120)
+  remainder: i32,
+}
+
+impl WheelSteps {
+  const PER_NOTCH: i32 = 120;
+
+  /// adds one event's delta (positive = scroll up) and returns the whole
+  /// steps it completes
+  pub(crate) const fn push(&mut self, delta_120: i32) -> i32 {
+    let total = self.remainder.saturating_add(delta_120);
+    self.remainder = total % Self::PER_NOTCH;
+    total / Self::PER_NOTCH
+  }
+
+  #[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(dead_code, reason = "only wayland reports pointer leave")
+  )]
+  pub(crate) const fn reset(&mut self) {
+    self.remainder = 0;
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::WheelSteps;
+
+  #[test]
+  fn partial_notches_add_up_to_a_step() {
+    let mut wheel = WheelSteps::default();
+    assert_eq!(wheel.push(30), 0);
+    assert_eq!(wheel.push(30), 0);
+    assert_eq!(wheel.push(30), 0);
+    assert_eq!(wheel.push(30), 1);
+    assert_eq!(wheel.push(-60), 0);
+    assert_eq!(wheel.push(-60), -1);
+  }
+
+  #[test]
+  fn whole_notches_keep_the_remainder() {
+    let mut wheel = WheelSteps::default();
+    assert_eq!(wheel.push(250), 2);
+    assert_eq!(wheel.push(110), 1);
+  }
+
+  #[test]
+  fn reset_drops_the_remainder() {
+    let mut wheel = WheelSteps::default();
+    assert_eq!(wheel.push(90), 0);
+    wheel.reset();
+    assert_eq!(wheel.push(90), 0);
+  }
+}

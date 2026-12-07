@@ -39,7 +39,7 @@ use crate::picker::app::{
   PickerOutcome, handle_picker_input, mark_window_dirty, tick_tween, update_uniforms_and_redraw,
 };
 use crate::picker::geom::Modifiers;
-use crate::picker::input::{PickerButton, PickerInput, PickerKey};
+use crate::picker::input::{PickerButton, PickerInput, PickerKey, WheelSteps};
 use crate::picker::render::{
   BackendSurface, OsCursorWarp, PickerBase, PickerMode, PickerState, create_picker_state,
   reconfigure_surface, render_window,
@@ -69,16 +69,23 @@ impl OsCursorWarp for WindowsCursorWarp {
 /// win32 wake bit for MsgWaitForMultipleObjectsEx: block forever until a
 /// message arrives (used when no animation is in flight)
 const INFINITE: u32 = u32::MAX;
-/// wheel notch magnitude; WM_MOUSEWHEEL deltas are multiples of this
-const WHEEL_DELTA: i32 = 120;
 
 /// raw win32 event, pushed from the wndproc and drained on the main thread.
 /// pointer moves carry the source window so the drain can add that monitor's
 /// origin to reach VD coords
 enum RawEvent {
-  Moved { window: usize, x: i32, y: i32 },
-  Button { pressed: bool },
-  Scroll { steps: i32 },
+  Moved {
+    window: usize,
+    x: i32,
+    y: i32,
+  },
+  Button {
+    pressed: bool,
+  },
+  /// raw WM_MOUSEWHEEL delta, 120 per notch
+  Scroll {
+    delta: i32,
+  },
   Key(PickerKey),
   Modifiers(Modifiers),
   Redraw(usize),
@@ -227,6 +234,7 @@ pub(crate) fn run(
 /// or wakes every ~16ms while a rect-slide tween is in flight so the
 /// animation advances
 fn event_loop(picker: &mut PickerState) -> Result<PickerOutcome> {
+  let mut wheel = WheelSteps::default();
   loop {
     let timeout = if picker.animating() { 16 } else { INFINITE };
     unsafe {
@@ -241,7 +249,7 @@ fn event_loop(picker: &mut PickerState) -> Result<PickerOutcome> {
       }
     }
 
-    if let Some(outcome) = drain_events(picker)? {
+    if let Some(outcome) = drain_events(picker, &mut wheel) {
       return Ok(outcome);
     }
     if picker.animating() {
@@ -253,7 +261,7 @@ fn event_loop(picker: &mut PickerState) -> Result<PickerOutcome> {
 
 /// translate the queued raw events into [`PickerInput`] and route them
 /// through the shared handler, returning the first non-`Continue` outcome
-fn drain_events(picker: &mut PickerState) -> Result<Option<PickerOutcome>> {
+fn drain_events(picker: &mut PickerState, wheel: &mut WheelSteps) -> Option<PickerOutcome> {
   let events = EVENTS.with_borrow_mut(std::mem::take);
   for e in events {
     let input = match e {
@@ -272,7 +280,10 @@ fn drain_events(picker: &mut PickerState) -> Result<Option<PickerOutcome>> {
         button: PickerButton::Left,
         pressed,
       },
-      RawEvent::Scroll { steps } => PickerInput::PointerScroll { delta_steps: steps },
+      RawEvent::Scroll { delta } => match wheel.push(delta) {
+        0 => continue,
+        steps => PickerInput::PointerScroll { delta_steps: steps },
+      },
       RawEvent::Key(key) => PickerInput::KeyPressed { key },
       RawEvent::Modifiers(mods) => PickerInput::Modifiers { mods },
       RawEvent::Redraw(idx) => {
@@ -282,10 +293,10 @@ fn drain_events(picker: &mut PickerState) -> Result<Option<PickerOutcome>> {
     };
     match handle_picker_input(picker, input) {
       PickerOutcome::Continue => {}
-      other => return Ok(Some(other)),
+      other => return Some(other),
     }
   }
-  Ok(None)
+  None
 }
 
 fn pump_dirty(picker: &mut PickerState) -> Result<()> {
@@ -371,8 +382,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
       // wheel delta is the signed high word of wParam. positive = wheel
       // forward = zoom in, matching PickerScroll's convention, so no sign
       // flip (unlike wayland)
-      let steps = hiword_signed(wparam.0 as isize) / WHEEL_DELTA;
-      push_event(RawEvent::Scroll { steps });
+      push_event(RawEvent::Scroll {
+        delta: hiword_signed(wparam.0 as isize),
+      });
       LRESULT(0)
     }
     // WM_SYSKEY* covers alt-held combinations: alt (VK_MENU) and any key

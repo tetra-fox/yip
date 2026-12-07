@@ -70,7 +70,7 @@ use yip_capture::OutputCapture;
 
 use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
 use super::geom::Modifiers;
-use super::input::{PickerButton, PickerInput, PickerKey};
+use super::input::{PickerButton, PickerInput, PickerKey, WheelSteps};
 use super::render::{
   BackendSurface, OsCursorWarp, PickerMode, PickerState, create_picker_state, reconfigure_surface,
   render_window,
@@ -174,6 +174,7 @@ struct AppState {
   /// window the pointer is over, from enter/leave events
   pointer_focus: Option<usize>,
   modifiers: Modifiers,
+  wheel: WheelSteps,
 
   windows: Vec<Window>,
   surface_to_window: HashMap<ObjectId, usize>,
@@ -261,6 +262,7 @@ pub(crate) fn run(
     keyboard: None,
     pointer_focus: None,
     modifiers: Modifiers::default(),
+    wheel: WheelSteps::default(),
     windows: Vec::new(),
     surface_to_window: HashMap::new(),
     picker: None,
@@ -1092,6 +1094,7 @@ impl PointerHandler for AppState {
         }
         PointerEventKind::Leave { .. } if self.pointer_focus == win_idx => {
           self.pointer_focus = None;
+          self.wheel.reset();
         }
         PointerEventKind::Motion { .. } => {
           if let Some(idx) = self.pointer_focus {
@@ -1124,12 +1127,12 @@ impl PointerHandler for AppState {
           if self.pointer_focus.is_none() {
             continue;
           }
-          // prefer high-res `value120` (120 units per notch),
-          // else the deprecated `discrete` count, else absolute
-          // scroll for direction only. wayland's positive is
-          // scroll-down, so negate to get up = +1 (zoom in)
+          // prefer high-res `value120`, else the deprecated
+          // `discrete` count, else absolute scroll for direction only.
+          // wayland's positive is scroll-down, so negate to get up = +1
+          // (zoom in)
           let steps = if vertical.value120 != 0 {
-            -vertical.value120 / 120
+            self.wheel.push(-vertical.value120)
           } else if vertical.discrete != 0 {
             -vertical.discrete
           } else if vertical.absolute != 0.0 {
