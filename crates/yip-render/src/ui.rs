@@ -699,7 +699,8 @@ mod tests {
   fn digits_share_one_width() {
     // the recording timer and the picker readout tick in place only while
     // every figure has the same hinted advance. the sweep covers every digit
-    // height to 200 px in 1/8 px steps, past the largest the chrome draws
+    // height to 200 px in 1/8 px steps, which reaches every whole ppem the
+    // font hints at up to 200 px
     for eighths in 4 * 8..=200 * 8 {
       let height = eighths as f32 / 8.0;
       let w = buffer_text_width("0", height);
