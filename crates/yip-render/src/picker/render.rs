@@ -15,8 +15,9 @@ use crate::stitch::{StitchResources, upload_screenshots};
 /// pair of corners describing a selection rect in VD coords
 pub(super) type Corners = ((f64, f64), (f64, f64));
 
-/// how long the snap-mode rect (window or display) takes to slide to the
-/// next hovered target. ease-out-cubic
+/// slide time of the snap-mode rect to the next hovered target
+///
+/// applies in window and display mode. ease-out-cubic
 const TWEEN_DURATION: Duration = Duration::from_millis(150);
 
 /// how long the whole overlay takes to fade in at open, on Windows only
@@ -24,8 +25,10 @@ const TWEEN_DURATION: Duration = Duration::from_millis(150);
 /// compositors elsewhere animate the window themselves. ease-out-cubic
 const FADE_DURATION: Duration = Duration::from_millis(250);
 
-/// running tween between two rects, live only in a snap mode (window or
-/// display) while the rect is mid-flight. cleared once it settles
+/// running tween between two snap-mode rects
+///
+/// live only in a snap mode (window or display) while the rect is
+/// mid-flight. cleared once it settles
 pub(super) struct Tween {
   pub(super) start: Corners,
   pub(super) end: Corners,
@@ -59,8 +62,9 @@ impl Tween {
   }
 }
 
-/// backend-supplied raw handles for one picker window. the backend must
-/// keep the native surface alive for the picker session
+/// backend-supplied raw handles for one picker window
+///
+/// the backend must keep the native surface alive for the picker session
 pub(crate) struct BackendSurface {
   pub(crate) display_handle: RawDisplayHandle,
   pub(crate) window_handle: RawWindowHandle,
@@ -76,7 +80,8 @@ pub(crate) struct BackendSurface {
 /// `None` without one: cursor_vd still updates and the rect and magnifier
 /// respond, but the OS crosshair doesn't follow arrow keys
 pub(crate) trait OsCursorWarp {
-  /// move the OS pointer by `(dx, dy)` in compositor logical pixels,
+  /// moves the OS pointer by `(dx, dy)` in compositor logical pixels
+  ///
   /// sub-pixel precision preserved
   fn warp_relative(&self, dx_logical: f64, dy_logical: f64);
 }
@@ -86,34 +91,44 @@ pub(crate) struct PickerState {
   pub(crate) queue: wgpu::Queue,
   pub(super) pipeline: wgpu::RenderPipeline,
   pub(crate) windows: Vec<WindowState>,
+  /// output placements in VD pixels
+  ///
   /// coords throughout are VD pixels: compositor logical pixels on wayland,
   /// desktop pixels on Windows
   pub(crate) placements: Vec<OutputCapture>,
-  /// coordinate space of the tooltip's cursor and size readout: logical, or
-  /// physical at the max scale
+  /// coordinate space of the tooltip's cursor and size readout
+  ///
+  /// logical, or physical at the max scale
   pub(super) tooltip_space: yip_capture::CoordinateSpace,
-  /// one view per placement (parallel indexing), cached so the stitch
-  /// loop doesn't recreate views per tile per monitor
+  /// one cached view per placement, parallel to `placements`
+  ///
+  /// cached so the stitch loop doesn't recreate views per tile per monitor
   screenshot_views: Vec<wgpu::TextureView>,
-  /// live-magnifier write targets, parallel to placements: the
-  /// recording picker's otherwise-empty textures, written per
-  /// screencopy region capture. `None` per slot on the frozen picker
-  /// (its textures are the capture itself)
+  /// live-magnifier write targets, parallel to `placements`
+  ///
+  /// the recording picker's otherwise-empty textures, written per
+  /// screencopy region capture. `None` per slot on the frozen picker (its
+  /// textures are the capture itself)
   #[cfg_attr(
     not(target_os = "linux"),
     expect(dead_code, reason = "only the wayland backend has a live magnifier")
   )]
   pub(crate) live_textures: Vec<Option<wgpu::Texture>>,
-  /// set by the backend when it can source live magnifier pixels
-  /// (wlr-screencopy bound), and gates the magnifier in the live picker
+  /// whether the backend can source live magnifier pixels
+  ///
+  /// set by the backend when wlr-screencopy is bound. gates the magnifier
+  /// in the live picker
   pub(crate) live_mag: bool,
-  /// stitch resources. `bind_group_layout` is shared with the picker
-  /// pipeline. the nearest-neighbor sampler avoids softening at seams
+  /// stitch pipeline, sampler and bind group layout
+  ///
+  /// `bind_group_layout` is shared with the picker pipeline. the
+  /// nearest-neighbor sampler avoids softening at seams
   stitch_pipeline: wgpu::RenderPipeline,
   stitch_sampler: wgpu::Sampler,
   bind_group_layout: wgpu::BindGroupLayout,
-  /// shared staging buffer pool, moved into the resulting `Stitch` on
-  /// teardown so repeat picker invocations don't re-mmap the staging
+  /// staging buffer pool, moved into the `Stitch` on teardown
+  ///
+  /// shared, so repeat picker invocations don't re-mmap the staging
   /// buffer
   staging_pool: std::sync::Arc<crate::gpu::StagingBufferPool>,
   pub(super) drag_start: Option<(f64, f64)>,
@@ -123,35 +138,45 @@ pub(crate) struct PickerState {
   /// topmost-first. empty -> window-mode falls back to per-monitor
   pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
   pub(super) mode: PickerMode,
-  /// true: the base scene is a frozen capture (screenshots). false:
-  /// the live desktop shows through (recording), and implies the
-  /// recording drag rules (single-monitor clamp, even snapping), and
-  /// the magnifier only with `live_mag`
+  /// whether the base scene is a frozen capture rather than the live desktop
+  ///
+  /// true: a frozen capture (screenshots). false: the live desktop shows
+  /// through (recording), and implies the recording drag rules
+  /// (single-monitor clamp, even snapping), and the magnifier only with
+  /// `live_mag`
   pub(super) freeze: bool,
   /// see [`DragClamp`]. `None` outside recording or before a press
   pub(super) drag_clamp: Option<DragClamp>,
   /// one-shot flag for the "no windows to snap to" hint
   pub(super) window_mode_hint_shown: bool,
-  /// backend-supplied OS pointer warp, set after `create_picker_state`.
+  /// backend-supplied OS pointer warp, set after `create_picker_state`
+  ///
   /// `None` when the platform can't warp (cursor_vd still updates)
   pub(crate) cursor_warp: Option<Box<dyn OsCursorWarp>>,
-  /// magnifier source-rect side length in source pixels, adjusted by
-  /// scroll wheel and clamped at the input handler
+  /// magnifier source-rect side length in source pixels
+  ///
+  /// adjusted by scroll wheel and clamped at the input handler
   pub(super) magnifier_viewport_pixels: u32,
-  /// tab toggles the tooltip + magnifier. some selections want the
-  /// pixels underneath unobstructed
+  /// whether the tooltip and magnifier show, toggled with tab
+  ///
+  /// some selections want the pixels underneath unobstructed
   pub(super) hud_visible: bool,
-  /// corners last shown in a snap mode (window or display), the start
-  /// point for a tween when the cursor moves to a new target. `None` in
-  /// drag mode or before the first snap-mode frame
+  /// corners last shown in a snap mode, where the next tween starts
+  ///
+  /// snap mode is window or display. the tween runs when the cursor moves
+  /// to a new target. `None` in drag mode or before the first snap-mode
+  /// frame
   pub(super) last_window_corners: Option<Corners>,
   /// active rect-slide animation, set only while a tween is in progress
   pub(super) tween: Option<Tween>,
-  /// start of the open fade-in, set by the windows backend once the overlay
-  /// is shown. `None` on platforms whose compositor animates the window
+  /// start of the open fade-in
+  ///
+  /// set by the windows backend once the overlay is shown. `None` on
+  /// platforms whose compositor animates the window
   pub(super) fade_start: Option<Instant>,
-  /// windows pending redraw. pushed from the input handler, drained
-  /// between dispatches
+  /// windows pending redraw
+  ///
+  /// pushed from the input handler, drained between dispatches
   pub(crate) dirty: Vec<usize>,
 }
 
@@ -163,8 +188,9 @@ impl PickerState {
     self.tween.is_some()
   }
 
-  /// the open fade-in factor, 0..1. 1.0 (fully in) once the fade elapses or
-  /// when no fade is running
+  /// returns the open fade-in factor, 0..1
+  ///
+  /// 1.0 (fully in) once the fade elapses or when no fade is running
   pub(crate) fn fade_value(&self) -> f32 {
     let Some(start) = self.fade_start else {
       return 1.0;
@@ -204,24 +230,30 @@ pub(crate) struct DragClamp {
   pub(super) ry: f64,
 }
 
-/// picker sub-mode. Drag <-> Window toggle with Space. Display is its own
-/// entry point (no toggle), launched with -D
+/// picker sub-mode
+///
+/// Drag <-> Window toggle with Space. Display is its own entry point (no
+/// toggle), launched with -D
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum PickerMode {
   /// click-and-drag a rectangle
   Drag,
-  /// window snap: the rect tracks whichever toplevel (or monitor, in the
-  /// fallback) is under the cursor
+  /// window snap: the rect tracks the toplevel under the cursor
+  ///
+  /// falls back to the monitor under the cursor when no toplevel is there
   Window,
-  /// display snap: the rect tracks whichever monitor is under the cursor,
-  /// skipping the toplevel layer
+  /// display snap: the rect tracks the monitor under the cursor
+  ///
+  /// skips the toplevel layer
   Display,
 }
 
 impl PickerState {
-  /// returns the two corners of the active selection rect after applying
-  /// modifier-key constraints (1:1 / from-center). `None` when nothing
-  /// should be highlighted (idle Drag mode, or no cursor position yet)
+  /// returns the corners of the active selection rect after modifiers
+  ///
+  /// applies the modifier-key constraints (1:1 / from-center). `None` when
+  /// nothing should be highlighted (idle Drag mode, or no cursor position
+  /// yet)
   pub(super) fn current_corners(&self) -> Option<((f64, f64), (f64, f64))> {
     match self.mode {
       PickerMode::Drag => {
@@ -262,15 +294,18 @@ impl PickerState {
     OutputCapture::bounding_rect(&self.placements).expect("picker has at least one placement")
   }
 
-  /// the monitor under the cursor in logical coords, Display mode's
-  /// rect-snap target. skips the toplevel layer, unlike
+  /// returns the monitor rect under the cursor, Display mode's snap target
+  ///
+  /// in logical coords. skips the toplevel layer, unlike
   /// `window_mode_rect_at`
   pub(super) fn display_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
     self.placement_at(cursor).map(OutputCapture::logical_rect)
   }
 
-  /// the monitor under `cursor`. half-open on the right and bottom, so a
-  /// point on a shared seam belongs to exactly one monitor
+  /// returns the monitor under `cursor`
+  ///
+  /// half-open on the right and bottom, so a point on a shared seam belongs
+  /// to exactly one monitor
   pub(super) fn placement_at(&self, cursor: (f64, f64)) -> Option<&OutputCapture> {
     self.placements.iter().find(|p| {
       let (x, y, w, h) = p.logical_rect();
@@ -290,8 +325,9 @@ impl PickerState {
     self.display_rect_at(cursor)
   }
 
-  /// the topmost toplevel containing the cursor, the one window mode
-  /// highlights and captures
+  /// returns the topmost toplevel containing the cursor
+  ///
+  /// window mode highlights and captures it
   pub(super) fn toplevel_at(
     &self,
     cursor: (f64, f64),
@@ -302,9 +338,11 @@ impl PickerState {
       .find(|w| w.contains(cursor.0, cursor.1))
   }
 
-  /// drop the picker UI state (surfaces, pipelines, per-window bindings)
-  /// and keep only what gpu_stitch needs, so the caller can dismiss the
-  /// overlay before the slow stitch
+  /// drops the picker UI state and keeps only what the stitch needs
+  ///
+  /// the dropped state is surfaces, pipelines and per-window bindings.
+  /// gpu_stitch needs none of it, so the caller can dismiss the overlay
+  /// before the slow stitch
   pub(crate) fn into_stitch_assets(self) -> crate::stitch::Stitch {
     crate::stitch::Stitch {
       device: self.device,
@@ -432,21 +470,24 @@ impl Uniforms {
 
 pub(crate) const PICKER_SHADER: &str = include_str!("../shaders/picker.wgsl");
 
-/// the surface format the picker pipeline is pre-built against. every
-/// wlroots/Hyprland/Sway/KWin compositor advertises it, and it's almost
-/// always what the "first sRGB format" heuristic lands on. surfaces
+/// surface format the picker pipeline is pre-built against
+///
+/// every wlroots/Hyprland/Sway/KWin compositor advertises it, and it's
+/// almost always what the "first sRGB format" heuristic lands on. surfaces
 /// without it fall back to a per-session pipeline rebuild
 pub(super) const PREWARMED_SURFACE_FORMAT: wgpu::TextureFormat =
   wgpu::TextureFormat::Bgra8UnormSrgb;
 
-/// picker GPU resources built once in [`crate::gpu::prewarm`] and reused
-/// across invocations: shader + render pipeline against the prewarmed
-/// surface format. `Clone` is shallow (wgpu Arc handles)
+/// picker GPU resources built once in [`crate::gpu::prewarm`]
+///
+/// reused across invocations: shader + render pipeline against the
+/// prewarmed surface format. `Clone` is shallow (wgpu Arc handles)
 #[derive(Clone)]
 pub(crate) struct PickerResources {
   pub(crate) shader: wgpu::ShaderModule,
-  /// pipeline pre-built for `PREWARMED_SURFACE_FORMAT`. exotic formats
-  /// fall back to a fresh pipeline built from `shader`
+  /// pipeline pre-built for `PREWARMED_SURFACE_FORMAT`
+  ///
+  /// exotic formats fall back to a fresh pipeline built from `shader`
   pub(crate) pipeline: wgpu::RenderPipeline,
 }
 
@@ -506,15 +547,17 @@ fn build_picker_pipeline(
   })
 }
 
-/// what the picker's base scene is made of, and whether a live
-/// magnifier source exists when it's the live desktop
+/// what the picker's base scene is made of
+///
+/// for the live desktop, also whether a live magnifier source exists
 #[derive(Copy, Clone)]
 pub(crate) enum PickerBase {
   /// frozen captures: the screenshot picker. magnifier samples them
   Frozen,
-  /// transparent overlay on the live desktop: the recording picker.
-  /// `magnifier` is true when the backend can stream region captures
-  /// into the placement textures (wlr-screencopy bound)
+  /// transparent overlay on the live desktop, for the recording picker
+  ///
+  /// `magnifier` is true when the backend can stream region captures into
+  /// the placement textures (wlr-screencopy bound)
   Live { magnifier: bool },
 }
 
@@ -779,21 +822,26 @@ pub(crate) fn create_picker_state(
   })
 }
 
-/// default magnifier source-rect side in source pixels. odd so the center
-/// is a real pixel under the cursor
+/// default magnifier source-rect side in source pixels
+///
+/// odd so the center is a real pixel under the cursor
 pub(super) const DEFAULT_MAGNIFIER_VIEWPORT: u32 = 9;
-/// min/max viewport size clamping scroll-wheel adjustments. both odd so
-/// center-pixel highlighting stays well-defined across the range
+/// min and max magnifier viewport sizes for scroll-wheel zoom
+///
+/// they clamp scroll-wheel adjustments. both odd so center-pixel
+/// highlighting stays well-defined across the range
 pub(super) const MIN_MAGNIFIER_VIEWPORT: u32 = 3;
 pub(super) const MAX_MAGNIFIER_VIEWPORT: u32 = 41;
-/// extra physical pixels the live magnifier's capture region extends
-/// past the source square, absorbing pointer motion between the request
-/// and the copy. chrome placement also clears this much so the tooltip
-/// and the magnifier box can't be captured into their own zoom
+/// physical pixels the live magnifier's capture extends past its square
+///
+/// the extra region absorbs pointer motion between the request and the
+/// copy. chrome placement also clears this much so the tooltip and the
+/// magnifier box can't be captured into their own zoom
 pub(crate) const MAGNIFIER_REGION_PAD: u32 = 8;
 
-/// the window's next swapchain texture, or `None` when it can't take a
-/// frame yet
+/// returns the window's next swapchain texture
+///
+/// `None` when it can't take a frame yet
 fn acquire_texture(
   win: &WindowState,
   device: &wgpu::Device,
@@ -824,16 +872,19 @@ fn acquire_texture(
   }
 }
 
-/// apply the current `config` to the wgpu surface. the backend mutates
-/// `windows[idx].config` first
+/// applies the window's current `config` to its wgpu surface
+///
+/// the backend mutates `windows[idx].config` first
 pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
   let win = &state.windows[idx];
   win.surface.configure(&state.device, &win.config);
 }
 
-/// draw and present one window. a frame the surface can't take right now
-/// goes back on the dirty queue: its uniforms are already written and the
-/// dedupe in `update_uniforms_and_redraw` won't queue it again
+/// draws and presents one window
+///
+/// a frame the surface can't take right now goes back on the dirty queue:
+/// its uniforms are already written and the dedupe in
+/// `update_uniforms_and_redraw` won't queue it again
 pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
   let Some(surface_texture) = acquire_texture(&state.windows[idx], &state.device)? else {
     mark_window_dirty(&mut state.dirty, idx);
