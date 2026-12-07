@@ -126,6 +126,10 @@ impl Bindings {
     for (id, _, _) in sessions {
       let s = &state.sessions[id];
       let Some(dev) = s.dmabuf_device else {
+        tracing::debug!(
+          output = id,
+          "session names no dmabuf device, falling back to shm"
+        );
         return Ok(None);
       };
       if let Some(prev) = common_dev
@@ -133,6 +137,12 @@ impl Bindings {
       {
         // multi-GPU layout: importing dmabufs from a different
         // render node into wgpu's gpu isn't handled, fall back to shm
+        tracing::debug!(
+          output = id,
+          dev = format_args!("{dev:#x}"),
+          other_dev = format_args!("{prev:#x}"),
+          "outputs on different drm devices, falling back to shm",
+        );
         return Ok(None);
       }
       common_dev = Some(dev);
@@ -163,6 +173,9 @@ impl Bindings {
       if tracing::enabled!(tracing::Level::DEBUG) {
         tracing::debug!(
           output = id,
+          width = s.width,
+          height = s.height,
+          dev = format_args!("{dev:#x}"),
           fourcc = format!("{fourcc:#x}"),
           intersection_mods = mods
             .iter()

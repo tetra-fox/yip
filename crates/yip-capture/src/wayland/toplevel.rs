@@ -81,6 +81,11 @@ impl WaylandCapturer {
         bindings.drive_dmabuf_capture(linux_dmabuf, sessions, event_queue, state, query)?
       {
         let capture = captures.pop().expect("single-session dmabuf capture");
+        tracing::debug!(
+          width = capture.handle.width,
+          height = capture.handle.height,
+          "captured window over dmabuf",
+        );
         return Ok(OutputCapture::from_toplevel_dmabuf(
           capture.handle,
           capture.transform,
@@ -89,9 +94,15 @@ impl WaylandCapturer {
     }
     let sessions =
       bindings.open_ext_toplevel_session(event_queue, state, identifier, include_cursor)?;
-    let mut pictures = bindings.drive_shm_capture(sessions, event_queue, state)?;
-    Ok(OutputCapture::from_toplevel_frame(
-      pictures.pop().expect("single-session shm capture"),
-    ))
+    let picture = bindings
+      .drive_shm_capture(sessions, event_queue, state)?
+      .pop()
+      .expect("single-session shm capture");
+    tracing::debug!(
+      width = picture.width,
+      height = picture.height,
+      "captured window over shm",
+    );
+    Ok(OutputCapture::from_toplevel_frame(picture))
   }
 }

@@ -54,11 +54,13 @@ impl WaylandCapturer {
   ) -> Result<Option<OutputCapture>> {
     // no DRM device seen on this connection yet means shm
     let Some(dev) = self.state.last_dmabuf_dev else {
+      tracing::debug!("no drm device seen on this connection, hyprland window over shm");
       return Ok(None);
     };
     // proxy clone: wire-object handles are cheap and this keeps the
     // binding out of the closure's &mut self captures
     let Some(linux_dmabuf) = self.bindings.linux_dmabuf.clone() else {
+      tracing::debug!("compositor lacks linux-dmabuf-v1, hyprland window over shm");
       return Ok(None);
     };
     let Some(mgr) = self.bindings.hypr_export_mgr.as_ref() else {
@@ -73,18 +75,34 @@ impl WaylandCapturer {
       // phase 1: wait for buffer_done (or failure)
       self.await_hyprland_buffer_done(handle)?;
       let Some((fourcc, width, height)) = self.state.hypr_session.as_ref().unwrap().dmabuf else {
+        tracing::debug!("hyprland export offered no dmabuf, falling back to shm");
         return Ok(None);
       };
       if width == 0 || height == 0 {
         anyhow::bail!("compositor advertised zero-sized dmabuf for hyprland export");
       }
       if !fourcc_importable(fourcc) {
+        tracing::debug!(
+          fourcc = format_args!("{fourcc:#x}"),
+          "hyprland export dmabuf format not importable, falling back to shm",
+        );
         return Ok(None);
       }
       let modifiers = query(fourcc);
       if modifiers.is_empty() {
+        tracing::debug!(
+          fourcc = format_args!("{fourcc:#x}"),
+          "driver samples no modifier for the hyprland export format, falling back to shm",
+        );
         return Ok(None);
       }
+      tracing::debug!(
+        width,
+        height,
+        fourcc = format_args!("{fourcc:#x}"),
+        modifiers = modifiers.len(),
+        "hyprland export dmabuf picked",
+      );
       let allocator = match Allocator::from_dev_t(dev) {
         Ok(a) => a,
         Err(e) => {
@@ -178,6 +196,13 @@ impl WaylandCapturer {
           anyhow::anyhow!("compositor advertised no wl_shm format for hyprland toplevel export")
         })?;
         let size = shm_pool_size(s.width, s.height, s.stride)?;
+        tracing::debug!(
+          width = s.width,
+          height = s.height,
+          stride = s.stride,
+          ?format,
+          "hyprland export shm buffer picked",
+        );
         (format, s.width, s.height, s.stride, size)
       };
       // phase 2: allocate matching shm buffer + request copy. the compositor

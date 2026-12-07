@@ -103,6 +103,7 @@ impl Allocator {
       .open(&path)
       .with_context(|| format!("opening DRM node {}", path.display()))?;
     let gbm = GbmDevice::new(file).context("creating gbm device")?;
+    tracing::debug!(dev = format_args!("{dev:#x}"), path = %path.display(), "gbm allocator opened");
     Ok(Self { gbm })
   }
 
@@ -144,7 +145,7 @@ impl Allocator {
     // modifier-aware API first, with then without the RENDERING flag. the
     // first usable bo wins. otherwise the last attempt's error carries the
     // detail
-    if let Ok(bo) = check(
+    match check(
       "with_modifiers2(modifiers, RENDERING)",
       self.gbm.create_buffer_object_with_modifiers2::<()>(
         width,
@@ -154,7 +155,8 @@ impl Allocator {
         BufferObjectFlags::RENDERING,
       ),
     ) {
-      return Ok(bo);
+      Ok(bo) => return Ok(bo),
+      Err(e) => tracing::debug!("gbm rendering allocation refused, retrying without: {e:#}"),
     }
     let last_err = match check(
       "with_modifiers(modifiers)",
@@ -246,10 +248,19 @@ pub(crate) fn pick_dmabuf_format(
     if !intersection.is_empty() {
       return Some((*fourcc, intersection));
     }
+    tracing::trace!(
+      fourcc = format_args!("{fourcc:#x}"),
+      driver_mods = drv.len(),
+      "no explicit modifier overlap for fourcc",
+    );
     // compositor said INVALID and the driver supports LINEAR: try
     // LINEAR. some compositor/driver combos write LINEAR for INVALID
     let linear = u64::from(DrmModifier::Linear);
     if comp_mods.iter().any(|m| DrmModifier::Invalid == *m) && drv.contains(&linear) {
+      tracing::debug!(
+        fourcc = format_args!("{fourcc:#x}"),
+        "compositor offers only implicit modifiers, trying linear",
+      );
       return Some((*fourcc, vec![linear]));
     }
   }
@@ -272,6 +283,7 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
     .features()
     .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
   {
+    tracing::debug!("device lacks dmabuf import, no driver modifiers");
     return Vec::new();
   }
   let Ok((_, vk_format)) = formats_for(fourcc) else {
@@ -282,6 +294,7 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
   // on the guard and never store the guard or borrowed handles past the
   // `drop(hal_dev)` below
   let Some(hal_dev) = (unsafe { device.as_hal::<Vulkan>() }) else {
+    tracing::debug!("device is not vulkan-backed, no driver modifiers");
     return Vec::new();
   };
   let instance = hal_dev.shared_instance().raw_instance().clone();
@@ -309,7 +322,7 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
   // first pass and `list` was rebuilt with a mutable slice pointing at it,
   // so the driver writes at most `count` entries
   unsafe { instance.get_physical_device_format_properties2(phys, vk_format, &mut props2) };
-  buf
+  let mods: Vec<u64> = buf
     .into_iter()
     // we only sample these textures
     .filter(|p| {
@@ -319,7 +332,14 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
     // single-plane only; multi-plane would be YUV, which we don't handle
     .filter(|p| p.drm_format_modifier_plane_count == 1)
     .map(|p| p.drm_format_modifier)
-    .collect()
+    .collect();
+  tracing::trace!(
+    fourcc = format_args!("{fourcc:#x}"),
+    reported = count,
+    sampleable = mods.len(),
+    "driver modifiers",
+  );
+  mods
 }
 
 /// imports a captured dmabuf into wgpu as a sampleable texture
@@ -343,6 +363,14 @@ pub fn import_to_wgpu(
   } = handle;
 
   let (wgpu_format, _) = formats_for(fourcc)?;
+  tracing::trace!(
+    label,
+    width,
+    height,
+    fourcc = format_args!("{fourcc:#x}"),
+    modifier = format_args!("{modifier:#x}"),
+    "importing dmabuf",
+  );
   let size = wgpu::Extent3d {
     width,
     height,

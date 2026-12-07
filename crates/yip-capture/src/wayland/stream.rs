@@ -115,14 +115,20 @@ impl WaylandCapturer {
     include_cursor: bool,
   ) -> Result<Feed<'a>> {
     match &self.bindings.output_path {
-      OutputPath::Ext(_) => Ok(Feed::Ext(self.open_output_stream(
-        output,
-        modifier_query,
-        include_cursor,
-      )?)),
-      OutputPath::Kwin { .. } => Ok(Feed::Pipewire(
-        self.open_screencast(Cast::Output(output), include_cursor)?,
-      )),
+      OutputPath::Ext(_) => {
+        tracing::debug!(output = ?output.name, "recording output over ext-image-copy-capture");
+        Ok(Feed::Ext(self.open_output_stream(
+          output,
+          modifier_query,
+          include_cursor,
+        )?))
+      }
+      OutputPath::Kwin { .. } => {
+        tracing::debug!(output = ?output.name, "recording output over KWin screencast");
+        Ok(Feed::Pipewire(
+          self.open_screencast(Cast::Output(output), include_cursor)?,
+        ))
+      }
     }
   }
 
@@ -140,15 +146,19 @@ impl WaylandCapturer {
         let identifier = identifier.as_deref().context(
           "this window matched no ext-foreign-toplevel-list entry, which recording a hyprland window needs",
         )?;
+        tracing::debug!(identifier, "recording window over ext-image-copy-capture");
         Ok(Feed::Ext(self.open_toplevel_stream(
           identifier,
           modifier_query,
           include_cursor,
         )?))
       }
-      WindowHandle::Kwin { uuid } => Ok(Feed::Pipewire(
-        self.open_screencast(Cast::Window(uuid), include_cursor)?,
-      )),
+      WindowHandle::Kwin { uuid } => {
+        tracing::debug!(uuid, "recording window over KWin screencast");
+        Ok(Feed::Pipewire(
+          self.open_screencast(Cast::Window(uuid), include_cursor)?,
+        ))
+      }
     }
   }
 
@@ -221,6 +231,8 @@ impl WaylandCapturer {
     modifier_query: ModifierQuery<'a>,
     include_cursor: bool,
   ) -> Result<OutputStream<'a>> {
+    let _span =
+      tracing::debug_span!("open_stream", session = id, cursor = include_cursor).entered();
     let OutputPath::Ext(ext) = &self.bindings.output_path else {
       bail!("compositor lacks ext-image-copy-capture-v1, which recording needs");
     };
@@ -299,6 +311,15 @@ impl WaylandCapturer {
       .context("compositor offered no dmabuf device for this source")?;
     let (fourcc, modifiers) = pick_dmabuf_format(&s.dmabuf_formats, modifier_query)
       .context("no (fourcc, modifier) overlap between compositor and driver")?;
+    tracing::debug!(
+      session = id,
+      width,
+      height,
+      dev = format_args!("{dev:#x}"),
+      fourcc = format_args!("{fourcc:#x}"),
+      modifiers = modifiers.len(),
+      "stream layout negotiated",
+    );
     Ok(Layout {
       width,
       height,
@@ -396,6 +417,11 @@ impl OutputStream<'_> {
       match self.wait_ready(deadline)? {
         WaitOutcome::Ready(i) => {
           self.first_frame = i;
+          tracing::debug!(
+            buffer = i,
+            transform = ?self.transform(),
+            "stream first frame captured",
+          );
           return Ok(());
         }
         WaitOutcome::Resized => self.handles = Some(self.renegotiate()?),
@@ -445,6 +471,7 @@ impl OutputStream<'_> {
     frame.capture();
     self.cap.event_queue.flush()?;
     self.armed = Some((frame, index));
+    tracing::trace!(buffer = index, "stream frame armed");
     Ok(())
   }
 
@@ -479,6 +506,7 @@ impl OutputStream<'_> {
             .expect("stream session is registered");
           s.failed = None;
           s.ready = false;
+          tracing::debug!(session = self.session_id, "stream source resized");
           return Ok(WaitOutcome::Resized);
         }
         bail!(
@@ -488,9 +516,11 @@ impl OutputStream<'_> {
       if s.ready {
         let (frame, index) = self.armed.take().expect("checked at entry");
         frame.destroy();
+        tracing::trace!(buffer = index, "stream frame ready");
         return Ok(WaitOutcome::Ready(index));
       }
       if final_pass {
+        tracing::trace!("stream frame deadline passed");
         return Ok(WaitOutcome::Deadline);
       }
       self.cap.event_queue.flush()?;
@@ -562,6 +592,7 @@ impl OutputStream<'_> {
 
 impl Drop for OutputStream<'_> {
   fn drop(&mut self) {
+    tracing::debug!(session = self.session_id, "closing capture stream");
     if let Some((frame, _)) = self.armed.take() {
       frame.destroy();
     }

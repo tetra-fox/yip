@@ -9,7 +9,7 @@
 use anyhow::{Context, Result, bail};
 use smithay_client_toolkit::shm::Shm;
 use wayland_client::{
-    Connection, EventQueue, QueueHandle,
+    Connection, EventQueue, Proxy, QueueHandle,
     globals::{GlobalList, registry_queue_init},
     protocol::wl_output,
 };
@@ -20,6 +20,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
+use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1;
 
 use super::kwin::KwinScreenshot;
 use super::{Bindings, ExtCapture, OutputPath, State};
@@ -57,9 +58,20 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
   // metadata-matching ambiguity). other compositors use the ext path
   let hypr_export_mgr: Option<HyprlandToplevelExportManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
 
+  tracing::debug!(
+    linux_dmabuf = linux_dmabuf.as_ref().map(Proxy::version),
+    hyprland_export = hypr_export_mgr.is_some(),
+    toplevel_list = toplevel_list_bound,
+    "wayland globals bound",
+  );
+
   while !state.all_outputs_ready() {
     event_queue.blocking_dispatch(&mut state)?;
   }
+  tracing::debug!(
+    outputs = state.ready_outputs().len(),
+    "wayland outputs ready"
+  );
 
   Ok((
     Bindings {
@@ -91,6 +103,10 @@ fn bind_output_path(
       } else {
         None
       };
+    tracing::info!(
+      toplevel_source = toplevel_source_mgr.is_some(),
+      "capturing over ext-image-copy-capture-v1",
+    );
     return Ok(OutputPath::Ext(ExtCapture {
       source_mgr,
       capture_mgr,
@@ -102,10 +118,12 @@ fn bind_output_path(
      (ext_output_image_capture_source_manager_v1 + ext_image_copy_capture_manager_v1) \
      nor KWin's org.kde.KWin.ScreenShot2 D-Bus interface",
   )?;
-  Ok(OutputPath::Kwin {
-    stills,
-    // stills don't need it. a missing global only fails a recording, which
-    // says so when it asks
-    screencast: globals.bind(qh, 1..=4, ()).ok(),
-  })
+  // stills don't need it. a missing global only fails a recording, which
+  // says so when it asks
+  let screencast: Option<ZkdeScreencastUnstableV1> = globals.bind(qh, 1..=4, ()).ok();
+  tracing::info!(
+    screencast = screencast.is_some(),
+    "capturing over KWin ScreenShot2, no ext-image-copy-capture-v1",
+  );
+  Ok(OutputPath::Kwin { stills, screencast })
 }

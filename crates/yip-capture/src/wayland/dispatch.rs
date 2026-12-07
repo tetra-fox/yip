@@ -17,7 +17,7 @@ use smithay_client_toolkit::{
   registry_handlers,
 };
 use wayland_client::{
-  Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
+  Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop,
   protocol::{wl_buffer, wl_output},
 };
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
@@ -61,11 +61,22 @@ impl OutputHandler for State {
     &mut self.outputs
   }
 
-  fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+  fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+    tracing::debug!(output = %output.id(), "wl_output bound");
+  }
 
-  fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+  fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+    tracing::trace!(output = %output.id(), "wl_output updated");
+  }
 
-  fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+  fn output_destroyed(
+    &mut self,
+    _: &Connection,
+    _: &QueueHandle<Self>,
+    output: wl_output::WlOutput,
+  ) {
+    tracing::debug!(output = %output.id(), "wl_output removed");
+  }
 }
 
 // lookups scan ForeignToplevelList on each request, so a change needs no
@@ -75,7 +86,13 @@ impl ForeignToplevelListHandler for State {
     &mut self.toplevels
   }
 
-  fn new_toplevel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: ExtForeignToplevelHandleV1) {
+  fn new_toplevel(
+    &mut self,
+    _: &Connection,
+    _: &QueueHandle<Self>,
+    toplevel: ExtForeignToplevelHandleV1,
+  ) {
+    tracing::trace!(toplevel = %toplevel.id(), "toplevel mapped");
   }
 
   fn update_toplevel(
@@ -90,8 +107,9 @@ impl ForeignToplevelListHandler for State {
     &mut self,
     _: &Connection,
     _: &QueueHandle<Self>,
-    _: ExtForeignToplevelHandleV1,
+    toplevel: ExtForeignToplevelHandleV1,
   ) {
+    tracing::trace!(toplevel = %toplevel.id(), "toplevel closed");
   }
 }
 
@@ -156,6 +174,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
     }
     match event {
       ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
+        tracing::trace!(session = id, width, height, "capture session buffer size");
         s.width = width;
         s.height = height;
       }
@@ -168,6 +187,11 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
         // device is a packed dev_t. accept only the 8-byte form
         if let Ok(arr) = <[u8; 8]>::try_from(device.as_slice()) {
           let dev = u64::from_ne_bytes(arr);
+          tracing::trace!(
+            session = id,
+            dev = format_args!("{dev:#x}"),
+            "capture session dmabuf device"
+          );
           s.dmabuf_device = Some(dev);
           state.last_dmabuf_dev = Some(dev);
         }
@@ -181,8 +205,17 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
           .collect();
         s.dmabuf_formats.push((format, mods));
       }
-      ext_image_copy_capture_session_v1::Event::Done => s.done = true,
+      ext_image_copy_capture_session_v1::Event::Done => {
+        tracing::trace!(
+          session = id,
+          shm_formats = s.formats.len(),
+          dmabuf_formats = s.dmabuf_formats.len(),
+          "capture session constraints done",
+        );
+        s.done = true;
+      }
       ext_image_copy_capture_session_v1::Event::Stopped => {
+        tracing::trace!(session = id, "capture session stopped");
         s.failed = Some(FailureReason::Stopped);
       }
       _ => {}
@@ -223,10 +256,14 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for State {
       } => {
         s.transform = Some(t);
       }
-      ext_image_copy_capture_frame_v1::Event::Ready => s.ready = true,
+      ext_image_copy_capture_frame_v1::Event::Ready => {
+        tracing::trace!(session = id, "capture frame ready");
+        s.ready = true;
+      }
       ext_image_copy_capture_frame_v1::Event::Failed {
         reason: WEnum::Value(r),
       } => {
+        tracing::trace!(session = id, reason = ?r, "capture frame failed");
         s.failed = Some(r);
       }
       _ => {}
@@ -253,6 +290,7 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
         height,
         stride,
       } => {
+        tracing::trace!(?format, width, height, stride, "hyprland frame shm buffer");
         s.format = Some(format);
         s.width = width;
         s.height = height;
@@ -263,6 +301,12 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
         width,
         height,
       } => {
+        tracing::trace!(
+          fourcc = format_args!("{format:#x}"),
+          width,
+          height,
+          "hyprland frame dmabuf buffer",
+        );
         s.dmabuf = Some((format, width, height));
       }
       hyprland_toplevel_export_frame_v1::Event::BufferDone => {
@@ -281,6 +325,7 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
         s.ready = true;
       }
       hyprland_toplevel_export_frame_v1::Event::Failed => {
+        tracing::trace!("hyprland frame failed");
         s.failed = true;
       }
       // damage is ignored because the whole buffer is read
@@ -299,6 +344,7 @@ impl Dispatch<ZkdeScreencastStreamUnstableV1, ()> for State {
     _: &QueueHandle<Self>,
   ) {
     use super::screencast::Reply;
+    tracing::debug!(?event, "KWin screencast reply");
     state.screencast = Some(match event {
       zkde_screencast_stream_unstable_v1::Event::Created { node } => Reply::Created(node),
       zkde_screencast_stream_unstable_v1::Event::Failed { error } => Reply::Failed(error),

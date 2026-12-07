@@ -77,6 +77,7 @@ impl WaylandCapturer {
         (stream, format!("window {uuid}"))
       }
     };
+    tracing::debug!(cast = %name, cursor = include_cursor, "requesting KWin screencast");
     let reply = loop {
       if let Some(reply) = self.state.screencast.take() {
         break reply;
@@ -102,6 +103,7 @@ impl WaylandCapturer {
 
 impl Drop for Screencast {
   fn drop(&mut self) {
+    tracing::debug!(node = self.node, "closing KWin screencast");
     self.stream.close();
     // the process may exit right after, and an unflushed close never reaches
     // KWin. a failed flush means the connection is gone, and KWin drops the

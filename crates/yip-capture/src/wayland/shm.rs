@@ -113,6 +113,7 @@ impl Bindings {
       let height = s.height;
       let stride = width * 4;
       let size = (stride as usize) * (height as usize);
+      tracing::debug!(session = id, width, height, ?format, "shm buffer picked");
 
       // the compositor writes the pool only between capture() and ready,
       // and it is read only after every frame is ready
@@ -164,6 +165,7 @@ impl Bindings {
       })
       .collect::<Result<_>>()?;
 
+    let _decode = tracing::debug_span!("shm_decode", outputs = per_capture.len()).entered();
     per_capture
       .par_iter_mut()
       .zip(transforms.par_iter())

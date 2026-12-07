@@ -62,6 +62,7 @@ impl KwinScreenshot {
     let conn = session_bus_with(SERVICE)?;
     let proxy = zbus::block_on(ScreenShot2Proxy::new(&conn, SERVICE))
       .context("creating the ScreenShot2 proxy")?;
+    tracing::debug!("KWin ScreenShot2 proxy created");
     Ok(Self { proxy })
   }
 
@@ -111,6 +112,7 @@ impl KwinScreenshot {
       ("native-resolution", Variant::from(true)),
       ("include-cursor", Variant::from(include_cursor)),
     ]);
+    tracing::debug!(output = name, "calling KWin CaptureScreen");
     call_with_pipe(async |pipe| self.proxy.capture_screen(name, &options, pipe).await)
       .with_context(|| format!("KWin CaptureScreen for {name}"))
   }
@@ -126,6 +128,7 @@ impl KwinScreenshot {
       ("include-decoration", Variant::from(true)),
       ("include-shadow", Variant::from(false)),
     ]);
+    tracing::debug!(uuid, "calling KWin CaptureWindow");
     let (frame, pipe) =
       call_with_pipe(async |pipe| self.proxy.capture_window(uuid, &options, pipe).await)
         .with_context(|| format!("KWin CaptureWindow for {uuid}"))?;
@@ -168,6 +171,7 @@ pub fn session_bus_with(service: &str) -> Result<Connection> {
     if !owned {
       bail!("nothing owns {service} on the session bus");
     }
+    tracing::debug!(service, "session bus service found");
     Ok(conn)
   })
 }
@@ -222,6 +226,14 @@ impl RawFrame {
       stride,
       format,
     } = *reply;
+    tracing::debug!(
+      %kind,
+      width,
+      height,
+      stride,
+      qimage_format = format,
+      "KWin frame layout",
+    );
     if kind != "raw" {
       bail!("KWin sent a {kind:?} image, expected \"raw\"");
     }

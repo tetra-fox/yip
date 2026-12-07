@@ -395,6 +395,7 @@ pub struct WaylandCapturer {
 impl WaylandCapturer {
   /// connects, binds globals, and roundtrips until outputs are advertised
   pub fn new() -> Result<Self> {
+    let _span = tracing::debug_span!("wayland_connect").entered();
     let conn = Connection::connect_to_env().context("connecting to the wayland compositor")?;
     let (bindings, state, event_queue) = setup::setup(&conn)?;
     Ok(Self {
@@ -427,6 +428,9 @@ impl WaylandCapturer {
       guard.read()?;
     }
     self.event_queue.dispatch_pending(&mut self.state)?;
+    if !self.state.all_outputs_ready() {
+      tracing::debug!("waiting for a new output to advertise itself");
+    }
     while !self.state.all_outputs_ready() {
       self.event_queue.blocking_dispatch(&mut self.state)?;
     }
@@ -446,6 +450,12 @@ impl crate::Capturer for WaylandCapturer {
 
   fn capture_outputs(&mut self, request: crate::OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
     use crate::OutputDelivery;
+    let _span = tracing::debug_span!(
+      "capture_outputs",
+      outputs = request.outputs.len(),
+      cursor = request.include_cursor,
+    )
+    .entered();
     let crate::OutputRequest {
       outputs,
       delivery,
@@ -454,10 +464,12 @@ impl crate::Capturer for WaylandCapturer {
     match (&self.bindings.output_path, delivery) {
       // kwin only hands back CPU pixels, so a gpu request uploads them
       (OutputPath::Kwin { stills, .. }, _) => {
+        tracing::debug!("capturing outputs over KWin ScreenShot2");
         let frames = stills.capture_outputs(outputs, include_cursor)?;
         Ok(shm_frames_to_captures(outputs, frames))
       }
       (OutputPath::Ext(ext), OutputDelivery::Cpu) => {
+        tracing::debug!("capturing outputs over shm, cpu delivery requested");
         let resolved = self.state.resolve(outputs)?;
         let frames = self.bindings.capture_outputs_shm(
           ext,
@@ -540,6 +552,8 @@ impl crate::Capturer for WaylandCapturer {
     include_cursor: bool,
   ) -> Result<OutputCapture> {
     use crate::{OutputDelivery, WindowHandle};
+    let _span =
+      tracing::debug_span!("capture_toplevel", ?handle, cursor = include_cursor).entered();
     let modifier_query = match delivery {
       OutputDelivery::Cpu => None,
       OutputDelivery::GpuPreferred(query) => Some(query),
@@ -555,6 +569,7 @@ impl crate::Capturer for WaylandCapturer {
             "capturing a KWin window needs KWin's screenshot interface, which yip only uses without ext-image-copy-capture"
           );
         };
+        tracing::debug!("capturing window over KWin ScreenShot2");
         return stills
           .capture_window(uuid, include_cursor)
           .map(OutputCapture::from_toplevel_frame);
@@ -565,6 +580,7 @@ impl crate::Capturer for WaylandCapturer {
     if self.bindings.hypr_export_mgr.is_some() {
       match hyprland::parse_hyprland_address(address) {
         Ok(toplevel) => {
+          tracing::debug!("capturing window over hyprland-toplevel-export-v1");
           return self.capture_hyprland_toplevel(toplevel, modifier_query, include_cursor);
         }
         Err(e) => {
@@ -575,6 +591,7 @@ impl crate::Capturer for WaylandCapturer {
     // ext path: portable, but the picker's (app_id, title) matcher
     // only yields an identifier when the pair is unambiguous both sides
     if let Some(identifier) = identifier.as_deref() {
+      tracing::debug!("capturing window over ext-foreign-toplevel image capture");
       return self.capture_ext_toplevel(identifier, modifier_query, include_cursor);
     }
     anyhow::bail!(
@@ -599,7 +616,6 @@ impl Bindings {
     modifier_query: &dyn Fn(u32) -> Vec<u64>,
     include_cursor: bool,
   ) -> Result<Vec<OutputCapture>> {
-    let t0 = std::time::Instant::now();
     let resolved = state.resolve(outputs)?;
 
     if let Some(linux_dmabuf) = &self.linux_dmabuf {
@@ -608,11 +624,7 @@ impl Bindings {
       if let Some(dmabufs) =
         self.drive_dmabuf_capture(linux_dmabuf, sessions, event_queue, state, modifier_query)?
       {
-        tracing::debug!(
-          outputs = dmabufs.len(),
-          elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0,
-          "dmabuf capture",
-        );
+        tracing::debug!(outputs = dmabufs.len(), "captured outputs over dmabuf");
         return Ok(
           outputs
             .iter()
@@ -621,14 +633,12 @@ impl Bindings {
             .collect(),
         );
       }
+    } else {
+      tracing::debug!("compositor lacks linux-dmabuf-v1, capturing over shm");
     }
 
     let frames = self.capture_outputs_shm(ext, &resolved, event_queue, state, include_cursor)?;
-    tracing::debug!(
-      outputs = frames.len(),
-      elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0,
-      "shm capture",
-    );
+    tracing::debug!(outputs = frames.len(), "captured outputs over shm");
     Ok(shm_frames_to_captures(outputs, frames))
   }
 }
