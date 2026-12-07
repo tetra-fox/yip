@@ -32,10 +32,10 @@ const TAGLINES: &[&str] = &[
   "yeah its peam",
 ];
 
-/// custom `--version` handler. tty: figlet with the version number on
-/// the last line and a random italic tagline below. non-tty: the bare
-/// `<name> <version>` for piped/scripted callers. clap's built-in
-/// `--version` is disabled in favor of this for layout control
+/// `yip version` and `yip --version`. tty: figlet with the version number
+/// on the last line and a random italic tagline below. non-tty: the bare
+/// `<name> <version>` for piped/scripted callers. TopCli declares the
+/// flag itself instead of clap's built-in one for this layout
 pub(crate) fn print_version() {
   let stdout = std::io::stdout();
   if !std::io::IsTerminal::is_terminal(&stdout) {

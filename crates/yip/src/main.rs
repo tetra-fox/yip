@@ -41,6 +41,9 @@ use yip_render::output::{Destination, output_summary, write_outputs};
 struct TopCli {
   #[command(subcommand)]
   command: Option<Command>,
+  /// print version info, same as `yip version`
+  #[arg(short = 'V', long, exclusive = true)]
+  version: bool,
   #[command(flatten)]
   shot: Cli,
 }
@@ -107,6 +110,10 @@ fn emit_completions(shell: CompletionShell) {
 
 fn main() -> Result<()> {
   let top = TopCli::parse();
+  if top.version {
+    cli::print_version();
+    return Ok(());
+  }
   let Some(command) = top.command else {
     return screenshot(top.shot);
   };
@@ -310,4 +317,21 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     output_summary(width, height, dest.as_ref(), cli.clipboard)
   );
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use clap::Parser;
+
+  use super::TopCli;
+
+  fn parse(args: &[&str]) -> Result<TopCli, clap::Error> {
+    TopCli::try_parse_from(std::iter::once(yip_capture::NAME).chain(args.iter().copied()))
+  }
+
+  #[test]
+  fn version_flag_parses() {
+    assert!(parse(&["--version"]).unwrap().version);
+    assert!(parse(&["-V"]).unwrap().version);
+  }
 }
