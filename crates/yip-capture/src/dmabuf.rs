@@ -22,7 +22,7 @@
 //! fence makes that write visible to Vulkan. works on Mesa and on
 //! NVIDIA's proprietary driver from ~545+
 
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -173,13 +173,6 @@ impl Allocator {
         modifiers.len()
       )
     })
-  }
-
-  /// borrow the gbm device's fd, for callers doing their own drm-side
-  /// queries (none today)
-  #[allow(dead_code)]
-  pub(crate) fn drm_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-    self.gbm.as_fd()
   }
 }
 
