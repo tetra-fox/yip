@@ -108,7 +108,7 @@ pub struct OutputCapture {
 }
 
 impl OutputCapture {
-  pub fn from_shm_frame(info: &OutputInfo, frame: Picture) -> Self {
+  pub(crate) fn from_shm_frame(info: &OutputInfo, frame: Picture) -> Self {
     Self {
       physical_size: (frame.width, frame.height),
       logical_origin: (info.logical_x, info.logical_y),
