@@ -162,7 +162,7 @@ pub(crate) struct PickerState {
 }
 
 impl PickerState {
-  /// true while the rect tween is mid-flight
+  /// returns whether the rect tween is mid-flight
   pub(crate) const fn tween_active(&self) -> bool {
     self.tween.is_some()
   }
@@ -183,14 +183,14 @@ impl PickerState {
     1.0 - (1.0 - t).powi(3)
   }
 
-  /// true while the open fade-in is still ramping
+  /// returns whether the open fade-in is still ramping
   pub(crate) fn fade_active(&self) -> bool {
     self
       .fade_start
       .is_some_and(|start| start.elapsed() < FADE_DURATION)
   }
 
-  /// true while any animation (rect tween or open fade) needs another frame
+  /// returns whether an animation (rect tween or open fade) needs another frame
   pub(crate) fn animating(&self) -> bool {
     self.tween_active() || self.fade_active()
   }
@@ -250,7 +250,7 @@ impl PickerState {
     }
   }
 
-  /// bounds the drag rect and its anchor stay inside
+  /// returns the bounds the drag rect and its anchor stay inside
   ///
   /// the press monitor's clamp when recording, else the desktop. a frozen
   /// rect past the desktop would pad the PNG with pixels the overlay never
@@ -261,7 +261,7 @@ impl PickerState {
       .map_or_else(|| self.desktop_bounds(), |c| c.bounds)
   }
 
-  /// the bounding box around every monitor
+  /// returns the bounding box around every monitor
   pub(super) fn desktop_bounds(&self) -> Rect {
     OutputCapture::bounding_rect(&self.placements).expect("picker has at least one placement")
   }
@@ -285,7 +285,7 @@ impl PickerState {
       .find(|p| p.logical_rect().contains(cursor))
   }
 
-  /// in window mode, the rect to highlight
+  /// returns the rect window mode highlights at `cursor`
   ///
   /// the topmost toplevel containing the cursor, falling back to the monitor
   /// under the cursor. `None` when the cursor is in no monitor, as after a
@@ -307,7 +307,7 @@ impl PickerState {
     self.toplevels.iter().find(|w| w.rect.contains(cursor))
   }
 
-  /// the selection rect as shown, through the snap-mode tween
+  /// returns the selection rect as shown, through the snap-mode tween
   ///
   /// in window and display mode it returns the eased rect, starting or
   /// rebasing a tween as the target moves. in drag mode it passes
