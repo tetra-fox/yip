@@ -147,7 +147,7 @@ impl Bindings {
           tracing::debug!(
             output = id,
             advertised = advertised.join("; "),
-            "dmabuf: no (fourcc, modifier) overlap; falling back to shm",
+            "no (fourcc, modifier) overlap, falling back to shm",
           );
         }
         return Ok(None);
@@ -173,7 +173,7 @@ impl Bindings {
     let allocator = match DmabufAllocator::from_dev_t(dev) {
       Ok(a) => a,
       Err(e) => {
-        tracing::warn!("dmabuf allocator init failed ({e:#}); falling back to shm");
+        tracing::warn!("dmabuf allocator init failed, falling back to shm: {e:#}");
         return Ok(None);
       }
     };
@@ -196,7 +196,7 @@ impl Bindings {
       ) {
         Ok(pair) => pair,
         Err(e) => {
-          tracing::warn!("dmabuf buffer for output {id}: {e:#}. falling back to shm");
+          tracing::warn!("dmabuf buffer for output {id} failed, falling back to shm: {e:#}");
           return Ok(None);
         }
       };
@@ -252,7 +252,7 @@ impl Bindings {
         tracing::warn!(
             output = p.id,
             reason = ?reason,
-            "compositor rejected dmabuf; falling back to shm",
+            "compositor rejected dmabuf, falling back to shm",
         );
         return Ok(None);
       }

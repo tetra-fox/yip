@@ -92,7 +92,7 @@ impl WaylandCapturer {
       let allocator = match Allocator::from_dev_t(dev) {
         Ok(a) => a,
         Err(e) => {
-          tracing::warn!("dmabuf allocator init failed ({e:#}), falling back to shm");
+          tracing::warn!("dmabuf allocator init failed, falling back to shm: {e:#}");
           return Ok(None);
         }
       };
@@ -107,7 +107,7 @@ impl WaylandCapturer {
       ) {
         Ok(pair) => pair,
         Err(e) => {
-          tracing::warn!("dmabuf buffer for hyprland toplevel: {e:#}. falling back to shm");
+          tracing::warn!("dmabuf buffer for hyprland toplevel failed, falling back to shm: {e:#}");
           return Ok(None);
         }
       };
