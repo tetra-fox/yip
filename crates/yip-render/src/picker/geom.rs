@@ -6,9 +6,10 @@ pub(super) struct LocalSelection {
   pub(super) edges_mask: u32,
 }
 
-/// modifier-key state. each backend populates this from its native
-/// keyboard-modifier events and feeds it through
-/// [`super::input::PickerInput::Modifiers`]
+/// modifier-key state
+///
+/// each backend populates this from its native keyboard-modifier events and
+/// feeds it through [`super::input::PickerInput::Modifiers`]
 #[derive(Copy, Clone, Default, PartialEq)]
 pub(crate) struct Modifiers {
   pub(crate) shift: bool,

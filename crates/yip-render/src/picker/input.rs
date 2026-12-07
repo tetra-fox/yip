@@ -1,8 +1,9 @@
 use super::geom::Modifiers;
 
-/// backend-agnostic picker event. each backend translates its native
-/// pointer/keyboard events into this and feeds
-/// [`super::app::handle_picker_input`]. no surface-lifecycle variants
+/// backend-agnostic picker event
+///
+/// each backend translates its native pointer/keyboard events into this and
+/// feeds [`super::app::handle_picker_input`]. no surface-lifecycle variants
 /// (close/configure/resize). backends handle those internally
 pub(crate) enum PickerInput {
   /// key releases are ignored. modifier state comes via `Modifiers`
@@ -13,13 +14,15 @@ pub(crate) enum PickerInput {
     button: PickerButton,
     pressed: bool,
   },
-  /// position in VD coords. backends translate from native window-local
-  /// coords before sending
+  /// pointer position in VD coords
+  ///
+  /// backends translate from native window-local coords before sending
   PointerMoved {
     position: (f64, f64),
   },
-  /// vertical mouse-wheel / touchpad scroll, in *logical steps* (one
-  /// per wheel notch). positive = scroll up (zoom in), negative =
+  /// vertical wheel or touchpad scroll, in logical steps
+  ///
+  /// one step per wheel notch. positive = scroll up (zoom in), negative =
   /// scroll down (zoom out). backends sign-normalize before sending
   PointerScroll {
     delta_steps: i32,
@@ -32,8 +35,9 @@ pub(crate) enum PickerInput {
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum PickerKey {
   Escape,
-  /// toggles window-mode (macOS-style snap to hovered toplevel). with no
-  /// toplevels to snap to it snaps to the monitor under the cursor
+  /// window-mode toggle (macOS-style snap to the hovered toplevel)
+  ///
+  /// with no toplevels to snap to it snaps to the monitor under the cursor
   Space,
   ArrowUp,
   ArrowDown,
@@ -61,8 +65,9 @@ pub(crate) struct WheelSteps {
 impl WheelSteps {
   const PER_NOTCH: i32 = 120;
 
-  /// adds one event's delta (positive = scroll up) and returns the whole
-  /// steps it completes
+  /// adds one event's delta and returns the whole steps it completes
+  ///
+  /// `delta_120` is positive for scroll up
   pub(crate) const fn push(&mut self, delta_120: i32) -> i32 {
     let total = self.remainder.saturating_add(delta_120);
     self.remainder = total % Self::PER_NOTCH;
