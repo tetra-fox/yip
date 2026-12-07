@@ -1,17 +1,17 @@
-//! per-tick frame conversion for recording: each tick imports the
-//! newest stream buffer into wgpu, renders it through the stitch
-//! pipeline into an RGBA target, and reads it back. the render pass is
-//! where the byte reorder (BGRA sources), the crop and undoing the source's
-//! rotation or mirroring happen, so the cpu never touches a pixel until the
-//! converted frame lands in the reused output buffer.
+//! per-tick frame conversion for recording
 //!
-//! the import is deliberately per frame, not once at startup: a fresh
-//! VkImage gets a fresh layout acquire, which is what makes the
-//! compositor's newest write to the shared memory visible to sampling.
-//! importing once and sampling repeatedly freezes on the first frame,
-//! because from wgpu's view nothing ever writes the texture again, so
-//! no barrier is ever emitted for the foreign writes. the import costs
-//! well under a millisecond against a 16.6 ms frame budget
+//! each tick imports the newest stream buffer into wgpu, renders it through the
+//! stitch pipeline into an RGBA target, and reads it back. the render pass does
+//! the byte reorder (BGRA sources), the crop and undoing the source's rotation
+//! or mirroring, so the cpu never touches a pixel until the converted frame
+//! lands in the reused output buffer
+//!
+//! the import happens every frame: a fresh VkImage gets a fresh layout acquire,
+//! which is what makes the compositor's newest write to the shared memory
+//! visible to sampling. importing once and sampling repeatedly freezes on the
+//! first frame, because from wgpu's view nothing ever writes the texture again,
+//! so no barrier is ever emitted for the foreign writes. the import costs well
+//! under a millisecond against a 16.6 ms frame budget
 
 use anyhow::{Context as _, Result, anyhow};
 use wgpu::util::DeviceExt;
@@ -20,8 +20,9 @@ use crate::gpu::Prewarmed;
 use crate::stitch::{FULL_CLIP, StitchUniforms, rgba8_texture};
 use yip_capture::{BufferTransform, DmabufHandle, import_to_wgpu};
 
-/// a sub-rect of the source as it shows on screen, in physical pixels. the
-/// recording region path crops at conversion time so the encoder only ever
+/// a sub-rect of the source as it shows on screen, in physical pixels
+///
+/// the recording region path crops at conversion time so the encoder only ever
 /// sees region-sized frames
 #[derive(Copy, Clone, Debug)]
 pub struct Crop {
@@ -31,8 +32,9 @@ pub struct Crop {
   pub h: u32,
 }
 
-/// the quad that draws `crop` of a source whose on-screen size is `screen`
-/// over `dst_clip`, upright
+/// builds the upright quad that draws `crop` over `dst_clip`
+///
+/// `screen` is the source's on-screen size
 fn crop_uniforms(
   transform: BufferTransform,
   screen: (u32, u32),
@@ -61,23 +63,27 @@ pub struct FrameConverter {
   uniforms: wgpu::Buffer,
   target: wgpu::Texture,
   staging: wgpu::Buffer,
-  /// staging buffer bytes per row, width*4 rounded up to wgpu's 256-byte
-  /// copy alignment
+  /// staging buffer bytes per row
+  ///
+  /// width*4 rounded up to wgpu's 256-byte copy alignment
   bpr: u32,
   width: u32,
   height: u32,
   /// letterbox mode: clear the target each convert (black bars)
   clear: bool,
-  /// the converted frame, reused across ticks. holding the last
-  /// conversion here is what makes repeat-frame pacing free: a tick
-  /// with no new capture just re-encodes this buffer
+  /// the converted frame, reused across ticks
+  ///
+  /// holding the last conversion here is what makes repeat-frame pacing free: a
+  /// tick with no new capture just re-encodes this buffer
   pub rgba: Vec<u8>,
 }
 
 impl FrameConverter {
-  /// `buffer_size` is the source buffer's full dimensions and `transform`
-  /// how it's turned against the screen. `crop` selects the on-screen
-  /// sub-rect that becomes the output frame (`None` = the whole source)
+  /// builds a converter whose frames are `crop` of the upright source
+  ///
+  /// `buffer_size` is the source buffer's full dimensions and `transform` how
+  /// it's turned against the screen. `crop` selects the on-screen sub-rect that
+  /// becomes the output frame (`None` = the whole source)
   pub fn new(
     warmed: &Prewarmed,
     buffer_size: (u32, u32),
@@ -87,10 +93,11 @@ impl FrameConverter {
     Self::build(warmed, buffer_size, transform, crop, None)
   }
 
-  /// letterbox the whole source into a fixed `target`: used after a
-  /// recorded source resizes or turns, when the encoder's dimensions are
-  /// locked but the on-screen size changed. aspect is preserved; the bars
-  /// are black
+  /// builds a converter that letterboxes the whole source into `target`
+  ///
+  /// used after a recorded source resizes or turns, when the encoder's
+  /// dimensions are locked but the on-screen size changed. aspect is preserved
+  /// and the bars are black
   pub fn new_fit(
     warmed: &Prewarmed,
     buffer_size: (u32, u32),
@@ -119,8 +126,8 @@ impl FrameConverter {
       h: screen.1,
     });
     let (width, height) = fit.unwrap_or((crop.w, crop.h));
-    // letterbox: scale the source to fit the fixed target,
-    // centered; full-quad otherwise
+    // letterbox: scale the source to fit the fixed target, centered. full-quad
+    // otherwise
     let dst_clip = if let Some((tw, th)) = fit {
       let scale = (f64::from(tw) / f64::from(screen.0)).min(f64::from(th) / f64::from(screen.1));
       let qw = (f64::from(screen.0) * scale / f64::from(tw)) as f32;
@@ -168,23 +175,26 @@ impl FrameConverter {
     }
   }
 
-  /// the output frame's size, which stays the encoder's across a rebuild
+  /// returns the output frame's size
+  ///
+  /// a rebuild keeps it at the encoder's size
   pub const fn size(&self) -> (u32, u32) {
     (self.width, self.height)
   }
 
-  /// the source transform this converter was built to undo
+  /// returns the source transform this converter undoes
   pub const fn transform(&self) -> BufferTransform {
     self.transform
   }
 
-  /// render `frame`, a dmabuf of the size and transform this converter was
-  /// built for, into the RGBA target and read it back into `self.rgba`.
-  /// synchronous: when this returns, the gpu is done with the source buffer
-  /// and its producer may reuse it
+  /// renders `frame` and reads it back into `self.rgba`
+  ///
+  /// `frame` is a dmabuf of the size and transform this converter was built
+  /// for. synchronous: when this returns, the gpu is done with the source
+  /// buffer and its producer may reuse it
   pub fn convert(&mut self, frame: DmabufHandle) -> Result<()> {
-    // fresh import per frame; see the module doc for why once-only
-    // import freezes on the first frame
+    // fresh import per frame. the module doc says why a once-only import
+    // freezes on the first frame
     let texture =
       import_to_wgpu(&self.device, frame, "rec-capture").context("importing the frame's dmabuf")?;
     let src_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
