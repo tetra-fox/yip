@@ -1,11 +1,12 @@
-//! capture orchestrator. walks a [`CapturePlan`] (built by [`crate::plan`])
-//! once, drives the backend and the gpu stitch, and lands the resulting
-//! pixels in a [`Sink`]. the sink is the only thing that differs between
-//! the in-memory `Picture` path (clipboard) and the streaming PNG path
-//! (file/stdout): each plan branch hands the sink either a finished
-//! `Picture` or a `StitchCtx` + rect, and the sink decides whether to
-//! buffer rgba or stream PNG strips. routing decisions live in
-//! [`crate::plan`]. this module never re-derives them
+//! capture orchestrator that walks a [`CapturePlan`] into a [`Sink`]
+//!
+//! walks the plan (built by [`crate::plan`]) once, drives the backend and
+//! the gpu stitch, and lands the resulting pixels in the sink. the sink is
+//! the only thing that differs between the in-memory `Picture` path
+//! (clipboard) and the streaming PNG path (file/stdout): each plan branch
+//! hands the sink either a finished `Picture` or a `StitchCtx` + rect, and
+//! the sink decides whether to buffer rgba or stream PNG strips. routing
+//! decisions live in [`crate::plan`]. this module never re-derives them
 
 use anyhow::{Context, Result, anyhow};
 
@@ -19,10 +20,12 @@ use yip_render::output::Destination;
 use yip_render::png::Compression;
 use yip_render::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_png};
 
-/// where a request's pixels go. each plan branch feeds the sink through one
-/// of two entry points: [`Sink::take_picture`] for a finished CPU frame (the
-/// shm paths) or [`Sink::stitch`] for a gpu stitch the sink can render
-/// straight to PNG without the full-rgba allocation
+/// destination a request's pixels go to
+///
+/// each plan branch feeds the sink through one of two entry points:
+/// [`Sink::take_picture`] for a finished CPU frame (the shm paths) or
+/// [`Sink::stitch`] for a gpu stitch the sink can render straight to PNG
+/// without the full-rgba allocation
 pub(crate) trait Sink {
   /// what a finished request yields
   type Output;
@@ -30,9 +33,11 @@ pub(crate) trait Sink {
   /// land an already-decoded CPU frame
   fn take_picture(self, picture: Picture) -> Result<Self::Output>;
 
-  /// render a gpu stitch of the rect `(corner_a, corner_b)` (logical
-  /// coords). `Ok(None)` when the rect produced no pixels (an empty
-  /// intersection), which the caller turns into an error
+  /// renders a gpu stitch of the rect between two logical corners
+  ///
+  /// the rect is `(corner_a, corner_b)` in logical coords. `Ok(None)` when
+  /// the rect produced no pixels (an empty intersection), which the caller
+  /// turns into an error
   fn stitch(
     self,
     ctx: &StitchCtx<'_>,
@@ -41,8 +46,10 @@ pub(crate) trait Sink {
   ) -> Result<Option<Self::Output>>;
 }
 
-/// collects a [`Picture`] in memory. the clipboard needs raw rgba, so `-c`
-/// and the daemon's IPC payload take this path
+/// sink that collects a [`Picture`] in memory
+///
+/// the clipboard needs raw rgba, so `-c` and the daemon's IPC payload take
+/// this path
 pub(crate) struct BufferSink;
 
 impl Sink for BufferSink {
@@ -62,9 +69,11 @@ impl Sink for BufferSink {
   }
 }
 
-/// encodes PNG straight into `dest` and yields the image's dimensions. on
-/// the stitch branch this skips the full-rgba allocation: tiles stream into
-/// a strip buffer while mtpng's workers compress the previous strip.
+/// sink that encodes PNG straight into `dest`
+///
+/// yields the image's dimensions. on the stitch branch this skips the
+/// full-rgba allocation: tiles stream into a strip buffer while mtpng's
+/// workers compress the previous strip
 ///
 /// `dest` is opened when encoding starts: after the capture on the
 /// picture branch, and after the rect passes its intersection and memory
@@ -96,11 +105,13 @@ impl Sink for PngSink<'_> {
   }
 }
 
-/// run a request to completion. matches the [`CapturePlan`] once and routes
-/// each branch's pixels through `sink`. `Ok(None)` means the picker was
-/// cancelled. `warmed` is required for every plan except SingleOutput
-/// (which [`CapturePlan::needs_wgpu`] reports false for). SingleOutput
-/// still prefers a warmed device when one is present
+/// runs a request to completion through `sink`
+///
+/// matches the [`CapturePlan`] once and routes each branch's pixels through
+/// `sink`. `Ok(None)` means the picker was cancelled. `warmed` is required
+/// for every plan except SingleOutput (which [`CapturePlan::needs_wgpu`]
+/// reports false for). SingleOutput still prefers a warmed device when one
+/// is present
 pub(crate) fn produce<S: Sink>(
   cli: &Cli,
   capturer: &mut dyn Capturer,
@@ -171,9 +182,10 @@ pub(crate) fn produce<S: Sink>(
   }
 }
 
-/// dmabuf-preferred capture of `capture_set` for a stitch. the gpu-import
-/// request lets the backend hand back zero-copy dmabufs the stitch samples
-/// directly, falling back to shm internally
+/// captures `capture_set` for a stitch, preferring dmabufs
+///
+/// the gpu-import request lets the backend hand back zero-copy dmabufs the
+/// stitch samples directly, falling back to shm internally
 fn capture_for_stitch(
   cli: &Cli,
   capturer: &mut dyn Capturer,
@@ -188,7 +200,9 @@ fn capture_for_stitch(
   })
 }
 
-/// translate a physical-max-scale region into the logical-coord corners
+/// converts a physical region into logical stitch corners
+///
+/// translates a physical-max-scale region into the logical-coord corners
 /// `gpu_stitch` consumes, bailing if the rect misses every placement.
 /// `scale` is the physical/logical ratio from the unfiltered output set
 fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64), (f64, f64))> {
@@ -206,6 +220,8 @@ fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64)
   Ok(((x0, y0), (x1, y1)))
 }
 
+/// captures one output and reads back the selection on the gpu
+///
 /// single-output capture through a warmed device: dmabuf-preferred capture
 /// of just that output, then a gpu readback of only the selected pixels.
 /// beats the shm path's full-output compositor readback + cpu decode. when
@@ -261,9 +277,11 @@ fn produce_single_gpu<S: Sink>(
     .map(Some)
 }
 
-/// single-display fast path. shm decode of just `idx`, no wgpu. the planner
-/// only emits `SingleOutput` when the bytes can come straight off shm, so
-/// this requests `OutputDelivery::Cpu` and unwraps the one frame
+/// captures one display through shm, without wgpu
+///
+/// the single-display fast path: shm decode of just `idx`. the planner only
+/// emits `SingleOutput` when the bytes can come straight off shm, so this
+/// requests `OutputDelivery::Cpu` and unwraps the one frame
 fn produce_single_display(
   idx: usize,
   include_cursor: bool,
@@ -288,10 +306,11 @@ fn produce_single_display(
   Ok(capture.into_shm_picture())
 }
 
-/// crop `picture` to `crop` (in picture-pixel coords), returning a new
-/// Picture whose rgba is the contiguous sub-rect. crop is clamped to the
-/// picture's bounds so an off-by-one round from the planner's f64->i32
-/// conversion can't index past the buffer
+/// crops `picture` to `crop`, clamped to its bounds
+///
+/// `crop` is in picture-pixel coords. returns a new Picture whose rgba is
+/// the contiguous sub-rect. the clamp means an off-by-one round from the
+/// planner's f64->i32 conversion can't index past the buffer
 fn crop_picture(picture: Picture, crop: &Region) -> Picture {
   let src_w = picture.width as i32;
   let src_h = picture.height as i32;
@@ -317,10 +336,11 @@ fn crop_picture(picture: Picture, crop: &Region) -> Picture {
   }
 }
 
-/// what `run_picker` produces. `Toplevel` carries the window's own buffer
-/// (dmabuf where the compositor + driver allowed it, shm otherwise).
-/// `Stitch` carries the assembled desktop capture plus the rect, for the
-/// sink to render
+/// what `run_picker` produces
+///
+/// `Toplevel` carries the window's own buffer (dmabuf where the compositor
+/// and driver allowed it, shm otherwise). `Stitch` carries the assembled
+/// desktop capture plus the rect, for the sink to render
 enum PickerCapture {
   Toplevel(OutputCapture),
   Stitch {
@@ -330,10 +350,12 @@ enum PickerCapture {
   },
 }
 
-/// land a toplevel capture: shm frames go straight to the sink, dmabuf
-/// frames import + read back through a single-placement stitch. the
-/// capture sits at the origin with logical == physical, so full-rect
-/// corners read back exactly the buffer pixels
+/// lands a toplevel capture in the sink
+///
+/// shm frames go straight to the sink, dmabuf frames import + read back
+/// through a single-placement stitch. the capture sits at the origin with
+/// logical == physical, so full-rect corners read back exactly the buffer
+/// pixels
 fn produce_toplevel<S: Sink>(
   capture: OutputCapture,
   warmed: &Prewarmed,
@@ -354,6 +376,8 @@ fn produce_toplevel<S: Sink>(
     .map(Some)
 }
 
+/// runs the interactive picker and captures its selection
+///
 /// the picker branch. enumerates toplevels first so the picker can match
 /// window-mode rects to wayland identifiers, then drives the picker.
 /// returns `None` on user cancel. on a window-mode selection with a known
@@ -426,8 +450,9 @@ mod tests {
     Region { x, y, w, h }
   }
 
-  /// a backend whose every capture fails, as when the compositor refuses
-  /// the frame
+  /// backend whose every capture fails
+  ///
+  /// stands in for a compositor that refuses the frame
   struct FailingCapturer;
 
   impl Capturer for FailingCapturer {
