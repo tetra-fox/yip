@@ -4,7 +4,7 @@
 //! row names the codec and the pixel format its frames arrive in.
 //! adding a vendor (amf, qsv) is a new row + open arm, callers never
 //! change. a non-ffmpeg pipeline is the point where this would become a
-//! trait, per TODO.md's recording design
+//! trait
 //!
 //! v1 feeds every encoder cpu frames (RGBA in, sws-converted to the
 //! codec's format); nvenc and vaapi upload internally or via hw frames

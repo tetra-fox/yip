@@ -3,8 +3,7 @@
 # (grim, wayshot). prints per-row wall-clock for every available tool,
 # plus an internal `[prof]` breakdown for yip when the binary has the
 # instrumentation compiled in (the `release-debug` profile -- see
-# build.rs). prints a markdown summary table at the end so the numbers
-# can drop straight into OPTIMIZATIONS.md.
+# build.rs). prints a markdown summary table at the end.
 #
 # defaults assume the project author's hardware: three horizontally
 # arranged dell p2415q at 3840x2160 each, scale 1.67. monitors lay out

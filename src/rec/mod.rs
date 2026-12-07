@@ -2,8 +2,7 @@
 //! recording has its own flag namespace and runs standalone (the daemon
 //! stays screenshot-only): its long-lived stateful loop doesn't fit the
 //! one-shot request/response IPC, and wgpu cold start is round-off
-//! error against a seconds-to-minutes recording. the resolved design
-//! lives in TODO.md's recording section until the pieces land here
+//! error against a seconds-to-minutes recording
 
 use std::path::PathBuf;
 
