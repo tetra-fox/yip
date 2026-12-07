@@ -12,35 +12,35 @@ use super::{ClientMessage, read_response, write_msg};
 /// back to in-process), `Err` on protocol/transport failure after a
 /// connection was established
 pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
-    let Ok(mut stream) = transport::connect() else {
-        return Ok(None);
-    };
+  let Ok(mut stream) = transport::connect() else {
+    return Ok(None);
+  };
 
-    write_msg(&mut stream, &ClientMessage::Screenshot(cli.clone()))?;
+  write_msg(&mut stream, &ClientMessage::Screenshot(cli.clone()))?;
 
-    // stream the response straight to stdout so the daemon's large PNG
-    // payload (`-o -`) never sits in client memory
-    let stdout = std::io::stdout();
-    let mut stdout = stdout.lock();
-    let resp = read_response(&mut stream, &mut stdout)?;
-    if !resp.stderr.is_empty() {
-        let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
-    }
-    Ok(Some(resp.exit_code))
+  // stream the response straight to stdout so the daemon's large PNG
+  // payload (`-o -`) never sits in client memory
+  let stdout = std::io::stdout();
+  let mut stdout = stdout.lock();
+  let resp = read_response(&mut stream, &mut stdout)?;
+  if !resp.stderr.is_empty() {
+    let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
+  }
+  Ok(Some(resp.exit_code))
 }
 
 /// ask a running daemon to shut down (`yip daemon stop`). a no-op with a
 /// note when nothing is running, so it's safe to call unconditionally
 pub fn stop() -> Result<()> {
-    let Ok(mut stream) = transport::connect() else {
-        eprintln!("{}: no daemon running", crate::NAME);
-        return Ok(());
-    };
-    write_msg(&mut stream, &ClientMessage::Shutdown)?;
-    let stdout = std::io::stdout();
-    let resp = read_response(&mut stream, &mut stdout.lock())?;
-    if !resp.stderr.is_empty() {
-        let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
-    }
-    Ok(())
+  let Ok(mut stream) = transport::connect() else {
+    eprintln!("{}: no daemon running", crate::NAME);
+    return Ok(());
+  };
+  write_msg(&mut stream, &ClientMessage::Shutdown)?;
+  let stdout = std::io::stdout();
+  let resp = read_response(&mut stream, &mut stdout.lock())?;
+  if !resp.stderr.is_empty() {
+    let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
+  }
+  Ok(())
 }

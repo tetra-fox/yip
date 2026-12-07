@@ -18,48 +18,48 @@ pub const CHANNELS: u32 = 2;
 /// backend lifecycle handle. the sample path doesn't go through the
 /// trait: every backend pushes into the channel it was given at start
 pub trait AudioBackend {
-    /// end the capture stream and release the backend's thread. chunks
-    /// already sent stay readable on the receiver
-    fn stop(&mut self);
+  /// end the capture stream and release the backend's thread. chunks
+  /// already sent stay readable on the receiver
+  fn stop(&mut self);
 }
 
 /// a running desktop-audio capture: the receiving end of the sample
 /// channel plus the backend keeping it fed. dropping stops the backend
 pub struct AudioCapture {
-    /// interleaved f32 stereo at [`RATE`], in capture-order chunks
-    pub rx: Receiver<Vec<f32>>,
-    backend: Box<dyn AudioBackend>,
+  /// interleaved f32 stereo at [`RATE`], in capture-order chunks
+  pub rx: Receiver<Vec<f32>>,
+  backend: Box<dyn AudioBackend>,
 }
 
 impl AudioCapture {
-    /// capture what the user hears (the default output's monitor).
-    /// blocks until the backend is connected so a broken audio stack
-    /// fails the recording up front instead of producing a silent track
-    pub fn desktop() -> Result<Self> {
-        let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
-        #[cfg(target_os = "linux")]
-        {
-            let backend = pipewire::start(tx)?;
-            Ok(Self { rx, backend })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = tx;
-            let _ = &rx;
-            anyhow::bail!("--audio is not implemented on this platform yet");
-        }
+  /// capture what the user hears (the default output's monitor).
+  /// blocks until the backend is connected so a broken audio stack
+  /// fails the recording up front instead of producing a silent track
+  pub fn desktop() -> Result<Self> {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
+    #[cfg(target_os = "linux")]
+    {
+      let backend = pipewire::start(tx)?;
+      Ok(Self { rx, backend })
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+      let _ = tx;
+      let _ = &rx;
+      anyhow::bail!("--audio is not implemented on this platform yet");
+    }
+  }
 
-    /// stop capturing and wait for the backend thread. the receiver
-    /// keeps whatever chunks were already queued; the caller drains
-    /// them before finishing the encoder
-    pub fn stop(&mut self) {
-        self.backend.stop();
-    }
+  /// stop capturing and wait for the backend thread. the receiver
+  /// keeps whatever chunks were already queued; the caller drains
+  /// them before finishing the encoder
+  pub fn stop(&mut self) {
+    self.backend.stop();
+  }
 }
 
 impl Drop for AudioCapture {
-    fn drop(&mut self) {
-        self.backend.stop();
-    }
+  fn drop(&mut self) {
+    self.backend.stop();
+  }
 }

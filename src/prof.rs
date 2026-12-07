@@ -5,5 +5,5 @@
 
 #[cfg(yip_prof)]
 pub(crate) fn ms(a: std::time::Instant, b: std::time::Instant) -> f64 {
-    (b - a).as_secs_f64() * 1000.0
+  (b - a).as_secs_f64() * 1000.0
 }

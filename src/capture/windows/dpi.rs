@@ -3,7 +3,7 @@
 //! the capture geometry and the future picker need
 
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+  DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 
 /// opt the process into per-monitor-v2 dpi awareness. idempotent in effect:
@@ -11,7 +11,7 @@ use windows::Win32::UI::HiDpi::{
 /// ERROR_ACCESS_DENIED, which we ignore since the awareness we wanted is
 /// already in force
 pub fn ensure_per_monitor_v2() {
-    // SAFETY: no preconditions; the call only sets a process-wide flag.
-    // the error is deliberately dropped (see the doc comment above)
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+  // SAFETY: no preconditions; the call only sets a process-wide flag.
+  // the error is deliberately dropped (see the doc comment above)
+  let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
