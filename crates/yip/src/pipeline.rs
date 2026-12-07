@@ -66,8 +66,11 @@ impl Sink for BufferSink {
 /// the stitch branch this skips the full-rgba allocation: tiles stream into
 /// a strip buffer while mtpng's workers compress the previous strip.
 ///
-/// `dest` is opened only once pixels exist, so a cancelled picker or a
-/// failed capture leaves an existing file untouched
+/// `dest` is opened when encoding starts: after the capture on the
+/// picture branch, and after the rect passes its intersection and memory
+/// checks on the stitch branch. a cancelled picker, a failed capture or a
+/// refused rect leaves an existing file untouched. an error while encoding
+/// can still leave a partial file
 pub(crate) struct PngSink<'a> {
   pub dest: &'a Destination,
   pub compression: Compression,
@@ -87,7 +90,9 @@ impl Sink for PngSink<'_> {
     corner_a: (f64, f64),
     corner_b: (f64, f64),
   ) -> Result<Option<(u32, u32)>> {
-    gpu_stitch_to_png(ctx, corner_a, corner_b, self.compression, self.dest.open()?)
+    gpu_stitch_to_png(ctx, corner_a, corner_b, self.compression, || {
+      self.dest.open()
+    })
   }
 }
 

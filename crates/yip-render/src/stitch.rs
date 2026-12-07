@@ -575,6 +575,9 @@ pub fn gpu_stitch(
 /// strip buffer sized to one tile-row band; mtpng's workers compress in
 /// the background while the next strip renders.
 ///
+/// `open` is called only once the rect has passed every check that can
+/// refuse it, so a refused stitch never creates or truncates the output.
+///
 /// returns the dimensions written, or `None` when the rect intersects no
 /// monitor (same as gpu_stitch). a sub-pixel rect rounds up to 1x1
 pub fn gpu_stitch_to_png<W: Write>(
@@ -582,7 +585,7 @@ pub fn gpu_stitch_to_png<W: Write>(
   corner_a: (f64, f64),
   corner_b: (f64, f64),
   compression: crate::png::Compression,
-  writer: W,
+  open: impl FnOnce() -> Result<W>,
 ) -> Result<Option<(u32, u32)>> {
   let Some(plan) = intended_output(ctx.placements, corner_a, corner_b) else {
     return Ok(None);
@@ -598,6 +601,7 @@ pub fn gpu_stitch_to_png<W: Write>(
   crate::png::ensure_encodable(out_w, out_h)?;
   ensure_alloc_fits(out_w, strip_h_max)?;
   let mut strip = vec![0u8; row_stride_bytes * strip_h_max as usize];
+  let writer = open()?;
 
   // streaming stays on TruecolorAlpha: mtpng's parallel deflate already
   // runs alongside the next strip's GPU+memcpy work, so the RGBA->RGB
