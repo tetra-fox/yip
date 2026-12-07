@@ -152,9 +152,8 @@ struct AppState {
   /// completion time of the last capture, an anti-spin backstop under
   /// pointer-event storms (pacing comes from frame callbacks)
   mag_last: Option<std::time::Instant>,
-  /// a frame callback is armed to trigger the next capture; the
-  /// compositor fires it on its next paint, which is exactly when the
-  /// magnified pixels could have changed
+  /// a frame callback is armed to trigger the next capture on the
+  /// compositor's next paint
   mag_frame_armed: bool,
   /// last uploaded region (window, origin, bytes): an unchanged
   /// capture skips the upload and redraw, so a static screen doesn't
@@ -505,10 +504,12 @@ struct MagCapture {
   y_invert: bool,
 }
 
-/// request the next magnifier region capture when the machinery is idle
-/// and the magnifier is showing. called after every dispatch batch; the
-/// Ready/Failed handlers clear the in-flight slot so the loop
-/// self-paces at roughly the compositor's rate
+/// requests the next magnifier region capture when none is in flight and
+/// the magnifier is showing
+///
+/// runs after every dispatch batch, on each frame callback and on the
+/// 150 ms timer. the Ready and Failed handlers clear the in-flight slot,
+/// so captures pace themselves at about the compositor's rate
 fn request_mag_capture(state: &mut AppState) {
   if state.mag_capture.is_some() || state.outcome.is_some() {
     return;
@@ -525,8 +526,6 @@ fn request_mag_capture(state: &mut AppState) {
   let Some(cv) = picker.cursor_vd else {
     return;
   };
-  // ~one capture per paint; sleeping between them is the event loop's
-  // job, this just refuses to spin faster than the display
   if state
     .mag_last
     .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(15))
@@ -596,9 +595,8 @@ fn finish_mag_capture(state: &mut AppState) {
   };
   state.mag_last = Some(std::time::Instant::now());
   cap.frame.destroy();
-  // the next capture is paced by the compositor's next paint: that is
-  // the only moment the pixels under the cursor can have changed. a
-  // still screen arms once and sleeps until something moves
+  // the next capture waits for the compositor's next paint. the 150 ms
+  // timer covers paints that fire no frame callback
   arm_mag_frame(state, cap.window_idx);
   let (Some((w, h, stride, _format)), Some(buffer), Some(pool), Some(picker)) = (
     cap.shm_params,
@@ -728,7 +726,10 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
         height,
         stride,
       } if matches!(format, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888) => {
-        let cap = state.mag_capture.as_mut().expect("checked above");
+        let cap = state
+          .mag_capture
+          .as_mut()
+          .expect("a magnifier capture is in flight");
         cap.shm_params = Some((width, height, stride, format));
         // pre-v3 there is no BufferDone; copy straight away
         if frame.version() < 3 {
@@ -737,7 +738,10 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
       }
       zwlr_screencopy_frame_v1::Event::BufferDone => copy_mag_buffer(state),
       zwlr_screencopy_frame_v1::Event::Flags { flags } => {
-        let cap = state.mag_capture.as_mut().expect("checked above");
+        let cap = state
+          .mag_capture
+          .as_mut()
+          .expect("a magnifier capture is in flight");
         cap.y_invert = flags
           .into_result()
           .is_ok_and(|f| f.contains(zwlr_screencopy_frame_v1::Flags::YInvert));
@@ -901,10 +905,10 @@ impl CompositorHandler for AppState {
   ) {
   }
   fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
-    // the wl_surface.frame callback registered in pump_dirty resolved:
-    // the compositor is ready for the next animation frame. tick the
-    // tween (writes uniforms + marks dirty); pump_dirty renders and
-    // requests the next callback while tween_active holds
+    // a frame callback from pump_dirty (tween) or arm_mag_frame
+    // (magnifier) resolved. tick_tween writes uniforms and marks windows
+    // dirty, and pump_dirty renders and asks for the next callback while
+    // tween_active holds
     self.mag_frame_armed = false;
     if let Some(picker) = self.picker.as_mut() {
       super::app::tick_tween(picker);
