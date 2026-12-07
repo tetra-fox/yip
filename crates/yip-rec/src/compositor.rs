@@ -18,18 +18,21 @@ use yip_capture::{OutputInfo, WindowHandle};
 use yip_render::picker::HyprlandSource;
 
 pub(crate) trait CompositorInfo {
-  /// the output the user is on: the one under the pointer on hyprland,
-  /// KWin's active output on KWin, which follows pointer motion and window
-  /// activation
+  /// returns the output the user is on
+  ///
+  /// the one under the pointer on hyprland. on KWin, its active output, which
+  /// follows pointer motion and window activation
   fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo>;
 
-  /// a window's rect in global logical coords `(x, y, w, h)`. errs on a
-  /// handle from another compositor
+  /// returns a window's rect in global logical coords `(x, y, w, h)`
+  ///
+  /// errors on a handle from another compositor
   fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)>;
 }
 
-/// the running compositor's introspection impl, or `None` when it has
-/// no known ipc for these questions
+/// returns the running compositor's introspection impl
+///
+/// `None` when it has no known ipc for these questions
 pub(crate) fn detect() -> Option<Box<dyn CompositorInfo>> {
   match HyprlandSource::from_env() {
     Ok(Some(ipc)) => return Some(Box::new(Hyprland { ipc })),
