@@ -163,7 +163,7 @@ pub(crate) struct PickerState {
 
 impl PickerState {
   /// returns whether the rect tween is mid-flight
-  pub(crate) const fn tween_active(&self) -> bool {
+  const fn tween_active(&self) -> bool {
     self.tween.is_some()
   }
 
@@ -184,7 +184,7 @@ impl PickerState {
   }
 
   /// returns whether the open fade-in is still ramping
-  pub(crate) fn fade_active(&self) -> bool {
+  fn fade_active(&self) -> bool {
     self
       .fade_start
       .is_some_and(|start| start.elapsed() < FADE_DURATION)
