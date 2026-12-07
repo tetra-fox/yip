@@ -355,8 +355,10 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
   }
 }
 
-/// populate the tooltip fields on `uniforms`. shown on the monitor whose
-/// logical_rect contains the cursor, hidden elsewhere (tooltip_visible 0)
+/// fills the tooltip fields on `uniforms`
+///
+/// shown on the monitor whose logical_rect contains the cursor, hidden
+/// elsewhere (tooltip_visible 0)
 #[allow(clippy::too_many_arguments)]
 fn fill_tooltip(
   uniforms: &mut Uniforms,
@@ -459,9 +461,11 @@ fn fill_tooltip(
   uniforms.tooltip_glyphs2 = glyphs2;
 }
 
-/// populate the magnifier fields on `uniforms`, only when the cursor is
-/// over this monitor. the on-screen footprint stays roughly constant
-/// across viewport sizes, so cell size shrinks/grows with the source rect
+/// fills the magnifier fields on `uniforms`
+///
+/// only when the cursor is over this monitor. the on-screen footprint stays
+/// roughly constant across viewport sizes, so cell size shrinks/grows with
+/// the source rect
 fn fill_magnifier(
   uniforms: &mut Uniforms,
   cursor_vd: (f64, f64),
@@ -678,8 +682,10 @@ fn clamp_delta(
   (dx, dy)
 }
 
-/// mark every window for redraw, called once after `create_picker_state`
-/// so the first frame paints without waiting for input
+/// marks every window for redraw
+///
+/// called once after `create_picker_state` so the first frame paints
+/// without waiting for input
 // the windows backend renders each overlay itself as it reveals it
 #[cfg(target_os = "linux")]
 pub(crate) fn mark_all_dirty(state: &mut PickerState) {
