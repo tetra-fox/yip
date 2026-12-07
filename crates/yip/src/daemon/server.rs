@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
 use std::thread;
 
@@ -26,7 +24,7 @@ enum DaemonMsg {
   /// the response is dropped. the clipboard and file side effects happen
   /// inside `handle_request`
   Fire(Cli),
-  /// SIGINT or SIGTERM caught by the forwarder thread
+  /// SIGINT or SIGTERM caught by the signal waiter thread
   ///
   /// breaks the main loop so `DaemonApp` and its wgpu state drop in order
   /// before exit
@@ -146,82 +144,24 @@ fn tune_allocator_for_repeating_large_buffers() {
 #[cfg(not(target_os = "linux"))]
 const fn tune_allocator_for_repeating_large_buffers() {}
 
-/// write end of the signal handler's self-pipe
-///
-/// installed once in [`install_shutdown_signals`] and read by the forwarder
-/// thread
-#[cfg(unix)]
-static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
-
-/// async-signal-safe handler that writes a byte to the self-pipe
-///
-/// the forwarder thread reads it and posts `Shutdown`. sending on the
-/// channel here would not be safe (mpsc locks). `write(2)` is
-/// async-signal-safe
-#[cfg(unix)]
-extern "C" fn shutdown_signal_handler(_: libc::c_int) {
-  let fd = SIGNAL_WRITE_FD.load(Ordering::Acquire);
-  if fd >= 0 {
-    let byte: u8 = b's';
-    // SAFETY: write to a valid open fd. one-byte pipe writes are atomic.
-    // errors (EINTR, EPIPE) are ignored on purpose, the worst case is the
-    // daemon ignores the signal
-    unsafe {
-      libc::write(fd, std::ptr::from_ref(&byte).cast::<libc::c_void>(), 1);
-    }
-  }
-}
-
 /// installs SIGINT and SIGTERM handlers that post `Shutdown`
 ///
-/// the handlers are routed through a self-pipe so the main loop wakes via a
-/// `Shutdown` message and `DaemonApp` drops in order. the default `Term`
+/// a waiter thread turns the first signal into a `Shutdown` message so the
+/// main loop breaks and `DaemonApp` drops in order. the default `Term`
 /// disposition would skip rust drops and run the gpu driver's atexit
 /// cleanup, which deadlocks on NVIDIA unless the wgpu device and instance
 /// were dropped first
 #[cfg(unix)]
 fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   use anyhow::Context;
-  let mut fds = [0i32; 2];
-  // SAFETY: `pipe2` with a valid array pointer
-  let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
-  if r != 0 {
-    return Err(std::io::Error::last_os_error()).context("creating the shutdown signal pipe");
-  }
-  let [read_fd, write_fd] = fds;
-  SIGNAL_WRITE_FD.store(write_fd, Ordering::Release);
-
-  // the `as *const ()` step satisfies the strict-provenance pointer cast
-  // lint (sighandler_t is `usize` on this glibc)
-  let handler_ptr = shutdown_signal_handler as *const () as libc::sighandler_t;
-  // SAFETY: the handler is an extern "C" fn that only does an atomic load
-  // and write(2), both async-signal-safe
-  unsafe {
-    libc::signal(libc::SIGINT, handler_ptr);
-    libc::signal(libc::SIGTERM, handler_ptr);
-  }
-
-  // forwarder thread: blocks on the pipe, fans signals into Shutdown
+  use signal_hook::consts::{SIGINT, SIGTERM};
+  let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM])
+    .context("registering the shutdown signal handlers")?;
   thread::spawn(move || {
-    let mut buf = [0u8; 8];
-    loop {
-      // SAFETY: read from a valid open fd. buf is valid for writes
-      let n = unsafe { libc::read(read_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-      if n > 0 {
-        // one Shutdown is enough, the main loop breaks on the first. a
-        // closed channel means it already exited
-        let _ = tx.send(DaemonMsg::Shutdown);
-        return;
-      }
-      if n < 0 {
-        let err = std::io::Error::last_os_error();
-        if err.kind() == std::io::ErrorKind::Interrupted {
-          continue;
-        }
-        return;
-      }
-      // n == 0: writer end closed, daemon is going down anyway
-      return;
+    // one Shutdown is enough, the main loop breaks on the first
+    if signals.forever().next().is_some() {
+      // a closed channel means the main loop already exited
+      let _ = tx.send(DaemonMsg::Shutdown);
     }
   });
   Ok(())

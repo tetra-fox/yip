@@ -15,7 +15,7 @@ yip-capture.workspace = true
 yip-render.workspace = true
 yip-rec = { workspace = true, optional = true }
 anyhow.workspace = true
-# signal and syscall glue on unix, for the daemon and the clipboard-serve helper
+# mallopt for the daemon and setsid for the clipboard-serve helper
 libc.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
@@ -25,6 +25,10 @@ postcard.workspace = true
 postcard-schema.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# SIGINT and SIGTERM into the daemon's ordered shutdown
+signal-hook.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs.workspace = true
