@@ -112,8 +112,9 @@ pub(crate) struct RecordParams {
   pub width: u32,
   pub height: u32,
   pub fps: u32,
-  /// stop after this many encoded frames (a `--duration` limit), or run
-  /// until a stop signal
+  /// the frame limit from `--duration`
+  ///
+  /// `None` runs until a stop signal
   pub max_frames: Option<i64>,
 }
 
@@ -521,9 +522,10 @@ enum Lead {
   Pad(usize),
 }
 
-/// where the first frame of a chunk of `frames` frames, received at
-/// `received`, falls against `epoch`, rounded to the nearest frame. the
-/// chunk's first frame was captured `frames / rate` before it was received
+/// places a chunk's first frame against `epoch`, to the nearest frame
+///
+/// the chunk of `frames` frames was received at `received`, so its first
+/// frame was captured `frames / rate` earlier
 fn audio_lead(epoch: Instant, received: Instant, frames: usize, rate: u32) -> Lead {
   const NANOS: i128 = 1_000_000_000;
   let received_ns = if received >= epoch {
@@ -559,9 +561,9 @@ mod tests {
 
   /// what a [`FakeSource`] does once its frames run out
   enum After {
-    /// time out every call, like a static screen
+    /// times out every call, like a static screen
     Idle,
-    /// fail, like a closed window or an unplugged output
+    /// an error, like a closed window or an unplugged output
     Fail,
   }
 
@@ -601,9 +603,10 @@ mod tests {
     }
   }
 
-  /// run a software-encoded recording of `source` with no stop flag ever
-  /// set, so only the loop itself can end it. a hang fails the test
-  /// instead of wedging the suite
+  /// runs a software-encoded recording of `source` with no stop flag
+  ///
+  /// only the loop itself can end it. a hang fails the test instead of
+  /// wedging the suite
   fn record_unattended(
     name: &str,
     mut source: FakeSource,
@@ -638,8 +641,9 @@ mod tests {
     (result, bytes)
   }
 
-  /// whether a file mp4 holds the moov box, which a seekable output gets
-  /// only when the trailer is written
+  /// whether a file mp4 holds the moov box
+  ///
+  /// a seekable output gets one only when the trailer is written
   fn has_trailer(bytes: &[u8]) -> bool {
     bytes.windows(4).any(|w| w == b"moov")
   }
@@ -681,8 +685,10 @@ mod tests {
 
   const NANOS_PER_FRAME: f64 = 1e9 / RATE as f64;
 
-  /// a fixed epoch, and the instant `nanos` from it (either side), built
-  /// forward from an origin 10 s back so nothing subtracts from an Instant
+  /// a fixed epoch, and the instant `nanos` from it on either side
+  ///
+  /// built forward from an origin 10 s back so nothing subtracts from an
+  /// Instant
   struct Clock(Instant);
 
   impl Clock {

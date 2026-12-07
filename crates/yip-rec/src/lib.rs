@@ -248,8 +248,8 @@ mod tests {
 
   #[test]
   fn r_flavors_pick_their_space() {
-    // bare -r picks with a logical tooltip, bare -R with physical;
-    // the two region flags conflict
+    // bare -r picks with a logical tooltip, bare -R with physical. the two
+    // region flags conflict
     let cli = parse(&["-o", "a.mp4", "-r"]).unwrap();
     assert!(matches!(
       cli.target(),

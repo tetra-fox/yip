@@ -171,15 +171,17 @@ struct AudioTrack {
 pub(crate) struct Encoder {
   octx: ff::format::context::Output,
   enc: ff::encoder::Video,
-  /// reused conversion target in the codec's pixel format. when the
-  /// codec takes RGBA directly this is also the frame rgba lands in
+  /// reused conversion target in the codec's pixel format
+  ///
+  /// when the codec takes RGBA directly this is also the frame rgba lands in
   dst_frame: ff::frame::Video,
   /// reused RGBA frame the converter reads from
   ///
   /// unused when the codec takes RGBA directly
   src_frame: ff::frame::Video,
-  /// `None` when the codec's input format is RGBA and no conversion
-  /// is needed
+  /// the RGBA converter
+  ///
+  /// `None` when the codec takes RGBA and needs no conversion
   sws: Option<ff::software::scaling::Context>,
   /// encoder time base, 1/fps
   ///
@@ -494,10 +496,11 @@ fn drain_stream(
 mod tests {
   use super::*;
 
-  /// software-encode a short synthetic clip and check the container
-  /// took shape. pins the whole open -> convert -> encode -> mux ->
-  /// trailer chain against the system ffmpeg, which is exactly the
-  /// integration that silently breaks across ffmpeg majors
+  /// encodes a short synthetic clip in software and checks the container
+  ///
+  /// pins the whole open -> convert -> encode -> mux -> trailer chain
+  /// against the system ffmpeg, the integration that silently breaks across
+  /// ffmpeg majors
   #[test]
   fn synthetic_clip_encodes_to_mp4() {
     let dir = std::env::temp_dir();
