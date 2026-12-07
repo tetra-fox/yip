@@ -25,11 +25,10 @@ lint:
 
 windows_target := "--target x86_64-pc-windows-gnu --no-default-features --all-targets"
 
-# yip-rec's ffmpeg bindings come from the linux headers
-
-# lint the windows build, without recording
+# nixpkgs marks mingw ffmpeg broken, so yip-rec's bindings use the linux ffmpeg's headers. they
+# declare the same api on every platform
 check-windows:
-    cargo clippy --workspace --exclude yip-rec {{ windows_target }} -- -D warnings
+    cargo clippy --workspace {{ windows_target }} -- -D warnings
 
 # the gate ci.yml runs on main and on pull requests
 ci: lint test check-windows
