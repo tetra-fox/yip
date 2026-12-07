@@ -18,7 +18,6 @@ mod hotkey;
 mod log;
 mod pipeline;
 mod plan;
-mod prof;
 
 use yip_capture::NAME;
 
@@ -240,112 +239,99 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
     return Ok(u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from));
   }
 
-  #[cfg(yip_prof)]
-  let t_start = std::time::Instant::now();
-  let mut capturer = yip_capture::new_for_platform()?;
-  #[cfg(yip_prof)]
-  let t_connect = std::time::Instant::now();
-  let outputs = capturer.ready_outputs();
-  #[cfg(yip_prof)]
-  let t_outputs = std::time::Instant::now();
-
-  plan::normalize(&mut cli, &outputs)?;
-
-  if tracing::enabled!(tracing::Level::DEBUG) {
-    for o in &outputs {
-      tracing::debug!(
-          id = o.id,
-          name = ?o.name,
-          logical_pos = format!("({},{})", o.logical_x, o.logical_y),
-          logical_size = format!("{}x{}", o.logical_width, o.logical_height),
-          "output",
-      );
-    }
-  }
+  // the phase spans' close events carry their timings, printed at -vv
+  let screenshot_span = tracing::debug_span!("screenshot").entered();
+  let mut capturer = tracing::debug_span!("connect").in_scope(yip_capture::new_for_platform)?;
+  let outputs = tracing::debug_span!("outputs").in_scope(|| capturer.ready_outputs());
 
   // resolve the whole routing decision once. the plan is the single
   // source of truth for both the prewarm-skip below and produce()'s
   // dispatch
-  let plan = plan::plan(&cli, &outputs)?;
+  let plan = tracing::debug_span!("plan").in_scope(|| {
+    plan::normalize(&mut cli, &outputs)?;
+    if tracing::enabled!(tracing::Level::DEBUG) {
+      for o in &outputs {
+        tracing::debug!(
+            id = o.id,
+            name = ?o.name,
+            logical_pos = format!("({},{})", o.logical_x, o.logical_y),
+            logical_size = format!("{}x{}", o.logical_width, o.logical_height),
+            "output",
+        );
+      }
+    }
+    plan::plan(&cli, &outputs)
+  })?;
 
   // prewarm starts after planning, and only when the plan needs wgpu. a
   // prewarm thread still initializing the driver at exit hangs the process
   // on NVIDIA
-  let prewarm = plan
-    .needs_wgpu()
-    .then(|| yip_render::gpu::start_prewarm(plan.needs_picker()));
-  // prewarm runs on its own thread, so overlap the capture with it. no-op on
-  // wayland (its capture needs the warmed gpu), a background DDA grab on windows
-  if prewarm.is_some() {
-    capturer.start_background_capture(&outputs, cli.include_cursor);
-  }
-  let warmed = prewarm.map(yip_render::gpu::Prewarm::wait).transpose()?;
-  #[cfg(yip_prof)]
-  let t_prewarm = std::time::Instant::now();
+  let warmed = tracing::debug_span!("prewarm").in_scope(|| {
+    let prewarm = plan
+      .needs_wgpu()
+      .then(|| yip_render::gpu::start_prewarm(plan.needs_picker()));
+    // prewarm runs on its own thread, so overlap the capture with it. no-op on
+    // wayland (its capture needs the warmed gpu), a background DDA grab on windows
+    if prewarm.is_some() {
+      capturer.start_background_capture(&outputs, cli.include_cursor);
+    }
+    prewarm.map(yip_render::gpu::Prewarm::wait).transpose()
+  })?;
   let dest = cli.destination();
 
   // streaming PNG sink when the destination is a file/stdout and no
   // clipboard: mtpng encodes one tile-row strip at a time off the gpu,
   // skipping the full-rgba allocation. the clipboard needs raw rgba,
   // so -c takes the buffering sink and encodes afterward
-  let finished = match dest.as_ref() {
-    Some(dest) if !cli.clipboard => pipeline::produce(
-      &cli,
-      capturer.as_mut(),
-      warmed.as_ref(),
-      &outputs,
-      plan,
-      pipeline::PngSink {
-        dest,
-        compression: cli.compression,
-      },
-    )?
-    .map(|(width, height)| Finished::Encoded { width, height }),
-    _ => pipeline::produce(
-      &cli,
-      capturer.as_mut(),
-      warmed.as_ref(),
-      &outputs,
-      plan,
-      pipeline::BufferSink,
-    )?
-    .map(Finished::Buffered),
-  };
+  let finished = tracing::debug_span!("capture").in_scope(|| -> Result<_> {
+    Ok(match dest.as_ref() {
+      Some(dest) if !cli.clipboard => pipeline::produce(
+        &cli,
+        capturer.as_mut(),
+        warmed.as_ref(),
+        &outputs,
+        plan,
+        pipeline::PngSink {
+          dest,
+          compression: cli.compression,
+        },
+      )?
+      .map(|(width, height)| Finished::Encoded { width, height }),
+      _ => pipeline::produce(
+        &cli,
+        capturer.as_mut(),
+        warmed.as_ref(),
+        &outputs,
+        plan,
+        pipeline::BufferSink,
+      )?
+      .map(Finished::Buffered),
+    })
+  })?;
   // picker cancellation: exit 1, matching the daemon path
   let Some(finished) = finished else {
     return Ok(ExitCode::FAILURE);
   };
-  #[cfg(yip_prof)]
-  let t_capture = std::time::Instant::now();
 
-  let (width, height) = match finished {
-    Finished::Encoded { width, height } => (width, height),
-    Finished::Buffered(picture) => {
-      write_outputs(
-        &picture,
-        dest.as_ref(),
-        cli.compression,
-        Destination::Stdout.open()?,
-      )?;
-      if cli.clipboard {
-        clipboard::copy(&picture)?;
+  let (width, height) = tracing::debug_span!("finish").in_scope(|| -> Result<_> {
+    Ok(match finished {
+      Finished::Encoded { width, height } => (width, height),
+      Finished::Buffered(picture) => {
+        write_outputs(
+          &picture,
+          dest.as_ref(),
+          cli.compression,
+          Destination::Stdout.open()?,
+        )?;
+        if cli.clipboard {
+          clipboard::copy(&picture)?;
+        }
+        (picture.width, picture.height)
       }
-      (picture.width, picture.height)
-    }
-  };
-  #[cfg(yip_prof)]
-  {
-    let t_end = std::time::Instant::now();
-    eprintln!(
-      "[prof] path=oneshot connect={:.2} outputs={:.2} prewarm={:.2} capture={:.2} finish={:.2} total={:.2}",
-      prof::ms(t_start, t_connect),
-      prof::ms(t_connect, t_outputs),
-      prof::ms(t_outputs, t_prewarm),
-      prof::ms(t_prewarm, t_capture),
-      prof::ms(t_capture, t_end),
-      prof::ms(t_start, t_end),
-    );
-  }
+    })
+  })?;
+  // the summary line is cli output, not part of the timed work
+  drop(screenshot_span);
   eprintln!(
     "{}",
     output_summary(width, height, dest.as_ref(), cli.clipboard)

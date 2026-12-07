@@ -4,6 +4,7 @@
 //! live in one place
 
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::format::FmtSpan;
 
 /// installs the global tracing subscriber
 ///
@@ -15,6 +16,9 @@ use tracing_subscriber::EnvFilter;
 /// - 1 (-v):      info
 /// - 2 (-vv):     debug
 /// - 3+ (-vvv+):  trace
+///
+/// a span prints one `close` line with its `time.busy` and `time.idle`
+/// when it ends, so the debug-level phase spans time each capture at -vv.
 ///
 /// the `yip` directive keeps dependencies' logs out of stderr. it also
 /// covers yip_capture, yip_render and yip_rec, since EnvFilter matches
@@ -32,9 +36,11 @@ pub(crate) fn init(verbosity: u8) {
   tracing_subscriber::fmt()
     .with_env_filter(filter)
     .with_writer(std::io::stderr)
+    .with_span_events(FmtSpan::CLOSE)
     // colors only on a tty, so redirected logs stay grep-able
     .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-    .without_time()
+    // no timestamps. without_time() would also drop the span timings
+    .with_timer(())
     .compact()
     .init();
 }

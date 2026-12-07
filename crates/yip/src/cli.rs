@@ -183,7 +183,8 @@ pub(crate) struct Cli {
 
   /// log more (-v info, -vv debug, -vvv trace, default warn)
   ///
-  /// `RUST_LOG` overrides this when set, e.g.
+  /// -vv also prints how long each capture phase took, as `close` lines
+  /// with `time.busy`. `RUST_LOG` overrides this when set, e.g.
   /// `RUST_LOG=yip_capture=trace` for per-crate filtering. a capture
   /// with -v runs in-process even when a daemon is up, so its logs go to
   /// this process's stderr
@@ -220,6 +221,9 @@ pub(crate) enum DaemonAction {
   /// the cold start
   Start {
     /// log more (-v info, -vv debug, -vvv trace, default warn)
+    ///
+    /// -vv also prints how long each request phase took, as `close` lines
+    /// with `time.busy`
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     verbose: u8,
   },

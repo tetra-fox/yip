@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # benchmark sweep for yip and the comparable wayland screenshot tools
 # (grim, wayshot). prints per-row wall-clock for every available tool,
-# plus an internal `[prof]` breakdown for yip when the binary has the
-# instrumentation compiled in (the `release-debug` profile, see
-# crates/yip/build.rs). prints a markdown summary table at the end
+# plus yip's per-phase breakdown, read from the `close` lines its debug
+# phase spans log (see crates/yip/src/log.rs). prints a markdown summary
+# table at the end
 #
 # defaults assume the project author's hardware: three horizontally
 # arranged dell p2415q at 3840x2160 each, scale 1.67. monitors lay out
@@ -12,14 +12,14 @@
 #
 # usage:
 #   nix develop --command bash bench.sh         # in-tree, with dev shell
-#   BIN=./target/release/yip bash bench.sh     # plain release (no prof)
+#   BIN=./target/debug/yip bash bench.sh       # another build
 #   TINY_RECT="100,100 200x200" bash bench.sh   # custom region rect (logical)
 #   SKIP_OTHERS=1 bash bench.sh                 # yip only, no grim/wayshot
 
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BIN=${BIN:-./target/release-debug/yip}
+BIN=${BIN:-./target/release/yip}
 WARMUP=${WARMUP:-3}
 RUNS=${RUNS:-20}
 
@@ -42,7 +42,7 @@ DAEMON_LOG=/tmp/yip-bench-daemon.log
 WAYSHOT_HARNESS=/tmp/yip-bench-wayshot.sh
 
 if [[ ! -x $BIN ]]; then
-    echo "bench.sh: $BIN not built (just profile-build builds the default)" >&2
+    echo "bench.sh: $BIN not built (just release builds the default)" >&2
     exit 1
 fi
 
@@ -88,39 +88,59 @@ wait "$pid" 2>/dev/null || true
 EOF
 chmod +x "$WAYSHOT_HARNESS"
 
-# averages each numeric `key=val` pair on `[prof]` lines, ignoring
-# non-numeric values (e.g. `path=daemon`). prints fields in a
-# stable order so the output diffs cleanly between runs
+# debug level turns on the phase spans, whose close lines carry the timings
+PHASE_LOG=yip=debug
+
+# averages yip's phase timings over the last $RUNS requests in a log. a
+# phase is a direct child of the `screenshot` (one-shot) or `request`
+# (daemon) span, and the root span itself is `total`. reads each span's
+# `time.busy`, which tracing-subscriber prints with a ns/µs/ms/s unit.
+# prints fields in a stable order so the output diffs cleanly between runs
 avg_prof() {
     local log=$1
-    grep -a "^\[prof\]" "$log" | tail -"$RUNS" | awk '
-        {
-            for (i = 2; i <= NF; i++) {
-                split($i, kv, "=")
-                if (kv[2] ~ /^[0-9.]+$/) {
-                    sum[kv[1]] += kv[2]
-                    seen[kv[1]] = 1
-                }
+    LC_ALL=C awk -v runs="$RUNS" '
+        / close time\.busy=/ {
+            n = split($2, scope, ":")
+            if (scope[1] != "screenshot" && scope[1] != "request") next
+            if (n == 2) key = "total"
+            else if (n == 3) key = scope[2]
+            else next
+            match($0, /time\.busy=[0-9.]+/)
+            val = substr($0, RSTART + 10, RLENGTH - 10)
+            unit = substr($0, RSTART + RLENGTH)
+            sub(/ .*/, "", unit)
+            if (unit == "ns") val /= 1e6
+            else if (unit == "s") val *= 1e3
+            else if (unit != "ms") val /= 1e3
+            cur[key] = val
+            if (key == "total") {
+                total++
+                for (k in cur) { run[total, k] = cur[k]; seen[k] = 1 }
+                delete cur
             }
-            n++
         }
         END {
-            order = "connect outputs prewarm capture encode work clipboard finish total"
+            first = total - runs + 1
+            if (first < 1) first = 1
+            order = "connect outputs plan prewarm capture encode finish total"
             split(order, keys, " ")
             out = ""
             for (i = 1; i <= length(keys); i++) {
                 k = keys[i]
-                if (k in seen) out = out sprintf("%s=%.2f ", k, sum[k]/n)
+                if (!(k in seen)) continue
+                sum = 0
+                for (r = first; r <= total; r++) sum += run[r, k]
+                out = out sprintf("%s=%.2f ", k, sum / (total - first + 1))
             }
-            print out "n=" n
+            print out "n=" (total - first + 1)
         }
-    '
+    ' "$log"
 }
 
 # runs hyperfine over `$1` and returns "MEAN ± STDDEV ms" from its json
 # export. a single run has no stddev, which reads as 0. the commands carry
-# quoting and redirects, so they need a shell, which hyperfine 2 no
-# longer uses by default
+# quoting, env assignments and redirects, so they need a shell, which
+# hyperfine 2 no longer uses by default
 measure() {
     local cmd=$1 json mean stddev
     json=$(mktemp)
@@ -158,7 +178,7 @@ bench_yip_oneshot() {
     stop_daemon
     : > "$ONESHOT_LOG"
     local t
-    t=$(measure "$BIN $yip_args -o $OUT 2>>$ONESHOT_LOG")
+    t=$(measure "RUST_LOG=$PHASE_LOG $BIN $yip_args -o $OUT 2>>$ONESHOT_LOG")
     SUMMARY[$row\|yip-oneshot]=$t
     printf "  yip one-shot   %s   prof: %s\n" "$t" "$(avg_prof "$ONESHOT_LOG")"
 }
@@ -168,7 +188,7 @@ bench_yip_daemon() {
     local yip_args=$2
     stop_daemon
     : > "$DAEMON_LOG"
-    "$BIN" daemon start >>"$DAEMON_LOG" 2>&1 &
+    RUST_LOG=$PHASE_LOG "$BIN" daemon start >>"$DAEMON_LOG" 2>&1 &
     local dpid=$!
     sleep 2.5
     local t

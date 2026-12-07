@@ -104,8 +104,8 @@ bench-daemon: release
     sleep 0.3
     hyperfine --warmup 2 --runs 10 './target/release/yip -o /tmp/snap-bench.png'
 
-# benchmark sweep against grim and wayshot, release-debug for the [prof] lines
-bench-table: profile-build
+# benchmark sweep against grim and wayshot, with yip's per-phase timings
+bench-table: release
     ./bench.sh
 
 # install to ~/.cargo/bin

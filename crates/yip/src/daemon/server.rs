@@ -38,31 +38,30 @@ struct DaemonApp {
 
 impl DaemonApp {
   fn handle_request(&mut self, mut cli: Cli) -> Response {
-    #[cfg(yip_prof)]
-    let t0 = std::time::Instant::now();
-    let outputs = self.capturer.ready_outputs();
-    #[cfg(yip_prof)]
-    let t1 = std::time::Instant::now();
-    if let Err(e) = crate::plan::normalize(&mut cli, &outputs) {
-      return Response::err(format!("{e:#}"));
-    }
-    let plan = match crate::plan::plan(&cli, &outputs) {
+    // the phase spans' close events carry their timings, printed at -vv
+    let _request = tracing::debug_span!("request").entered();
+    let outputs = tracing::debug_span!("outputs").in_scope(|| self.capturer.ready_outputs());
+    let plan = tracing::debug_span!("plan").in_scope(|| {
+      crate::plan::normalize(&mut cli, &outputs)?;
+      crate::plan::plan(&cli, &outputs)
+    });
+    let plan = match plan {
       Ok(p) => p,
       Err(e) => return Response::err(format!("{e:#}")),
     };
     // the daemon always buffers: it encodes into the IPC stdout payload
     // (a Vec<u8>), so the streaming PNG sink would have nowhere to stream
-    let cap = crate::pipeline::produce(
-      &cli,
-      self.capturer.as_mut(),
-      Some(&self.warmed),
-      &outputs,
-      plan,
-      crate::pipeline::BufferSink,
-    );
-    #[cfg(yip_prof)]
-    let t2 = std::time::Instant::now();
-    let resp = match cap {
+    let cap = tracing::debug_span!("capture").in_scope(|| {
+      crate::pipeline::produce(
+        &cli,
+        self.capturer.as_mut(),
+        Some(&self.warmed),
+        &outputs,
+        plan,
+        crate::pipeline::BufferSink,
+      )
+    });
+    tracing::debug_span!("encode").in_scope(|| match cap {
       Ok(Some(pic)) => write_picture(
         &pic,
         cli.destination().as_ref(),
@@ -76,20 +75,7 @@ impl DaemonApp {
         stderr: String::new(),
       },
       Err(e) => Response::err(format!("{e:#}")),
-    };
-    #[cfg(yip_prof)]
-    {
-      let t3 = std::time::Instant::now();
-      use crate::prof::ms;
-      eprintln!(
-        "[prof] path=daemon outputs={:.2} capture={:.2} encode={:.2} total={:.2}",
-        ms(t0, t1),
-        ms(t1, t2),
-        ms(t2, t3),
-        ms(t0, t3),
-      );
-    }
-    resp
+    })
   }
 }
 
