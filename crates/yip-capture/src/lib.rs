@@ -2,9 +2,13 @@
 //!
 //! the wayland backend falls back to KWin's ScreenShot2 and screencast
 //! interfaces where ext-image-copy-capture is missing. the windows backend uses
-//! DXGI desktop duplication, and PrintWindow for single windows. callers use
-//! the trait, the types below, the recording [`stream`] surface and the
-//! [`kwin`] D-Bus session
+//! DXGI desktop duplication, and PrintWindow for single windows
+//!
+//! callers use:
+//! - the [`Capturer`] trait and the types below
+//! - the recording [`stream`] surface
+//! - the [`shm`] row decoding
+//! - the [`kwin`] D-Bus session
 
 use anyhow::Result;
 
