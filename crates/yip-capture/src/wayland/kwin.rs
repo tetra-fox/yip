@@ -1,9 +1,10 @@
-//! output and window stills over KWin's `org.kde.KWin.ScreenShot2` D-Bus
-//! interface, the path on KWin without ext-image-copy-capture-v1. KWin
-//! renders the output or window inside the `CaptureScreen` or `CaptureWindow`
-//! call, replies with the frame layout, then writes the raw pixels into a pipe
-//! passed with the call. Plasma 6.8 and later let any unsandboxed process call
-//! it
+//! stills over KWin's `org.kde.KWin.ScreenShot2` D-Bus interface
+//!
+//! output and window stills, the path on KWin without
+//! ext-image-copy-capture-v1. KWin renders the output or window inside the
+//! `CaptureScreen` or `CaptureWindow` call, replies with the frame layout,
+//! then writes the raw pixels into a pipe passed with the call. Plasma 6.8
+//! and later let any unsandboxed process call it
 
 use std::collections::HashMap;
 use std::io::{PipeReader, Read};
@@ -27,17 +28,20 @@ pub(crate) struct KwinScreenshot {
 }
 
 impl KwinScreenshot {
-  /// connect to the session bus and check that KWin's screenshot service is
-  /// there
+  /// connects to KWin's screenshot service on the session bus
+  ///
+  /// checks that the service is there
   pub(super) fn connect() -> Result<Self> {
     Ok(Self {
       conn: session_bus_with(SERVICE)?,
     })
   }
 
-  /// one `CaptureScreen` per output, in request order. the calls go out one
-  /// after another on this thread. each pipe is drained and decoded on its
-  /// own thread while the next call runs
+  /// captures outputs with one `CaptureScreen` each
+  ///
+  /// one call per output, in request order. the calls go out one after
+  /// another on this thread. each pipe is drained and decoded on its own
+  /// thread while the next call runs
   pub(super) fn capture_outputs(
     &self,
     outputs: &[OutputInfo],
@@ -70,8 +74,10 @@ impl KwinScreenshot {
     })
   }
 
-  /// ask KWin for output `name`. returns the validated frame layout and the
-  /// read end of the pipe KWin is writing the pixels into
+  /// asks KWin for a capture of output `name`
+  ///
+  /// returns the validated frame layout and the read end of the pipe KWin is
+  /// writing the pixels into
   fn capture_screen(&self, name: &str, include_cursor: bool) -> Result<(RawFrame, PipeReader)> {
     let options = HashMap::from([
       ("native-resolution", Variant::from(true)),
@@ -82,8 +88,10 @@ impl KwinScreenshot {
       .with_context(|| format!("KWin CaptureScreen for {name}"))
   }
 
-  /// the window KWin knows by `uuid`, title bar and borders included. the
-  /// shadow stays out, it's mostly transparent margin around the frame
+  /// captures the window KWin knows by `uuid`, frame included
+  ///
+  /// title bar and borders are included. the shadow stays out, it's mostly
+  /// transparent margin around the frame
   pub(super) fn capture_window(&self, uuid: &str, include_cursor: bool) -> Result<Picture> {
     let options = HashMap::from([
       ("native-resolution", Variant::from(true)),
@@ -99,9 +107,10 @@ impl KwinScreenshot {
       .with_context(|| format!("reading KWin's frame for window {uuid}"))
   }
 
-  /// one ScreenShot2 `method(target, options, pipe)` call. returns the
-  /// validated frame layout and the read end of the pipe KWin is writing the
-  /// pixels into
+  /// makes one ScreenShot2 call with a pipe for the pixels
+  ///
+  /// the call is `method(target, options, pipe)`. returns the validated frame
+  /// layout and the read end of the pipe KWin is writing the pixels into
   fn call(
     &self,
     method: &str,
@@ -156,8 +165,10 @@ pub fn session_bus_with(service: &str) -> Result<Connection> {
   })
 }
 
-/// D-Bus error with a hint for the one older Plasma releases send to every
-/// caller that isn't allowlisted
+/// wraps a D-Bus error, hinting at older Plasma's allowlist
+///
+/// adds a hint to the error older Plasma releases send to every caller that
+/// isn't allowlisted
 fn call_error(e: zbus::Error) -> anyhow::Error {
   if let zbus::Error::MethodError(error_name, ..) = &e
     && error_name.as_str() == NOT_AUTHORIZED
@@ -169,8 +180,9 @@ fn call_error(e: zbus::Error) -> anyhow::Error {
   e.into()
 }
 
-/// layout of the raw frame KWin writes into the pipe, checked before any
-/// buffer is sized from it
+/// layout of the raw frame KWin writes into the pipe
+///
+/// checked before any buffer is sized from it
 #[derive(Debug, PartialEq, Eq)]
 struct RawFrame {
   width: u32,
@@ -261,7 +273,8 @@ where
   T::try_from(value).with_context(|| format!("KWin's reply has {key:?} of an unexpected type"))
 }
 
-/// the wl_shm format with the same byte order as a QImage::Format value.
+/// maps a QImage::Format to the wl_shm format with the same byte order
+///
 /// QImage's 8888 names are byte order, wl_shm's are little-endian words.
 /// KWin 6.8 sends 16 for screens and 18 for windows, 6.4 and older sent 5 or
 /// 6. premultiplied maps to the X format. yip's output is opaque, and
