@@ -205,9 +205,11 @@ pub(crate) struct DaemonCli {
   pub action: DaemonAction,
 }
 
-/// daemon actions. `start`/`stop` are the control commands; `serve` is the
-/// server loop `start` launches (hidden); `install`/`uninstall` are the
-/// windows-only logon autostart
+/// daemon actions:
+///
+/// - `start`, `stop` and `status` control the daemon
+/// - `serve` is the server loop `start` launches (hidden)
+/// - `install` and `uninstall` manage the windows-only logon autostart
 #[cfg(any(unix, windows))]
 #[derive(clap::Subcommand, Debug)]
 pub(crate) enum DaemonAction {
