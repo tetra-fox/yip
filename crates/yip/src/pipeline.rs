@@ -1,8 +1,8 @@
 //! capture orchestrator. walks a [`CapturePlan`] (built by [`crate::plan`])
 //! once, drives the backend and the gpu stitch, and lands the resulting
-//! pixels in an [`OutputSink`]. the sink is the only thing that differs
-//! between the in-memory `Picture` path (clipboard) and the streaming PNG
-//! path (file/stdout): each plan branch hands the sink either a finished
+//! pixels in a [`Sink`]. the sink is the only thing that differs between
+//! the in-memory `Picture` path (clipboard) and the streaming PNG path
+//! (file/stdout): each plan branch hands the sink either a finished
 //! `Picture` or a `StitchCtx` + rect, and the sink decides whether to
 //! buffer rgba or stream PNG strips. routing decisions live in
 //! [`crate::plan`]; this module never re-derives them
@@ -11,104 +11,99 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::cli::Cli;
 use crate::plan::CapturePlan;
-use yip_capture::Region;
 use yip_capture::{
-  Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, OutputSource,
+  Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, OutputSource, Picture, Region,
 };
 use yip_render::gpu::{Prewarmed, dmabuf_modifier_query};
+use yip_render::output::Destination;
+use yip_render::png::Compression;
 use yip_render::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_png};
 
-/// where a request's pixels go, and the only thing that differs between the
-/// clipboard path (buffer rgba in memory) and the file/stdout path (stream
-/// PNG strips). each plan branch feeds the sink through one of two entry
-/// points: [`OutputSink::take_picture`] for a finished CPU frame (the shm
-/// paths) or [`OutputSink::stitch`] for a gpu stitch the sink can render
+/// where a request's pixels go. each plan branch feeds the sink through one
+/// of two entry points: [`Sink::take_picture`] for a finished CPU frame (the
+/// shm paths) or [`Sink::stitch`] for a gpu stitch the sink can render
 /// straight to PNG without the full-rgba allocation
-pub(crate) enum OutputSink<W: std::io::Write> {
-  /// collect a `Picture` in memory. clipboard needs raw rgba, so `-c`
-  /// and the daemon's IPC payload take this path
-  Buffer,
-  /// encode PNG straight into `writer`. on the stitch branch this skips
-  /// the full-rgba allocation; tiles stream into a strip buffer while
-  /// mtpng's workers compress the previous strip
-  StreamPng {
-    writer: W,
-    compression: yip_render::png::Compression,
-  },
-}
+pub(crate) trait Sink {
+  /// what a finished request yields
+  type Output;
 
-/// what a completed `produce` call yields. `Picture` carries rgba for the
-/// clipboard / buffered-encoder path; `Streamed` means the PNG already went
-/// to the sink's writer and only the dimensions come back
-pub(crate) enum Produced {
-  Picture(yip_capture::Picture),
-  Streamed { width: u32, height: u32 },
-}
-
-impl Produced {
-  pub(crate) const fn dims(&self) -> (u32, u32) {
-    match self {
-      Self::Picture(p) => (p.width, p.height),
-      Self::Streamed { width, height } => (*width, *height),
-    }
-  }
-}
-
-impl<W: std::io::Write> OutputSink<W> {
-  /// land an already-decoded CPU frame. buffers it or PNG-encodes it
-  /// depending on the variant
-  fn take_picture(self, picture: yip_capture::Picture) -> Result<Produced> {
-    match self {
-      Self::Buffer => Ok(Produced::Picture(picture)),
-      Self::StreamPng {
-        mut writer,
-        compression,
-      } => {
-        yip_render::png::write_png(&picture, compression, &mut writer)?;
-        Ok(Produced::Streamed {
-          width: picture.width,
-          height: picture.height,
-        })
-      }
-    }
-  }
+  /// land an already-decoded CPU frame
+  fn take_picture(self, picture: Picture) -> Result<Self::Output>;
 
   /// render a gpu stitch of the rect `(corner_a, corner_b)` (logical
-  /// coords). `Buffer` reads the rgba back into a `Picture`; `StreamPng`
-  /// streams PNG strips off the gpu. `Ok(None)` when the rect produced no
-  /// pixels (an empty intersection), which the caller turns into an error
+  /// coords). `Ok(None)` when the rect produced no pixels (an empty
+  /// intersection), which the caller turns into an error
   fn stitch(
     self,
     ctx: &StitchCtx<'_>,
     corner_a: (f64, f64),
     corner_b: (f64, f64),
-  ) -> Result<Option<Produced>> {
-    match self {
-      Self::Buffer => Ok(gpu_stitch(ctx, corner_a, corner_b)?.map(Produced::Picture)),
-      Self::StreamPng {
-        writer,
-        compression,
-      } => Ok(
-        gpu_stitch_to_png(ctx, corner_a, corner_b, compression, writer)?
-          .map(|(width, height)| Produced::Streamed { width, height }),
-      ),
-    }
+  ) -> Result<Option<Self::Output>>;
+}
+
+/// collects a [`Picture`] in memory. the clipboard needs raw rgba, so `-c`
+/// and the daemon's IPC payload take this path
+pub(crate) struct BufferSink;
+
+impl Sink for BufferSink {
+  type Output = Picture;
+
+  fn take_picture(self, picture: Picture) -> Result<Picture> {
+    Ok(picture)
+  }
+
+  fn stitch(
+    self,
+    ctx: &StitchCtx<'_>,
+    corner_a: (f64, f64),
+    corner_b: (f64, f64),
+  ) -> Result<Option<Picture>> {
+    gpu_stitch(ctx, corner_a, corner_b)
+  }
+}
+
+/// encodes PNG straight into `dest` and yields the image's dimensions. on
+/// the stitch branch this skips the full-rgba allocation: tiles stream into
+/// a strip buffer while mtpng's workers compress the previous strip.
+///
+/// `dest` is opened only once pixels exist, so a cancelled picker or a
+/// failed capture leaves an existing file untouched
+pub(crate) struct PngSink<'a> {
+  pub dest: &'a Destination,
+  pub compression: Compression,
+}
+
+impl Sink for PngSink<'_> {
+  type Output = (u32, u32);
+
+  fn take_picture(self, picture: Picture) -> Result<(u32, u32)> {
+    yip_render::png::write_png(&picture, self.compression, self.dest.open()?)?;
+    Ok((picture.width, picture.height))
+  }
+
+  fn stitch(
+    self,
+    ctx: &StitchCtx<'_>,
+    corner_a: (f64, f64),
+    corner_b: (f64, f64),
+  ) -> Result<Option<(u32, u32)>> {
+    gpu_stitch_to_png(ctx, corner_a, corner_b, self.compression, self.dest.open()?)
   }
 }
 
 /// run a request to completion. matches the [`CapturePlan`] once and routes
 /// each branch's pixels through `sink`. `Ok(None)` means the picker was
 /// cancelled. `warmed` is required for every plan except SingleOutput
-/// (which [`CapturePlan::needs_wgpu`] reports false for); SingleOutput
+/// (which [`CapturePlan::needs_wgpu`] reports false for). SingleOutput
 /// still prefers a warmed device when one is present
-pub(crate) fn produce<W: std::io::Write>(
+pub(crate) fn produce<S: Sink>(
   cli: &Cli,
   capturer: &mut dyn Capturer,
   warmed: Option<&Prewarmed>,
   outputs: &[OutputInfo],
   plan: CapturePlan,
-  sink: OutputSink<W>,
-) -> Result<Option<Produced>> {
+  sink: S,
+) -> Result<Option<S::Output>> {
   match plan {
     CapturePlan::SingleOutput { idx, crop } => {
       // a warmed device (daemon) captures zerocopy and reads back
@@ -220,15 +215,15 @@ fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64)
 /// dmabuf negotiation fails the capture arrives as shm bytes, and a gpu
 /// roundtrip would only add work on top of the same decode, so that case
 /// takes the cpu crop
-fn produce_single_gpu<W: std::io::Write>(
+fn produce_single_gpu<S: Sink>(
   cli: &Cli,
   capturer: &mut dyn Capturer,
   warmed: &Prewarmed,
   outputs: &[OutputInfo],
   idx: usize,
   crop: Option<Region>,
-  sink: OutputSink<W>,
-) -> Result<Option<Produced>> {
+  sink: S,
+) -> Result<Option<S::Output>> {
   let info = outputs.get(idx).with_context(|| {
     format!(
       "display index {idx} requested but only {} output(s) available",
@@ -277,7 +272,7 @@ fn produce_single_display(
   include_cursor: bool,
   capturer: &mut dyn Capturer,
   outputs: &[OutputInfo],
-) -> Result<yip_capture::Picture> {
+) -> Result<Picture> {
   let info = outputs.get(idx).with_context(|| {
     format!(
       "display index {idx} requested but only {} output(s) available",
@@ -300,7 +295,7 @@ fn produce_single_display(
 /// Picture whose rgba is the contiguous sub-rect. crop is clamped to the
 /// picture's bounds so an off-by-one round from the planner's f64->i32
 /// conversion can't index past the buffer
-fn crop_picture(picture: yip_capture::Picture, crop: &Region) -> yip_capture::Picture {
+fn crop_picture(picture: Picture, crop: &Region) -> Picture {
   let src_w = picture.width as i32;
   let src_h = picture.height as i32;
   let x0 = crop.x.clamp(0, src_w);
@@ -318,7 +313,7 @@ fn crop_picture(picture: yip_capture::Picture, crop: &Region) -> yip_capture::Pi
     rgba[dst_row..dst_row + dst_stride]
       .copy_from_slice(&picture.rgba[src_row..src_row + dst_stride]);
   }
-  yip_capture::Picture {
+  Picture {
     rgba,
     width: out_w as u32,
     height: out_h as u32,
@@ -342,11 +337,11 @@ enum PickerCapture {
 /// frames import + read back through a single-placement stitch. the
 /// capture sits at the origin with logical == physical, so full-rect
 /// corners read back exactly the buffer pixels
-fn produce_toplevel<W: std::io::Write>(
+fn produce_toplevel<S: Sink>(
   capture: OutputCapture,
   warmed: &Prewarmed,
-  sink: OutputSink<W>,
-) -> Result<Option<Produced>> {
+  sink: S,
+) -> Result<Option<S::Output>> {
   if matches!(capture.source, OutputSource::Shm(_)) {
     return sink.take_picture(capture.into_shm_picture()).map(Some);
   }
@@ -428,10 +423,70 @@ fn run_picker(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use yip_capture::Region;
 
   fn region(x: i32, y: i32, w: u32, h: u32) -> Region {
     Region { x, y, w, h }
+  }
+
+  /// a backend whose every capture fails, as when the compositor refuses
+  /// the frame
+  struct FailingCapturer;
+
+  impl Capturer for FailingCapturer {
+    fn ready_outputs(&mut self) -> Vec<OutputInfo> {
+      Vec::new()
+    }
+
+    fn capture_outputs(&mut self, _: OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
+      bail!("compositor refused the frame")
+    }
+
+    fn enumerate_toplevels(&mut self) -> Vec<yip_capture::ToplevelInfo> {
+      Vec::new()
+    }
+
+    fn capture_toplevel(
+      &mut self,
+      _: &yip_capture::WindowHandle,
+      _: OutputDelivery<'_>,
+      _: bool,
+    ) -> Result<OutputCapture> {
+      bail!("compositor refused the frame")
+    }
+  }
+
+  #[test]
+  fn failed_capture_leaves_existing_file() {
+    let dir = std::env::temp_dir().join(format!("yip-pipeline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shot.png");
+    std::fs::write(&path, b"earlier screenshot").unwrap();
+    let output = OutputInfo {
+      id: 0,
+      name: Some(String::from("DP-1")),
+      logical_x: 0,
+      logical_y: 0,
+      logical_width: 1920,
+      logical_height: 1080,
+      physical_width: 1920,
+      physical_height: 1080,
+    };
+    let dest = Destination::File(path.clone());
+    let result = produce(
+      &Cli::for_test(),
+      &mut FailingCapturer,
+      None,
+      &[output],
+      CapturePlan::SingleOutput { idx: 0, crop: None },
+      PngSink {
+        dest: &dest,
+        compression: Compression::Fast,
+      },
+    );
+    let contents = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(result.is_err());
+    assert_eq!(contents, b"earlier screenshot");
   }
 
   #[test]
@@ -449,7 +504,7 @@ mod tests {
         rgba[i + 3] = 255;
       }
     }
-    let pic = yip_capture::Picture {
+    let pic = Picture {
       rgba,
       width: w,
       height: h,

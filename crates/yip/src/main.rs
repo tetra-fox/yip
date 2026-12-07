@@ -255,50 +255,46 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   // clipboard: mtpng encodes one tile-row strip at a time off the gpu,
   // skipping the full-rgba allocation. the clipboard needs raw rgba,
   // so -c takes the buffering sink and encodes afterward
-  let stream_png = !cli.clipboard && dest.is_some();
-  // both sinks share `Box<dyn Write>` as the writer type so the buffer
-  // path (which never touches the writer) still gives `produce` a concrete
-  // type to monomorphize against
-  let sink: pipeline::OutputSink<Box<dyn std::io::Write>> = if stream_png {
-    pipeline::OutputSink::StreamPng {
-      writer: dest
-        .as_ref()
-        .expect("stream_png implies a destination")
-        .open()?,
-      compression: cli.compression,
-    }
-  } else {
-    pipeline::OutputSink::Buffer
+  let dims = match dest.as_ref() {
+    Some(dest) if !cli.clipboard => pipeline::produce(
+      &cli,
+      capturer.as_mut(),
+      warmed.as_ref(),
+      &outputs,
+      plan,
+      pipeline::PngSink {
+        dest,
+        compression: cli.compression,
+      },
+    )?,
+    _ => pipeline::produce(
+      &cli,
+      capturer.as_mut(),
+      warmed.as_ref(),
+      &outputs,
+      plan,
+      pipeline::BufferSink,
+    )?
+    .map(|picture| -> Result<(u32, u32)> {
+      write_outputs(
+        &picture,
+        dest.as_ref(),
+        cli.compression,
+        Destination::Stdout.open()?,
+      )?;
+      if cli.clipboard {
+        clipboard::copy(&picture)?;
+      }
+      Ok((picture.width, picture.height))
+    })
+    .transpose()?,
   };
-  let produced = pipeline::produce(
-    &cli,
-    capturer.as_mut(),
-    warmed.as_ref(),
-    &outputs,
-    plan,
-    sink,
-  )?;
   // picker cancellation: exit 1, matching the daemon path
-  let Some(produced) = produced else {
+  let Some((width, height)) = dims else {
     std::process::exit(1);
   };
   #[cfg(yip_prof)]
   let t_capture = std::time::Instant::now();
-
-  let (width, height) = produced.dims();
-  if let pipeline::Produced::Picture(picture) = &produced {
-    // buffered sink: encode now (the streaming sink already wrote PNG to
-    // its writer inside produce)
-    write_outputs(
-      picture,
-      dest.as_ref(),
-      cli.compression,
-      Destination::Stdout.open()?,
-    )?;
-    if cli.clipboard {
-      clipboard::copy(picture)?;
-    }
-  }
   #[cfg(yip_prof)]
   {
     let t_end = std::time::Instant::now();

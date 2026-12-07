@@ -57,21 +57,17 @@ impl DaemonApp {
       Some(&self.warmed),
       &outputs,
       plan,
-      crate::pipeline::OutputSink::<std::io::Sink>::Buffer,
+      crate::pipeline::BufferSink,
     );
     #[cfg(yip_prof)]
     let t2 = std::time::Instant::now();
     let resp = match cap {
-      Ok(Some(crate::pipeline::Produced::Picture(pic))) => write_picture(
+      Ok(Some(pic)) => write_picture(
         &pic,
         cli.destination().as_ref(),
         cli.compression,
         cli.clipboard,
       ),
-      // the Buffer sink only ever yields Produced::Picture
-      Ok(Some(crate::pipeline::Produced::Streamed { .. })) => {
-        Response::err("internal: buffer sink produced a streamed result")
-      }
       // picker cancellation: exit code 1, matching the one-shot path
       Ok(None) => Response {
         exit_code: 1,
