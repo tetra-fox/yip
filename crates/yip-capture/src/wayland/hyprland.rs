@@ -196,9 +196,9 @@ impl WaylandCapturer {
       // phase 2: allocate matching shm buffer + request copy
       let size = pool_size as usize;
       let fd = shm::create_memfd(&format!("{}-hypr-frame", crate::NAME), size)?;
-      // SAFETY: `fd` is a freshly-created memfd we own; nothing else
-      // maps or writes to it. the resulting MmapMut lives until we
-      // drop it after decode, so the address range stays valid
+      // SAFETY: the fd is a fresh memfd shared only with the compositor,
+      // which writes it only between copy() and ready. the map is read
+      // only after ready
       let mmap = unsafe { MmapMut::map_mut(&fd)? };
       let pool = self
         .bindings
