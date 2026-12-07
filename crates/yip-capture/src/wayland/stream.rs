@@ -1,15 +1,15 @@
-//! continuous per-output dmabuf capture for recording. one
+//! continuous dmabuf capture of an output or window for recording. one
 //! ext-image-copy-capture session stays alive for the whole recording
-//! (the session model is built for repeated frames); the compositor
+//! (the session model is built for repeated frames). the compositor
 //! alternates between two gbm buffers, with a fresh frame proxy armed
 //! per capture. single-threaded sequencing makes the double buffer
 //! safe: the caller arms the other buffer only after consuming the
 //! ready one, so the compositor never writes a buffer the gpu is
-//! still sampling.
+//! still sampling
 //!
-//! recording has no shm fallback: a readback-decode-upload round trip
-//! per frame can't hold 4k60, so a compositor that can't do dmabuf
-//! can't record. the error says so instead of degrading.
+//! this path has no shm fallback: a readback-decode-upload round trip
+//! per frame can't hold 4k60, so an ext-image-copy-capture compositor
+//! without dmabuf can't record. the error says so instead of degrading
 //!
 //! [`WaylandCapturer::open_output_feed`] and
 //! [`WaylandCapturer::open_window_feed`] are where a recording picks this
@@ -164,9 +164,9 @@ impl WaylandCapturer {
   /// like [`Self::open_output_stream`] for a window, via the ext
   /// foreign-toplevel source addressed by its ext-foreign-toplevel-list
   /// identifier. the session machinery past the source is identical.
-  /// windows only get the ext path (the session model is what makes
-  /// continuous capture work); hyprland-toplevel-export stays
-  /// screenshot-only
+  /// hyprland windows record only through this path.
+  /// hyprland-toplevel-export-v1 stays screenshot-only, and the ext
+  /// session model is what captures continuously
   fn open_toplevel_stream<'a>(
     &'a mut self,
     identifier: &str,
