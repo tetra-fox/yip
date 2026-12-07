@@ -2,8 +2,9 @@
 
 /// an axis-aligned rect, held as its min and max corners
 ///
-/// min <= max on both axes when built through the constructors. the right
-/// and bottom edges are exclusive, so rects that share a seam don't overlap
+/// [`Self::from_corners`] orders the corners, so min <= max on both axes.
+/// [`Self::from_xywh`] keeps that only for a non-negative size. the right and
+/// bottom edges are exclusive, so rects that share a seam don't overlap
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Rect {
   pub min_x: f64,
