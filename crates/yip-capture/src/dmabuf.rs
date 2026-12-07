@@ -1,7 +1,9 @@
-//! zero-copy dmabuf capture: allocate dmabuf-backed buffers via gbm on
-//! the compositor's DRM render node ([`Allocator`], [`DmabufHandle`]) and
-//! import a captured dmabuf fd into wgpu as a sampleable `wgpu::Texture`
-//! without touching the pixels CPU-side ([`import_to_wgpu`])
+//! zero-copy dmabuf capture: gbm allocation and wgpu import
+//!
+//! allocates dmabuf-backed buffers via gbm on the compositor's DRM render
+//! node ([`Allocator`], [`DmabufHandle`]) and imports a captured dmabuf fd
+//! into wgpu as a sampleable `wgpu::Texture` without touching the pixels
+//! CPU-side ([`import_to_wgpu`])
 //!
 //! supported:
 //! - explicit modifiers (LINEAR, Intel X-tile, AMD DCC, NVIDIA
@@ -83,17 +85,20 @@ impl std::fmt::Debug for DmabufHandle {
   }
 }
 
-/// gbm allocator pinned to a specific DRM render node, built once per
-/// capturer
+/// gbm allocator pinned to one DRM render node
+///
+/// built once per capturer
 pub(crate) struct Allocator {
   gbm: GbmDevice<std::fs::File>,
 }
 
 impl Allocator {
-  /// open the DRM node `dev` (a `dev_t` packed into a u64, from
-  /// ext-image-copy-capture's `DmabufDevice` event) and wrap it in a gbm
-  /// device. scans /dev/dri and matches by `st_rdev` rather than decoding
-  /// the dev_t, since linux's dev_t encoding isn't a simple shift
+  /// opens the DRM node `dev` as a gbm device
+  ///
+  /// `dev` is a `dev_t` packed into a u64, from ext-image-copy-capture's
+  /// `DmabufDevice` event. scans /dev/dri and matches by `st_rdev` rather
+  /// than decoding the dev_t, since linux's dev_t encoding isn't a simple
+  /// shift
   pub(crate) fn from_dev_t(dev: u64) -> Result<Self> {
     let path = render_node_for_dev(dev)
       .with_context(|| format!("finding the DRM node for dev_t {dev:#x}"))?;
@@ -106,10 +111,11 @@ impl Allocator {
     Ok(Self { gbm })
   }
 
-  /// allocate a dmabuf of the given size + format, restricted to the
-  /// modifiers in `modifiers` (the caller's intersection of compositor-
-  /// advertised and driver-supported). the caller checks `bo.modifier()`
-  /// to learn which gbm/driver picked
+  /// allocates a dmabuf restricted to the given modifiers
+  ///
+  /// the dmabuf has the given size + format. `modifiers` is the caller's
+  /// intersection of compositor-advertised and driver-supported modifiers.
+  /// the caller checks `bo.modifier()` to learn which gbm/driver picked
   pub(crate) fn allocate(
     &self,
     width: u32,
@@ -168,7 +174,7 @@ impl Allocator {
   }
 }
 
-/// find /dev/dri/* whose st_rdev matches the compositor-advertised dev_t
+/// finds the /dev/dri/* whose st_rdev matches the compositor-advertised dev_t
 fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
   let dir = Path::new("/dev/dri");
   for entry in std::fs::read_dir(dir).context("reading /dev/dri")? {
@@ -209,10 +215,11 @@ fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
   })
 }
 
-/// whether [`import_to_wgpu`] can handle this fourcc. capture paths that
-/// negotiate without a compositor format list (hyprland toplevel export)
-/// gate on this before allocating, so an unimportable format falls back
-/// to shm at negotiation time instead of erroring at import time
+/// whether [`import_to_wgpu`] can import this fourcc
+///
+/// capture paths that negotiate without a compositor format list (hyprland
+/// toplevel export) gate on this before allocating, so an unimportable format
+/// falls back to shm at negotiation time instead of erroring at import time
 pub(crate) fn fourcc_importable(fourcc: u32) -> bool {
   formats_for(fourcc).is_ok()
 }
