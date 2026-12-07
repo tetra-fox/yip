@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use ab_glyph::{Font as _, FontRef, OutlineCurve};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, Target};
+use skrifa::{FontRef, GlyphId, MetadataProvider as _, OutlineGlyphCollection};
 use tiny_skia::{
   BlendMode, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Stroke,
   Transform,
@@ -90,33 +92,55 @@ impl Rgba {
 /// the embedded face and the digit height that text sizes are given in
 struct Font {
   face: FontRef<'static>,
-  /// top of the digit 0 above the baseline, in font units
-  digit_top: f32,
+  outlines: OutlineGlyphCollection<'static>,
+  /// ppem per px of digit height: units per em over the top of the digit 0
+  em_per_digit: f32,
 }
 
-// DejaVu Sans cut down by `just subset-font`. its default figures are
-// tabular, so a ticking readout keeps its width
+impl Font {
+  fn glyph(&self, c: char) -> GlyphId {
+    let id = self.face.charmap().map(c);
+    debug_assert!(
+      id.is_some(),
+      "{c:?} is in the embedded font subset (see `just subset-font`)"
+    );
+    id.unwrap_or(GlyphId::NOTDEF)
+  }
+}
+
+// DejaVu Sans cut down by `just subset-font`, with its TrueType hinting. its
+// default figures are tabular, so a ticking readout keeps its width
 static FONT: LazyLock<Font> = LazyLock::new(|| {
-  let face = FontRef::try_from_slice(include_bytes!("../assets/fonts/DejaVuSans-subset.ttf"))
+  let face = FontRef::new(include_bytes!("../assets/fonts/DejaVuSans-subset.ttf"))
     .expect("the embedded font parses");
+  let unscaled = LocationRef::default();
+  let upem = face.metrics(Size::unscaled(), unscaled).units_per_em;
+  let zero = face.charmap().map('0').expect("the embedded font has a 0");
   let digit_top = face
-    .outline(face.glyph_id('0'))
-    .expect("the embedded font has a 0")
-    .bounds
-    .min
-    .y;
-  Font { face, digit_top }
+    .glyph_metrics(Size::unscaled(), unscaled)
+    .bounds(zero)
+    .expect("the 0 has bounds")
+    .y_max;
+  Font {
+    outlines: face.outline_glyphs(),
+    face,
+    em_per_digit: f32::from(upem) / digit_top,
+  }
 });
 
 /// returns the width of `text` set with digits `height` px tall
+///
+/// in whole pixels, from the hinted advances
 pub fn text_width(text: &str, height: f32) -> f32 {
   let font = &*FONT;
-  let scale = height / font.digit_top;
-  text
+  let ppem = height * font.em_per_digit;
+  let mut cache = glyph_cache();
+  let width = text
     .chars()
-    .map(|c| font.face.h_advance_unscaled(font.face.glyph_id(c)))
-    .sum::<f32>()
-    * scale
+    .map(|c| cache.shape(font, font.glyph(c), ppem).advance)
+    .sum();
+  drop(cache);
+  width
 }
 
 /// a rect in a canvas's drawing units
@@ -272,48 +296,31 @@ impl<'a> Canvas<'a> {
 
   /// draws `text` from `x`, its digits `height` px tall with their tops at `top`
   ///
-  /// glyphs land on a quarter-pixel grid, where the cache keeps them
+  /// each glyph starts on a whole pixel, where its hinting snaps to the grid
   pub fn text(&mut self, text: &str, x: f32, top: f32, height: f32, color: Rgba) {
     let font = &*FONT;
     let s = self.scale as f32;
     // everything from here is in buffer px
-    let px_height = height * s;
-    let units = px_height / font.digit_top;
-    let baseline = Quarter::of((top + height) * s);
+    let ppem = height * s * font.em_per_digit;
+    let baseline = ((top + height) * s).round() as i32;
     let rgba = self.paint_rgba(color);
     let mut pen = x * s;
-    // a poisoned lock only means another thread panicked mid-insert. the map
-    // holds whole entries or none, so it stays usable
-    let mut cache = GLYPHS
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = glyph_cache();
     for c in text.chars() {
-      let id = font.face.glyph_id(c);
-      debug_assert!(
-        id.0 != 0,
-        "{c:?} is in the embedded font subset (see `just subset-font`)"
-      );
-      let at = Quarter::of(pen);
-      let key = GlyphKey {
-        id: id.0,
-        height: px_height.to_bits(),
-        rgba,
-        sub: (at.sub, baseline.sub),
-      };
-      let glyph = cache
-        .entry(key)
-        .or_insert_with(|| CachedGlyph::render(font, id, units, key.sub, rgba));
-      if let Some(image) = &glyph.image {
+      let id = font.glyph(c);
+      let advance = cache.shape(font, id, ppem).advance;
+      let image = cache.image(font, id, ppem, rgba);
+      if let Some(pixmap) = &image.pixmap {
         self.pixmap.draw_pixmap(
-          at.whole + glyph.left,
-          baseline.whole + glyph.top,
-          image.as_ref(),
+          pen.round() as i32 + image.left,
+          baseline + image.top,
+          pixmap.as_ref(),
           &PixmapPaint::default(),
           Transform::identity(),
           None,
         );
       }
-      pen += font.face.h_advance_unscaled(id) * units;
+      pen += advance;
     }
     drop(cache);
   }
@@ -338,141 +345,192 @@ impl<'a> Canvas<'a> {
   }
 }
 
-/// a position split into whole pixels and quarters of a pixel
-#[derive(Copy, Clone)]
-struct Quarter {
-  whole: i32,
-  /// 0..4
-  sub: u8,
+/// a glyph's hinted outline at one size
+struct Shape {
+  /// y-down from the pen on the baseline, `None` for a blank glyph (a space)
+  path: Option<tiny_skia::Path>,
+  advance: f32,
 }
 
-impl Quarter {
-  fn of(v: f32) -> Self {
-    let q = (v * 4.0).round() as i32;
-    Self {
-      whole: q.div_euclid(4),
-      sub: q.rem_euclid(4) as u8,
-    }
-  }
-
-  fn offset(sub: u8) -> f32 {
-    f32::from(sub) / 4.0
-  }
-}
-
-/// what makes one drawn glyph image differ from another
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
-struct GlyphKey {
-  id: u16,
-  /// pixel height, as f32 bits
-  height: u32,
-  /// color in the target canvas's byte order
-  rgba: [u8; 4],
-  /// quarter-pixel offset of the pen and the baseline
-  sub: (u8, u8),
-}
-
-/// a glyph drawn once, composited wherever it lands again
-struct CachedGlyph {
-  /// premultiplied, `None` for a glyph with no outline (a space)
-  image: Option<Pixmap>,
-  /// the image's top-left relative to the pen and baseline pixels
+/// a hinted glyph drawn in one color, composited wherever it lands again
+struct Image {
+  /// premultiplied, `None` for a blank glyph
+  pixmap: Option<Pixmap>,
+  /// the image's top-left relative to the pen on the baseline
   left: i32,
   top: i32,
 }
 
-impl CachedGlyph {
-  fn render(font: &Font, id: ab_glyph::GlyphId, units: f32, sub: (u8, u8), rgba: [u8; 4]) -> Self {
+/// hinting instances, outlines and drawn glyphs, by size
+///
+/// the chrome draws a few dozen glyphs at a handful of sizes and colors, so
+/// it stays small without eviction
+#[derive(Default)]
+struct GlyphCache {
+  /// by ppem bits
+  hinters: HashMap<u32, HintingInstance>,
+  /// by glyph and ppem bits
+  shapes: HashMap<(u32, u32), Shape>,
+  /// by glyph, ppem bits and color in the canvas's byte order
+  images: HashMap<(u32, u32, [u8; 4]), Image>,
+}
+
+static GLYPHS: LazyLock<Mutex<GlyphCache>> = LazyLock::new(Mutex::default);
+
+fn glyph_cache() -> std::sync::MutexGuard<'static, GlyphCache> {
+  // a poisoned lock only means another thread panicked mid-insert. the maps
+  // hold whole entries or none, so they stay usable
+  GLYPHS
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl GlyphCache {
+  fn shape(&mut self, font: &Font, id: GlyphId, ppem: f32) -> &Shape {
+    let Self {
+      hinters, shapes, ..
+    } = self;
+    shapes
+      .entry((id.to_u32(), ppem.to_bits()))
+      .or_insert_with(|| {
+        let hinter = hinters
+          .entry(ppem.to_bits())
+          .or_insert_with(|| hinter(font, ppem));
+        Shape::draw(font, id, ppem, hinter)
+      })
+  }
+
+  fn image(&mut self, font: &Font, id: GlyphId, ppem: f32, rgba: [u8; 4]) -> &Image {
+    let key = (id.to_u32(), ppem.to_bits(), rgba);
+    if !self.images.contains_key(&key) {
+      let image = Image::draw(self.shape(font, id, ppem), rgba);
+      self.images.insert(key, image);
+    }
+    &self.images[&key]
+  }
+}
+
+/// returns a hinting instance running the font's own TrueType instructions
+///
+/// the full (mono) target, though the result is antialiased: it snaps stems
+/// to whole pixels both ways. the smooth target runs the v40 interpreter,
+/// which leaves vertical stems straddling pixels and reads soft at these sizes
+fn hinter(font: &Font, ppem: f32) -> HintingInstance {
+  let size = Size::new(ppem);
+  let options = |engine| HintingOptions {
+    engine,
+    target: Target::Mono,
+  };
+  HintingInstance::new(
+    &font.outlines,
+    size,
+    LocationRef::default(),
+    options(Engine::Interpreter),
+  )
+  .or_else(|e| {
+    tracing::warn!("ui font hinting failed at {ppem} ppem, autohinting it: {e}");
+    HintingInstance::new(
+      &font.outlines,
+      size,
+      LocationRef::default(),
+      options(Engine::Auto(None)),
+    )
+  })
+  .expect("the autohinter takes any glyf font")
+}
+
+impl Shape {
+  fn draw(font: &Font, id: GlyphId, ppem: f32, hinter: &HintingInstance) -> Self {
+    let linear = || {
+      font
+        .face
+        .glyph_metrics(Size::new(ppem), LocationRef::default())
+        .advance_width(id)
+        .unwrap_or_default()
+    };
+    let Some(glyph) = font.outlines.get(id) else {
+      return Self {
+        path: None,
+        advance: linear().round(),
+      };
+    };
+    let mut pen = PathPen(PathBuilder::new());
+    let advance = match glyph.draw(DrawSettings::hinted(hinter, false), &mut pen) {
+      Ok(metrics) => metrics.advance_width.unwrap_or_else(linear),
+      Err(e) => {
+        tracing::warn!("hinting ui glyph {id} at {ppem} ppem: {e}");
+        pen = PathPen(PathBuilder::new());
+        // unhinted at the same size, so the text stays readable
+        let unhinted = DrawSettings::unhinted(Size::new(ppem), LocationRef::default());
+        glyph
+          .draw(unhinted, &mut pen)
+          .ok()
+          .and_then(|m| m.advance_width)
+          .unwrap_or_else(linear)
+      }
+    };
+    Self {
+      path: pen.0.finish(),
+      advance,
+    }
+  }
+}
+
+impl Image {
+  fn draw(shape: &Shape, rgba: [u8; 4]) -> Self {
     let blank = Self {
-      image: None,
+      pixmap: None,
       left: 0,
       top: 0,
     };
-    let Some(outline) = font.face.outline(id) else {
+    let Some(path) = &shape.path else {
       return blank;
     };
-    let (ox, oy) = (Quarter::offset(sub.0), Quarter::offset(sub.1));
-    // bounds.min is the top-left in font units (y-up), so min.y is the top.
     // one spare pixel each side holds the AA fringe
-    let b = outline.bounds;
-    let left = (ox + b.min.x * units).floor() as i32 - 1;
-    let top = (oy - b.min.y * units).floor() as i32 - 1;
-    let right = (ox + b.max.x * units).ceil() as i32 + 1;
-    let bottom = (oy - b.max.y * units).ceil() as i32 + 1;
-    let (Ok(w), Ok(h)) = (u32::try_from(right - left), u32::try_from(bottom - top)) else {
-      return blank;
-    };
-    let Some(mut image) = Pixmap::new(w, h) else {
-      return blank;
-    };
-    let (dx, dy) = (ox - left as f32, oy - top as f32);
-    // font units are y-up from the baseline
-    let Some(path) = outline_path(&outline, |p| (dx + p.x * units, dy - p.y * units)) else {
+    let b = path.bounds();
+    let left = b.left().floor() as i32 - 1;
+    let top = b.top().floor() as i32 - 1;
+    let w = (b.right().ceil() as i32 + 1 - left) as u32;
+    let h = (b.bottom().ceil() as i32 + 1 - top) as u32;
+    let Some(mut pixmap) = Pixmap::new(w, h) else {
       return blank;
     };
     let mut paint = Paint::default();
     paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
-    image.fill_path(
-      &path,
+    pixmap.fill_path(
+      path,
       &paint,
       FillRule::Winding,
-      Transform::identity(),
+      Transform::from_translate(-left as f32, -top as f32),
       None,
     );
     Self {
-      image: Some(image),
+      pixmap: Some(pixmap),
       left,
       top,
     }
   }
 }
 
-// the chrome draws a few dozen glyphs at a handful of sizes and colors, so the
-// cache stays small without eviction
-static GLYPHS: LazyLock<Mutex<HashMap<GlyphKey, CachedGlyph>>> =
-  LazyLock::new(|| Mutex::new(HashMap::new()));
+/// collects a glyph outline into a tiny-skia path, flipped to y-down
+struct PathPen(PathBuilder);
 
-/// returns a glyph outline as a path, its points mapped through `at`
-fn outline_path(
-  outline: &ab_glyph::Outline,
-  at: impl Fn(ab_glyph::Point) -> (f32, f32),
-) -> Option<tiny_skia::Path> {
-  let mut pb = PathBuilder::new();
-  let mut end = None;
-  for curve in &outline.curves {
-    let start = match curve {
-      OutlineCurve::Line(p0, _) | OutlineCurve::Quad(p0, ..) | OutlineCurve::Cubic(p0, ..) => *p0,
-    };
-    // a curve that doesn't continue the last one starts a new contour
-    if end != Some(start) {
-      if end.is_some() {
-        pb.close();
-      }
-      let (sx, sy) = at(start);
-      pb.move_to(sx, sy);
-    }
-    end = Some(match *curve {
-      OutlineCurve::Line(_, p1) => {
-        let (x1, y1) = at(p1);
-        pb.line_to(x1, y1);
-        p1
-      }
-      OutlineCurve::Quad(_, p1, p2) => {
-        let ((x1, y1), (x2, y2)) = (at(p1), at(p2));
-        pb.quad_to(x1, y1, x2, y2);
-        p2
-      }
-      OutlineCurve::Cubic(_, p1, p2, p3) => {
-        let ((x1, y1), (x2, y2), (x3, y3)) = (at(p1), at(p2), at(p3));
-        pb.cubic_to(x1, y1, x2, y2, x3, y3);
-        p3
-      }
-    });
+impl OutlinePen for PathPen {
+  fn move_to(&mut self, x: f32, y: f32) {
+    self.0.move_to(x, -y);
   }
-  if end.is_some() {
-    pb.close();
+  fn line_to(&mut self, x: f32, y: f32) {
+    self.0.line_to(x, -y);
   }
-  pb.finish()
+  fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+    self.0.quad_to(cx0, -cy0, x, -y);
+  }
+  fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+    self.0.cubic_to(cx0, -cy0, cx1, -cy1, x, -y);
+  }
+  fn close(&mut self) {
+    self.0.close();
+  }
 }
 
 /// returns a rect path with circular corners, `None` when it has no area
@@ -569,10 +627,21 @@ mod tests {
   #[test]
   fn digits_share_one_width() {
     // the recording timer and the picker readout tick in place only while
-    // every figure has the same advance
-    let w = text_width("0", 14.0);
-    for d in '1'..='9' {
-      assert_eq!(text_width(&d.to_string(), 14.0), w, "digit {d}");
+    // every figure has the same hinted advance. the sizes are the digit
+    // heights the tooltip, timer, countdown and overlay draw at, on 1x,
+    // 1.25x, 1.5x and 2x displays
+    for logical in [TOOLTIP_DIGIT, 14.0, 21.0, 56.0] {
+      for scale in [1.0, 1.25, 1.5, 2.0] {
+        let height = (logical * scale).round();
+        let w = text_width("0", height);
+        for d in '1'..='9' {
+          assert_eq!(
+            text_width(&d.to_string(), height),
+            w,
+            "digit {d} at {height} px"
+          );
+        }
+      }
     }
   }
 }

@@ -60,7 +60,7 @@ smithay-client-toolkit = "0.20"
 calloop = "0.14.4"
 calloop-wayland-source = "0.4.1"
 # the recording panel and the picker tooltip: font layout, outlines and shapes
-ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 drm-fourcc = "2"
