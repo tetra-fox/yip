@@ -11,7 +11,7 @@ use super::{ClientMessage, read_response, write_msg};
 /// daemon handled it, `Ok(None)` if no daemon is reachable (caller falls
 /// back to in-process), `Err` on protocol/transport failure after a
 /// connection was established
-pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
+pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
   let Ok(mut stream) = transport::connect() else {
     return Ok(None);
   };
@@ -31,7 +31,7 @@ pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
 
 /// ask a running daemon to shut down (`yip daemon stop`). a no-op with a
 /// note when nothing is running, so it's safe to call unconditionally
-pub fn stop() -> Result<()> {
+pub(crate) fn stop() -> Result<()> {
   let Ok(mut stream) = transport::connect() else {
     eprintln!("{}: no daemon running", yip_capture::NAME);
     return Ok(());

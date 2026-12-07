@@ -26,7 +26,7 @@ impl Bindings {
   /// front, kick off all frames together, wait for every ready event
   /// before teardown. multi-monitor wall time is roughly
   /// `max(per-monitor)` rather than the sum
-  pub fn capture_outputs_shm(
+  pub(crate) fn capture_outputs_shm(
     &self,
     ext: &ExtCapture,
     outputs: &[WaylandOutput],

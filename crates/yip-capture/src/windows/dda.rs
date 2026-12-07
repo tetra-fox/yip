@@ -35,7 +35,7 @@ const FRAME_DEADLINE: Duration = Duration::from_secs(2);
 
 /// per-monitor duplication targets, built once and reused across a capture
 /// batch. one d3d11 device per adapter, shared by that adapter's outputs
-pub struct Duplicator {
+pub(super) struct Duplicator {
   monitors: Vec<MonitorTarget>,
 }
 
@@ -48,7 +48,7 @@ struct MonitorTarget {
 }
 
 impl Duplicator {
-  pub fn new() -> Result<Self> {
+  pub(super) fn new() -> Result<Self> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.context("CreateDXGIFactory1")?;
     let mut monitors = Vec::new();
     let mut ai = 0u32;
@@ -103,7 +103,7 @@ impl Duplicator {
     Ok(Self { monitors })
   }
 
-  pub fn capture(&self, monitor_id: u64) -> Result<Picture> {
+  pub(super) fn capture(&self, monitor_id: u64) -> Result<Picture> {
     let t = self
       .monitors
       .iter()

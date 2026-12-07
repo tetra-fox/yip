@@ -28,14 +28,14 @@ struct PendingCapture {
   handle: std::thread::JoinHandle<Result<Vec<OutputCapture>>>,
 }
 
-pub struct WindowsCapturer {
+pub(crate) struct WindowsCapturer {
   /// prefetched desktop capture running concurrently with the wgpu prewarm.
   /// `capture_outputs` joins it when the requested outputs match
   pending: Option<PendingCapture>,
 }
 
 impl WindowsCapturer {
-  pub fn new() -> Result<Self> {
+  pub(crate) fn new() -> Result<Self> {
     // must precede any monitor query so rects/sizes come back in
     // physical pixels and per-monitor dpi is meaningful
     dpi::ensure_per_monitor_v2();

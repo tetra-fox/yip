@@ -17,7 +17,7 @@ use zbus::OwnedVariant;
 
 use yip_capture::{OutputInfo, WindowHandle};
 
-pub trait CompositorInfo {
+pub(crate) trait CompositorInfo {
   /// the output the user is on: the one under the pointer on hyprland,
   /// KWin's active output on KWin, which follows pointer motion and window
   /// activation
@@ -30,7 +30,7 @@ pub trait CompositorInfo {
 
 /// the running compositor's introspection impl, or `None` when it has
 /// no known ipc for these questions
-pub fn detect() -> Option<Box<dyn CompositorInfo>> {
+pub(crate) fn detect() -> Option<Box<dyn CompositorInfo>> {
   if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok() {
     return Some(Box::new(Hyprland));
   }

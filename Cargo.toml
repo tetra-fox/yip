@@ -62,6 +62,11 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 # each crate turns on the Win32 features it calls
 windows = "0.62"
 
+[workspace.lints.rust]
+# `pub` means "this crate's API". anything pub that no other crate can reach
+# is pub(crate), so a crate's surface is exactly what it re-exports
+unreachable_pub = "warn"
+
 [workspace.lints.clippy]
 # idiom baseline: pedantic + nursery are on, so clippy flags non-idiomatic
 # code everywhere. the allows below are the lints whose advice conflicts with

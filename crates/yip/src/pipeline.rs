@@ -24,7 +24,7 @@ use yip_render::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitc
 /// points: [`OutputSink::take_picture`] for a finished CPU frame (the shm
 /// paths) or [`OutputSink::stitch`] for a gpu stitch the sink can render
 /// straight to PNG without the full-rgba allocation
-pub enum OutputSink<W: std::io::Write> {
+pub(crate) enum OutputSink<W: std::io::Write> {
   /// collect a `Picture` in memory. clipboard needs raw rgba, and non-PNG
   /// encoders work on a single buffer, so they take this path
   Buffer,
@@ -40,13 +40,13 @@ pub enum OutputSink<W: std::io::Write> {
 /// what a completed `produce` call yields. `Picture` carries rgba for the
 /// clipboard / buffered-encoder path; `Streamed` means the PNG already went
 /// to the sink's writer and only the dimensions come back
-pub enum Produced {
+pub(crate) enum Produced {
   Picture(yip_capture::Picture),
   Streamed { width: u32, height: u32 },
 }
 
 impl Produced {
-  pub const fn dims(&self) -> (u32, u32) {
+  pub(crate) const fn dims(&self) -> (u32, u32) {
     match self {
       Self::Picture(p) => (p.width, p.height),
       Self::Streamed { width, height } => (*width, *height),
@@ -101,7 +101,7 @@ impl<W: std::io::Write> OutputSink<W> {
 /// cancelled. `warmed` is required for every plan except SingleOutput
 /// (which [`CapturePlan::needs_wgpu`] reports false for); SingleOutput
 /// still prefers a warmed device when one is present
-pub fn produce<W: std::io::Write>(
+pub(crate) fn produce<W: std::io::Write>(
   cli: &Cli,
   capturer: &mut dyn Capturer,
   warmed: Option<&Prewarmed>,

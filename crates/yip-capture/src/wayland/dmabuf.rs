@@ -25,7 +25,7 @@ use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_o
 /// per-output result of a successful dmabuf capture: the dmabuf handle
 /// plus the frame's transform, so the picker can flip y-inverted captures
 /// like the shm path does
-pub struct DmabufCapture {
+pub(crate) struct DmabufCapture {
   pub handle: DmabufHandle,
   pub y_invert: bool,
 }
@@ -33,7 +33,7 @@ pub struct DmabufCapture {
 impl Bindings {
   /// whether the compositor exposed linux-dmabuf-v1 at setup. callers
   /// check this before trying `capture_outputs_dmabuf`
-  pub const fn dmabuf_available(&self) -> bool {
+  pub(crate) const fn dmabuf_available(&self) -> bool {
     self.linux_dmabuf.is_some()
   }
 
@@ -46,7 +46,7 @@ impl Bindings {
   /// `driver_modifiers` queries the driver's supported modifiers for a
   /// fourcc, passed in as a closure so the capture trait stays decoupled
   /// from wgpu
-  pub fn capture_outputs_dmabuf(
+  pub(crate) fn capture_outputs_dmabuf(
     &self,
     ext: &ExtCapture,
     outputs: &[WaylandOutput],

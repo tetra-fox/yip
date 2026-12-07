@@ -314,7 +314,7 @@ fn pick_recording_area(
   Ok(Some(PickedArea::Region(output, Crop { x, y, w, h })))
 }
 
-pub fn record(rec: &RecCli) -> Result<()> {
+pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let target = rec.target();
   // TODO(linux): default fps to the wayland output's refresh rate like the
   // windows path does (DuplicationStream::refresh_hz); 60 until that's wired

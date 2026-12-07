@@ -13,15 +13,15 @@ use crate::cli::Cli;
 use yip_capture::NAME;
 
 #[cfg(windows)]
-pub mod autostart;
-pub mod client;
-pub mod server;
-pub mod transport;
+pub(crate) mod autostart;
+pub(crate) mod client;
+pub(crate) mod server;
+pub(crate) mod transport;
 
 /// `yip daemon start`: on windows, launch the server as a hidden background
 /// process and return (symmetric with `stop`); on unix, run it in the
 /// foreground the way an init system or `&` expects
-pub fn start(verbose: u8) -> Result<()> {
+pub(crate) fn start(verbose: u8) -> Result<()> {
   #[cfg(windows)]
   {
     let _ = verbose; // a backgrounded daemon has no visible console to log to
@@ -62,7 +62,7 @@ pub(crate) struct Response {
 }
 
 impl Response {
-  pub fn err(msg: impl AsRef<str>) -> Self {
+  pub(crate) fn err(msg: impl AsRef<str>) -> Self {
     Self {
       exit_code: 1,
       stdout: Vec::new(),

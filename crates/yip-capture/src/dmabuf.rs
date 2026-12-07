@@ -88,7 +88,7 @@ impl std::fmt::Debug for DmabufHandle {
 
 /// gbm allocator pinned to a specific DRM render node, built once per
 /// capturer
-pub struct Allocator {
+pub(crate) struct Allocator {
   gbm: GbmDevice<std::fs::File>,
 }
 
@@ -97,7 +97,7 @@ impl Allocator {
   /// ext-image-copy-capture's `DmabufDevice` event) and wrap it in a gbm
   /// device. scans /dev/dri and matches by `st_rdev` rather than decoding
   /// the dev_t, since linux's dev_t encoding isn't a simple shift
-  pub fn from_dev_t(dev: u64) -> Result<Self> {
+  pub(crate) fn from_dev_t(dev: u64) -> Result<Self> {
     let path = render_node_for_dev(dev)
       .with_context(|| format!("no /dev/dri node matches dev_t {dev:#x}"))?;
     let file = std::fs::OpenOptions::new()
@@ -113,7 +113,7 @@ impl Allocator {
   /// modifiers in `modifiers` (the caller's intersection of compositor-
   /// advertised and driver-supported). the caller checks `bo.modifier()`
   /// to learn which gbm/driver picked
-  pub fn allocate(
+  pub(crate) fn allocate(
     &self,
     width: u32,
     height: u32,
@@ -180,7 +180,7 @@ impl Allocator {
   /// borrow the gbm device's fd, for callers doing their own drm-side
   /// queries (none today)
   #[allow(dead_code)]
-  pub fn drm_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+  pub(crate) fn drm_fd(&self) -> std::os::fd::BorrowedFd<'_> {
     self.gbm.as_fd()
   }
 }
@@ -229,7 +229,7 @@ fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
 /// negotiate without a compositor format list (hyprland toplevel export)
 /// gate on this before allocating, so an unimportable format falls back
 /// to shm at negotiation time instead of erroring at import time
-pub fn fourcc_importable(fourcc: u32) -> bool {
+pub(crate) fn fourcc_importable(fourcc: u32) -> bool {
   formats_for(fourcc).is_ok()
 }
 
@@ -251,7 +251,7 @@ pub const FOURCC_PREFERENCE: [u32; 4] = [
 /// wildcard, not a layout, so it can't go through the explicit-modifier
 /// import); LINEAR is an explicit modifier like any other and stays
 /// eligible
-pub fn pick_dmabuf_format(
+pub(crate) fn pick_dmabuf_format(
   compositor_offered: &[(u32, Vec<u64>)],
   driver_supported: &dyn Fn(u32) -> Vec<u64>,
 ) -> Option<(u32, Vec<u64>)> {

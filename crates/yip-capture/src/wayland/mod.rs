@@ -45,10 +45,10 @@ mod dispatch;
 mod dmabuf;
 mod hyprland;
 pub(crate) mod kwin;
-pub mod screencast;
+pub(crate) mod screencast;
 mod setup;
 mod shm;
-pub mod stream;
+pub(crate) mod stream;
 mod toplevel;
 
 use crate::Picture;

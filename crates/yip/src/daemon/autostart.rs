@@ -23,7 +23,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// register the daemon to start at logon and, unless one is already running,
 /// start it now
-pub fn install() -> Result<()> {
+pub(crate) fn install() -> Result<()> {
   let exe = std::env::current_exe().context("locate the yip executable")?;
   // the logon entry runs the server loop directly; explorer can't pass
   // CREATE_NO_WINDOW, so --hidden hides the console it gets
@@ -79,7 +79,7 @@ pub(super) fn spawn_daemon() -> Result<()> {
 
 /// remove the logon autostart value. a daemon already running is left alone;
 /// it just won't come back at the next logon
-pub fn uninstall() -> Result<()> {
+pub(crate) fn uninstall() -> Result<()> {
   let name = value_name();
   // SAFETY: RUN_KEY and name are valid null-terminated wide strings
   let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, PCWSTR(name.as_ptr())) };

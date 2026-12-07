@@ -36,7 +36,7 @@ const TAGLINES: &[&str] = &[
 /// the last line and a random italic tagline below. non-tty: the bare
 /// `<name> <version>` for piped/scripted callers. clap's built-in
 /// `--version` is disabled in favor of this for layout control
-pub fn print_version() {
+pub(crate) fn print_version() {
   let stdout = std::io::stdout();
   if !std::io::IsTerminal::is_terminal(&stdout) {
     println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
@@ -58,7 +58,7 @@ pub fn print_version() {
 /// main.rs next to the subcommands; deriving Parser (not just Args)
 /// keeps `Cli::for_test` and the daemon IPC round-trip self-contained
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
-pub struct Cli {
+pub(crate) struct Cli {
   /// capture an explicit region in logical (slurp) coords: "x,y wxh"
   ///
   /// drop-in for `yip -r "$(slurp)"`. origin (0,0) is the primary
@@ -201,7 +201,7 @@ pub struct Cli {
 #[cfg(any(unix, windows))]
 #[derive(Parser, Debug)]
 #[command(arg_required_else_help = true)]
-pub struct DaemonCli {
+pub(crate) struct DaemonCli {
   #[command(subcommand)]
   pub action: DaemonAction,
 }
@@ -211,7 +211,7 @@ pub struct DaemonCli {
 /// windows-only logon autostart
 #[cfg(any(unix, windows))]
 #[derive(clap::Subcommand, Debug)]
-pub enum DaemonAction {
+pub(crate) enum DaemonAction {
   /// start the daemon (backgrounds it on windows, foreground on unix)
   ///
   /// the daemon holds the warmed capture backend + gpu state, so captures
@@ -244,7 +244,7 @@ pub enum DaemonAction {
 /// shell completion targets for `yip completions`. mirrors
 /// `clap_complete::Shell` plus Nushell, which lives in its own crate
 #[derive(Copy, Clone, Debug, clap::ValueEnum)]
-pub enum CompletionShell {
+pub(crate) enum CompletionShell {
   Bash,
   Elvish,
   Fish,
@@ -261,7 +261,7 @@ impl Cli {
   /// - `yip -c`          -> clipboard only (returns `None` here)
   /// - `yip -c -o -`     -> clipboard + stdout
   /// - `yip -c -o foo`   -> clipboard + file
-  pub fn destination(&self) -> Option<Destination> {
+  pub(crate) fn destination(&self) -> Option<Destination> {
     match (self.output.as_deref(), self.clipboard) {
       (Some(p), _) if p.as_os_str() == STDOUT_SENTINEL => Some(Destination::Stdout),
       (Some(p), _) => Some(Destination::File(p.to_path_buf())),
@@ -272,7 +272,7 @@ impl Cli {
 
   /// the output path as a real filesystem destination, or `None` if the
   /// user picked stdout / clipboard-only
-  pub fn output_file_path(&self) -> Option<&Path> {
+  pub(crate) fn output_file_path(&self) -> Option<&Path> {
     self
       .output
       .as_deref()
@@ -281,7 +281,7 @@ impl Cli {
 
   /// true when any interactive picker flag was passed (`-i`, `-I`,
   /// or `-D`). the planner dispatches on this
-  pub const fn is_interactive(&self) -> bool {
+  pub(crate) const fn is_interactive(&self) -> bool {
     self.interactive_logical || self.interactive_physical || self.interactive_display
   }
 
@@ -290,7 +290,7 @@ impl Cli {
   /// pipeline code wants. errors when the user named an unknown
   /// display or passed an out-of-range index. `Ok(None)` for "no -d
   /// flag, capture all displays stitched"
-  pub fn display_index(&self, outputs: &[OutputInfo]) -> Result<Option<usize>> {
+  pub(crate) fn display_index(&self, outputs: &[OutputInfo]) -> Result<Option<usize>> {
     self
       .display
       .as_ref()

@@ -15,11 +15,11 @@ use anyhow::Result;
 #[cfg(target_os = "linux")]
 mod pipewire;
 
-pub const RATE: u32 = 48_000;
-pub const CHANNELS: u32 = 2;
+pub(crate) const RATE: u32 = 48_000;
+pub(crate) const CHANNELS: u32 = 2;
 
 /// one delivery from the backend
-pub struct AudioChunk {
+pub(crate) struct AudioChunk {
   /// when the backend received the chunk. its last frame was captured just
   /// before, so the chunk covers its own length back from here
   pub received: Instant,
@@ -29,7 +29,7 @@ pub struct AudioChunk {
 
 /// backend lifecycle handle. the sample path doesn't go through the
 /// trait: every backend pushes into the channel it was given at start
-pub trait AudioBackend {
+pub(crate) trait AudioBackend {
   /// end the capture stream and release the backend's thread. chunks
   /// already sent stay readable on the receiver
   fn stop(&mut self);
@@ -37,7 +37,7 @@ pub trait AudioBackend {
 
 /// a running desktop-audio capture: the receiving end of the sample
 /// channel plus the backend keeping it fed. dropping stops the backend
-pub struct AudioCapture {
+pub(crate) struct AudioCapture {
   /// capture-order chunks
   pub rx: Receiver<AudioChunk>,
   backend: Box<dyn AudioBackend>,
@@ -47,7 +47,7 @@ impl AudioCapture {
   /// capture what the user hears (the default output's monitor).
   /// blocks until the backend is connected so a broken audio stack
   /// fails the recording up front instead of producing a silent track
-  pub fn desktop() -> Result<Self> {
+  pub(crate) fn desktop() -> Result<Self> {
     let (tx, rx) = std::sync::mpsc::channel::<AudioChunk>();
     #[cfg(target_os = "linux")]
     {
@@ -65,7 +65,7 @@ impl AudioCapture {
   /// stop capturing and wait for the backend thread. the receiver
   /// keeps whatever chunks were already queued; the caller drains
   /// them before finishing the encoder
-  pub fn stop(&mut self) {
+  pub(crate) fn stop(&mut self) {
     self.backend.stop();
   }
 }

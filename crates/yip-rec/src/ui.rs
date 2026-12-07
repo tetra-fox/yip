@@ -73,7 +73,7 @@ use yip_render::overlay::Host;
 use super::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
 use yip_render::frames::Crop;
 
-pub enum UiMode {
+pub(crate) enum UiMode {
   /// ring + control panel around a physical crop of the output
   Region { crop: Crop },
   /// ring + control panel around a window, allowed to overlap it. on
@@ -94,7 +94,7 @@ pub enum UiMode {
 /// one monitor as the chrome sees it: enough to home a surface there
 /// and convert the followed window's global logical coords to local
 /// physical
-pub struct UiOutput {
+pub(crate) struct UiOutput {
   pub name: String,
   pub physical: (u32, u32),
   pub logical_x: i32,
@@ -103,7 +103,7 @@ pub struct UiOutput {
   pub logical_h: u32,
 }
 
-pub struct UiSpec {
+pub(crate) struct UiSpec {
   /// every monitor; the window-follow panel re-homes its surface when
   /// the window's center crosses to another one
   pub outputs: Vec<UiOutput>,
@@ -114,7 +114,7 @@ pub struct UiSpec {
   pub countdown: u32,
 }
 
-pub struct UiHandle {
+pub(crate) struct UiHandle {
   pub control: Arc<UiControl>,
   thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -122,7 +122,7 @@ pub struct UiHandle {
 impl UiHandle {
   /// signal the thread to tear down and wait for it. also runs on
   /// drop; this exists for eager teardown at a known point
-  pub fn shutdown(mut self) {
+  pub(crate) fn shutdown(mut self) {
     self.finish();
   }
 
@@ -142,7 +142,7 @@ impl Drop for UiHandle {
   }
 }
 
-pub fn spawn(spec: UiSpec) -> UiHandle {
+pub(crate) fn spawn(spec: UiSpec) -> UiHandle {
   let control = Arc::new(UiControl::new());
   let thread_control = control.clone();
   let thread = std::thread::Builder::new()
@@ -182,7 +182,7 @@ const COLOR_RED: u32 = 0xFFE0_5050;
 /// (drawing clips; windows can hang off any screen edge, so the origin
 /// must stay signed)
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Rect {
+pub(crate) struct Rect {
   pub x: i32,
   pub y: i32,
   pub w: u32,

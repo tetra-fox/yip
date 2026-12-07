@@ -20,7 +20,7 @@ use crate::Picture;
 /// no-op when the cursor is hidden or over another monitor. windows keeps
 /// logical == physical (per-monitor-v2 dpi), so the monitor origin is
 /// `logical_x/y` and one capture-buffer pixel is one virtual-desktop pixel
-pub fn composite(pic: &mut Picture, info: &OutputInfo) {
+pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   let mut ci = CURSORINFO {
     cbSize: size_of::<CURSORINFO>() as u32,
     ..Default::default()

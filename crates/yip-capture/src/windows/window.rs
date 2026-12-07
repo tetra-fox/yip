@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PW_RENDERFULLCONTEN
 
 use crate::Picture;
 
-pub fn capture_window(hwnd: HWND) -> Result<Picture> {
+pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
   let wr = window_rect(hwnd)?;
   // the visible frame, no drop shadow; matches the picker highlight
   let fb = frame_bounds(hwnd).unwrap_or(wr);

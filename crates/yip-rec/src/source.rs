@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 
-pub trait FrameSource {
+pub(crate) trait FrameSource {
   /// wait up to `deadline` for the next frame. on one arriving, convert it
   /// (readable via [`Self::rgba`]) and return Ok(true); on the deadline with
   /// none, return Ok(false). the capture producer calls this in a tight
@@ -31,9 +31,9 @@ pub trait FrameSource {
 #[cfg(target_os = "linux")]
 mod pipewire;
 #[cfg(target_os = "linux")]
-pub use pipewire::PipewireFrameSource;
+pub(crate) use pipewire::PipewireFrameSource;
 #[cfg(target_os = "linux")]
-pub use wayland::WaylandFrameSource;
+pub(crate) use wayland::WaylandFrameSource;
 
 #[cfg(target_os = "linux")]
 mod wayland {
@@ -51,7 +51,7 @@ mod wayland {
   /// it) renegotiates the stream's buffers and rebuilds the converter
   /// to letterbox the new size into the fixed encoder dimensions; the
   /// loop above never notices
-  pub struct WaylandFrameSource<'cap> {
+  pub(crate) struct WaylandFrameSource<'cap> {
     pub stream: OutputStream<'cap>,
     /// import descriptions for the stream's buffer pair, in arm-index
     /// order. each convert imports a dup of the ready one

@@ -146,7 +146,7 @@ fn select_inner(
 /// probe-only entry for callers that want to know what would be used
 /// before any capture exists (dimensions are a nominal 1080p; the real
 /// open re-probes at the true size)
-pub fn pick(choice: EncoderChoice, fps: u32) -> Result<&'static str> {
+pub(crate) fn pick(choice: EncoderChoice, fps: u32) -> Result<&'static str> {
   select(choice, 1920, 1080, fps).map(|c| c.codec)
 }
 
@@ -168,7 +168,7 @@ struct AudioTrack {
 
 /// the opened encoder + muxer. one video stream, CFR, synthetic PTS
 /// from the frame counter, plus an optional AAC track
-pub struct Encoder {
+pub(crate) struct Encoder {
   octx: ff::format::context::Output,
   enc: ff::encoder::Video,
   /// reused conversion target in the codec's pixel format. when the
@@ -195,7 +195,7 @@ pub struct Encoder {
 /// auto probes the table in order and reports every failure if nothing
 /// opens; an explicit choice that fails is a hard error, never a
 /// silent substitute
-pub fn open(
+pub(crate) fn open(
   choice: EncoderChoice,
   path: &Path,
   width: u32,
@@ -337,14 +337,14 @@ fn open_audio_track(octx: &mut ff::format::context::Output) -> Result<AudioTrack
 }
 
 impl Encoder {
-  pub const fn frames_pushed(&self) -> i64 {
+  pub(crate) const fn frames_pushed(&self) -> i64 {
     self.frame_index
   }
 
   /// encode one RGBA frame (tightly packed, width*height*4). PTS is
   /// synthetic from the frame counter, so pacing decisions (repeat a
   /// frame, skip nothing) belong to the caller
-  pub fn push_rgba(&mut self, rgba: &[u8]) -> Result<()> {
+  pub(crate) fn push_rgba(&mut self, rgba: &[u8]) -> Result<()> {
     let width = self.src_frame.width() as usize;
     let height = self.src_frame.height() as usize;
     let expected = width * height * 4;
@@ -390,7 +390,7 @@ impl Encoder {
   /// feed captured desktop audio (interleaved f32 stereo at the
   /// capture rate). encodes every full aac frame that accumulates;
   /// leftovers wait for the next call. no-op without --audio
-  pub fn push_audio(&mut self, samples: &[f32]) -> Result<()> {
+  pub(crate) fn push_audio(&mut self, samples: &[f32]) -> Result<()> {
     let Some(track) = self.audio.as_mut() else {
       return Ok(());
     };
@@ -432,7 +432,7 @@ impl Encoder {
   /// mid-stream failure policy (finalize what's muxed, exit non-zero)
   /// runs through here too so partial files stay playable. a partial
   /// trailing aac frame (under 21 ms) is dropped rather than padded
-  pub fn finish(mut self) -> Result<()> {
+  pub(crate) fn finish(mut self) -> Result<()> {
     self.finished = true;
     self.enc.send_eof().context("send_eof")?;
     self.drain()?;

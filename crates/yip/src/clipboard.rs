@@ -14,7 +14,7 @@ use yip_capture::Picture;
 /// hand `picture` to the system clipboard. on linux this returns once
 /// the serve helper has taken the selection, so a success message
 /// printed after this is true by the time the user can paste
-pub fn copy(picture: &Picture) -> Result<()> {
+pub(crate) fn copy(picture: &Picture) -> Result<()> {
   #[cfg(target_os = "linux")]
   {
     spawn_server(picture)
@@ -109,7 +109,7 @@ fn spawn_server(picture: &Picture) -> Result<()> {
 /// readiness on stdout, then serve paste requests until another process
 /// replaces the selection. same shape as wl-copy's default forked mode
 #[cfg(target_os = "linux")]
-pub fn serve() -> Result<()> {
+pub(crate) fn serve() -> Result<()> {
   use std::io::Write;
 
   use wl_clipboard_rs::copy::{MimeType, Options, Source};

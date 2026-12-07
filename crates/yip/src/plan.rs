@@ -23,7 +23,7 @@ use yip_render::picker::InitialMode;
 /// the live output set. one variant per distinct pipeline; the orchestrator
 /// in [`crate::pipeline`] matches on this and nothing else routes
 #[derive(Debug)]
-pub enum CapturePlan {
+pub(crate) enum CapturePlan {
   /// servable from one output without wgpu. `crop` `None` means the whole
   /// output frame is the answer; `Some` shm-captures the output then
   /// memcpys the sub-rect (cheaper than spinning up wgpu just to crop).
@@ -60,7 +60,7 @@ impl CapturePlan {
   /// serves the frame straight off shm. daemon requests already hold a
   /// warmed device, and [`crate::pipeline`] reroutes them through the
   /// dmabuf capture + cropped gpu readback when it sees one
-  pub const fn needs_wgpu(&self) -> bool {
+  pub(crate) const fn needs_wgpu(&self) -> bool {
     !matches!(self, Self::SingleOutput { .. })
   }
 
@@ -68,7 +68,7 @@ impl CapturePlan {
   /// should build the picker render pipeline. the stitch one-shot paths
   /// (full-desktop, region) need wgpu but never the picker pipeline, so on
   /// dx12 (no on-disk pipeline cache) they skip its shader compile
-  pub const fn needs_picker(&self) -> bool {
+  pub(crate) const fn needs_picker(&self) -> bool {
     matches!(self, Self::Picker { .. })
   }
 }
@@ -93,7 +93,7 @@ fn logical_to_physical(r: &Region, scale: f64) -> Region {
 /// call once per request, after `Capturer::ready_outputs()` returns.
 /// consumes `cli.region_physical` so the daemon's per-request
 /// re-normalization is idempotent
-pub fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
+pub(crate) fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
   cli.picker_space = if cli.interactive_physical {
     CoordinateSpace::Physical
   } else {
@@ -117,7 +117,7 @@ pub fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
 /// current list; `cli.region` is already physical max-scale (call
 /// [`normalize`] first). errors only on `-d` resolution (unknown name /
 /// out-of-range index) and an empty output set
-pub fn plan(cli: &Cli, outputs: &[OutputInfo]) -> Result<CapturePlan> {
+pub(crate) fn plan(cli: &Cli, outputs: &[OutputInfo]) -> Result<CapturePlan> {
   if outputs.is_empty() {
     bail!("no outputs available");
   }

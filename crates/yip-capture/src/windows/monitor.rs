@@ -33,7 +33,7 @@ struct RawMonitor {
   dpi: u32,
 }
 
-pub fn enumerate() -> Vec<OutputInfo> {
+pub(super) fn enumerate() -> Vec<OutputInfo> {
   let mut raw: Vec<RawMonitor> = Vec::new();
   // SAFETY: EnumDisplayMonitors invokes the callback synchronously, once
   // per monitor, on this thread before returning. the LPARAM carries a

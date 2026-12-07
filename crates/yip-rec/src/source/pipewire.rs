@@ -90,7 +90,7 @@ impl Shared {
   }
 }
 
-pub struct PipewireFrameSource<'w> {
+pub(crate) struct PipewireFrameSource<'w> {
   // fields drop in order: the listener unregisters before the stream goes,
   // and the stream before the loop it runs on
   _listener: StreamListener<()>,
@@ -112,7 +112,7 @@ impl<'w> PipewireFrameSource<'w> {
   /// connect to `node` and negotiate a dmabuf format the `warmed` device
   /// imports, with at most `fps` frames a second. returns once the producer
   /// has fixated one, with the stream paused
-  pub fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
+  pub(crate) fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
     let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None).context("pipewire main loop")?;
@@ -222,7 +222,7 @@ impl<'w> PipewireFrameSource<'w> {
 
   /// hand over the converter, built for the size at connect, and let frames
   /// flow
-  pub fn start(&mut self, conv: FrameConverter) -> Result<()> {
+  pub(crate) fn start(&mut self, conv: FrameConverter) -> Result<()> {
     self.rgba = vec![0u8; conv.rgba.len()];
     self.shared.borrow_mut().conv = Some((conv, (self.width, self.height)));
     self

@@ -14,7 +14,7 @@ use tracing_subscriber::EnvFilter;
 ///
 /// the filter is scoped to this crate so dependencies don't dump their
 /// own logs into our stderr
-pub fn init(verbosity: u8) {
+pub(crate) fn init(verbosity: u8) {
   let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
     let level = match verbosity {
       0 => "warn",

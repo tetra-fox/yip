@@ -30,13 +30,13 @@ use super::audio::{AudioCapture, AudioChunk, CHANNELS, RATE};
 use super::encoder;
 use super::source::FrameSource;
 
-pub const PHASE_COUNTDOWN: u8 = 0;
-pub const PHASE_RECORDING: u8 = 1;
-pub const PHASE_DONE: u8 = 2;
+pub(crate) const PHASE_COUNTDOWN: u8 = 0;
+pub(crate) const PHASE_RECORDING: u8 = 1;
+pub(crate) const PHASE_DONE: u8 = 2;
 
 /// shared state between the recording loop (writes `phase`) and the ui
 /// thread (writes the request flags)
-pub struct UiControl {
+pub(crate) struct UiControl {
   pub phase: AtomicU8,
   /// countdown-phase esc or abort: cancel, no file
   pub cancel: AtomicBool,
@@ -47,7 +47,7 @@ pub struct UiControl {
 }
 
 impl UiControl {
-  pub const fn new() -> Self {
+  pub(crate) const fn new() -> Self {
     Self {
       phase: AtomicU8::new(PHASE_COUNTDOWN),
       cancel: AtomicBool::new(false),
@@ -59,7 +59,7 @@ impl UiControl {
 
 /// tick the countdown, watching every way out (signal, esc, abort).
 /// errors mean cancelled: the encoder isn't open yet, no file exists
-pub fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) -> Result<()> {
+pub(crate) fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) -> Result<()> {
   let end = Instant::now() + Duration::from_secs(u64::from(secs));
   let mut next_print = secs;
   loop {
@@ -84,7 +84,7 @@ pub fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) -> Resu
 
 /// how the encoder-pacer thread opens the encoder (which it owns, so ffmpeg's
 /// non-Send context never crosses a thread boundary) and when to stop
-pub struct RecordParams {
+pub(crate) struct RecordParams {
   pub choice: EncoderChoice,
   pub output: PathBuf,
   pub width: u32,
@@ -104,7 +104,7 @@ const POOL_FRAMES: usize = 4;
 /// thread; an encoder-pacer thread owns the encoder and finalizes the file.
 /// returns the encoder thread's result (the file is written, or the failure
 /// that stopped it)
-pub fn run_recording(
+pub(crate) fn run_recording(
   source: &mut dyn FrameSource,
   params: RecordParams,
   control: &UiControl,
