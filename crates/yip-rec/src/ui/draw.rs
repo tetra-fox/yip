@@ -1,0 +1,236 @@
+//! paints the ring, panel and countdown overlay into the shm buffer
+
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use smithay_client_toolkit::shell::WaylandSurface;
+use wayland_client::protocol::wl_shm;
+
+use yip_render::ui::{Area, Canvas, PixelOrder, palette, text_width};
+
+use super::geom::{COUNTDOWN_DIGIT, OVERLAY_DIGIT, OVERLAY_HINT, Rect, TEXT_AREA_W, TIMER_DIGIT};
+use super::{TICK, UiMode, UiState, drop_surface};
+use crate::session::{PHASE_COUNTDOWN, PHASE_RECORDING};
+
+/// returns the animation step that redraw dedups on
+///
+/// one per TICK of the countdown (ring color and digit) or of the recording
+/// (elapsed readout)
+fn anim_step(state: &UiState, phase: u8) -> u32 {
+  let clock = match phase {
+    PHASE_COUNTDOWN => state.countdown_left(),
+    PHASE_RECORDING => state.recording_elapsed(),
+    _ => Duration::ZERO,
+  };
+  (clock.as_millis() / TICK.as_millis()) as u32
+}
+
+pub(super) fn redraw(state: &mut UiState, phase: u8) -> bool {
+  if state.geom.is_none() || state.layer.is_none() {
+    return false;
+  }
+  let step = anim_step(state, phase);
+  if state.drawn == (phase, step) {
+    return false;
+  }
+  state.drawn = (phase, step);
+  tracing::trace!(phase, step, "chrome redraw");
+  if let Err(e) = draw(state, phase) {
+    // a draw that fails fails every tick after it. the recording goes on
+    // without chrome, as when the compositor closes the surface
+    tracing::warn!("drawing chrome, recording on without it: {e:#}");
+    drop_surface(state);
+  }
+  true
+}
+
+fn draw(state: &mut UiState, phase: u8) -> Result<()> {
+  let geom = state.geom.as_ref().expect("geometry is built");
+  let ratio = geom.ratio;
+  let out = &state.spec.outputs[state.current_output];
+  let (bw, bh) = geom.buffer_size(out);
+  let stride = bw * 4;
+
+  // redraw in place when the server has released the attached buffer,
+  // otherwise take a fresh one. shm release means the content was consumed,
+  // so in-place writes don't tear. KWin releases a buffer only once the
+  // next one replaces it, so there every tick takes a fresh one
+  let repaint_all = std::mem::take(&mut state.repaint_all);
+  let reusable = state
+    .buffer
+    .as_ref()
+    .is_some_and(|b| !b.slot().has_active_buffers());
+  let fresh = repaint_all || !reusable;
+  if fresh {
+    let (new_buf, _) = state
+      .pool
+      .create_buffer(bw, bh, stride, wl_shm::Format::Argb8888)
+      .context("creating the chrome buffer")?;
+    state.buffer = Some(new_buf);
+  }
+  let clear_rects = std::mem::take(&mut state.clear_rects);
+  let countdown_left = state.countdown_left();
+  let elapsed = state.recording_elapsed();
+  let UiState {
+    pool,
+    spec,
+    buffer,
+    geom,
+    layer,
+    panel_pointer,
+    ..
+  } = state;
+  let geom = geom.as_ref().expect("geometry is built");
+  let buffer = buffer.as_ref().expect("a buffer is attached");
+  let canvas = buffer
+    .canvas(pool)
+    .context("getting the canvas of a released chrome buffer")?;
+  // the digit counts whole seconds down to 1, like the terminal's
+  let digit = countdown_left.as_secs_f64().ceil() as u64;
+
+  // wl_shm Argb8888 is the format every compositor supports. drawing is in
+  // physical px, scaled to buffer px by the ratio
+  let mut c = Canvas::new(canvas, bw as u32, bh as u32, PixelOrder::Bgra, ratio)
+    .context("the chrome buffer is smaller than its size")?;
+  if fresh {
+    c.clear();
+  }
+  let px = |logical: f64| geom.px(logical) as f32;
+  let mut damage: Vec<Rect> = Vec::new();
+  for old in &clear_rects {
+    // the window-follow chrome moved. blank where it used to be
+    c.set_rect(old.x, old.y, old.w, old.h, palette::CLEAR);
+    damage.push(*old);
+  }
+  match &spec.mode {
+    UiMode::Region { .. } | UiMode::Window { .. } => {
+      let ring_color = match phase {
+        PHASE_COUNTDOWN => {
+          let len = spec.countdown.max(1) as f32;
+          let t = 1.0 - (countdown_left.as_secs_f32() / len).min(1.0);
+          palette::WHITE.lerp(palette::LIGHT_BLUE, t)
+        }
+        _ => palette::GREEN,
+      };
+      // whole pixels, unblended: the ring sits right against the crop
+      for r in &geom.ring {
+        c.set_rect(r.x, r.y, r.w, r.h, ring_color);
+        damage.push(*r);
+      }
+      if let Some(panel) = &geom.panel {
+        let corner = px(5.0);
+        c.rounded_rect(panel.area(), corner, palette::PANEL_OUTLINE);
+        c.rounded_rect(panel.area().inset(1.0), corner - 1.0, palette::PANEL_BG);
+
+        let (top, h) = (panel.y as f32, panel.h as f32);
+        let text_w = px(TEXT_AREA_W).min(panel.w as f32);
+        if phase == PHASE_COUNTDOWN {
+          // the digit alone, larger: it's the whole message
+          let height = px(COUNTDOWN_DIGIT);
+          let text = digit.to_string();
+          let tx = panel.x as f32 + (text_w - text_width(&text, height)).max(0.0) / 2.0;
+          let ty = top + (h - height) / 2.0;
+          c.text(&text, tx.round(), ty.round(), height, palette::TEXT);
+        } else {
+          let total = elapsed.as_secs();
+          // tenths read well early and crowd the buttons past
+          // ten minutes, where they stop meaning anything
+          let text = if total >= 600 {
+            format!("{}:{:02}", total / 60, total % 60)
+          } else {
+            format!(
+              "{}:{:02}.{}",
+              total / 60,
+              total % 60,
+              elapsed.subsec_millis() / 100
+            )
+          };
+          let height = px(TIMER_DIGIT);
+          // the dot and readout center together left of the buttons. the dot pulses
+          // at 1 Hz, sampled at the 10 Hz redraw tick
+          let dot_r = px(3.0);
+          let dot_gap = px(4.0);
+          let total_w = 2.0 * dot_r + dot_gap + text_width(&text, height);
+          let x0 = (panel.x as f32 + (text_w - total_w).max(0.0) / 2.0).round();
+          let pulse = (elapsed.as_secs_f32() * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+          c.circle(
+            x0 + dot_r,
+            top + h / 2.0,
+            dot_r,
+            palette::PANEL_BG.lerp(palette::RED, 0.45 + 0.55 * pulse),
+          );
+          let ty = (top + (h - height) / 2.0).round();
+          c.text(&text, x0 + 2.0 * dot_r + dot_gap, ty, height, palette::TEXT);
+        }
+
+        let hover = *panel_pointer;
+        let hovered = |r: &Rect| hover.is_some_and(|(px, py)| r.contains(px, py));
+        let stop_color = if phase == PHASE_RECORDING {
+          palette::TEXT
+        } else {
+          // grayed during countdown: nothing to save yet
+          palette::GRAY
+        };
+        let icon = px(10.0);
+        for (rect, is_stop) in [(&geom.stop, true), (&geom.abort, false)] {
+          if hovered(rect) {
+            c.rounded_rect(rect.area(), px(4.0), palette::HOVER);
+          }
+          let ix = rect.x as f32 + (rect.w as f32 - icon) / 2.0;
+          let iy = rect.y as f32 + (rect.h as f32 - icon) / 2.0;
+          if is_stop {
+            let square = Area {
+              x: ix,
+              y: iy,
+              w: icon,
+              h: icon,
+            };
+            c.rounded_rect(square, px(2.0), stop_color);
+          } else {
+            c.cross(ix, iy, icon, palette::RED);
+          }
+        }
+        damage.push(*panel);
+      }
+    }
+    UiMode::Fullscreen => {
+      let ov = &geom.overlay;
+      let corner = px(8.0);
+      c.rounded_rect(ov.area(), corner, palette::PANEL_OUTLINE);
+      c.rounded_rect(ov.area().inset(1.0), corner - 1.0, palette::PANEL_BG);
+      let text = digit.to_string();
+      let digit_h = px(OVERLAY_DIGIT);
+      let hint_h = px(OVERLAY_HINT);
+      let pad = px(8.0);
+      let (x, w) = (ov.x as f32, ov.w as f32);
+      let dx = x + (w - text_width(&text, digit_h)).max(0.0) / 2.0;
+      let top = ov.y as f32 + pad;
+      c.text(&text, dx.round(), top, digit_h, palette::TEXT);
+      let hint = "CTRL-C TO STOP";
+      let hx = x + (w - text_width(hint, hint_h)).max(0.0) / 2.0;
+      c.text(hint, hx.round(), top + digit_h + pad, hint_h, palette::GRAY);
+      damage.push(*ov);
+    }
+  }
+
+  let layer = layer.as_ref().expect("the surface exists");
+  let surface = layer.wl_surface();
+  buffer
+    .attach_to(surface)
+    .context("attaching the chrome buffer")?;
+  // a fresh buffer is zero-filled and then drawn whole, so it differs from
+  // what the surface showed only in the rects this draw touched
+  if repaint_all {
+    surface.damage_buffer(0, 0, bw, bh);
+  } else {
+    for r in &damage {
+      let x = (f64::from(r.x.max(0) as u32) * ratio).floor() as i32;
+      let y = (f64::from(r.y.max(0) as u32) * ratio).floor() as i32;
+      let w = (f64::from(r.w) * ratio).ceil() as i32 + 1;
+      let h = (f64::from(r.h) * ratio).ceil() as i32 + 1;
+      surface.damage_buffer(x, y, w, h);
+    }
+  }
+  surface.commit();
+  Ok(())
+}
