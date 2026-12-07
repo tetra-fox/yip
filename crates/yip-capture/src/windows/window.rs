@@ -68,12 +68,9 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
   let ok = unsafe { PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
 
   let picture = if ok.as_bool() {
-    // SAFETY: bits points to ww*wh top-down BGRA pixels the DIB owns
-    Ok(crop_bgra_to_rgba(
-      bits.cast::<u8>(),
-      ww,
-      &frame_crop(&wr, &fb),
-    ))
+    // SAFETY: bits is the non-null pixel memory of the ww x wh DIB, and
+    // frame_crop keeps the crop inside it
+    Ok(unsafe { crop_bgra_to_rgba(bits.cast::<u8>(), ww, &frame_crop(&wr, &fb)) })
   } else {
     Err(anyhow::anyhow!("PrintWindow returned false"))
   };
@@ -126,7 +123,10 @@ fn frame_crop(wr: &RECT, fb: &RECT) -> Crop {
 /// copy `crop` out of the window bitmap, reordering BGRA to packed opaque
 /// RGBA. `crop` lies within the `win_w`-wide bitmap, as [`frame_crop`]
 /// guarantees
-fn crop_bgra_to_rgba(src: *const u8, win_w: i32, crop: &Crop) -> Picture {
+///
+/// `src` must point at a top-down bitmap of at least `crop.y + crop.h` rows
+/// of `win_w * 4` bytes
+unsafe fn crop_bgra_to_rgba(src: *const u8, win_w: i32, crop: &Crop) -> Picture {
   let (win_w, ox, oy, fw, fh) = (
     win_w as usize,
     crop.x as usize,
@@ -138,8 +138,8 @@ fn crop_bgra_to_rgba(src: *const u8, win_w: i32, crop: &Crop) -> Picture {
   let out_row = fw * 4;
   let mut rgba = vec![0u8; out_row * fh];
   for y in 0..fh {
-    // SAFETY: the DIB holds win_h rows of `stride` bytes. the crop lies
-    // within the bitmap, so (oy+y) < win_h and ox..ox+fw stays in the row
+    // SAFETY: the caller guarantees crop.y + crop.h rows of `stride` bytes,
+    // and the crop lies within each row
     let s = unsafe { std::slice::from_raw_parts(src.add((oy + y) * stride + ox * 4), out_row) };
     let d = &mut rgba[y * out_row..(y + 1) * out_row];
     for (sp, dp) in s.as_chunks::<4>().0.iter().zip(d.as_chunks_mut::<4>().0) {
