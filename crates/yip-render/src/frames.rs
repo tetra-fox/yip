@@ -1,9 +1,9 @@
 //! per-tick frame conversion for recording: each tick imports the
 //! newest stream buffer into wgpu, renders it through the stitch
 //! pipeline into an RGBA target, and reads it back. the render pass is
-//! where the byte reorder (BGRA sources) and the y-flip happen, so the
-//! cpu never touches a pixel until the converted frame lands in the
-//! reused output buffer.
+//! where the byte reorder (BGRA sources), the crop and undoing the source's
+//! rotation or mirroring happen, so the cpu never touches a pixel until the
+//! converted frame lands in the reused output buffer.
 //!
 //! the import is deliberately per frame, not once at startup: a fresh
 //! VkImage gets a fresh layout acquire, which is what makes the
@@ -17,12 +17,12 @@ use anyhow::{Context as _, Result, anyhow};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::Prewarmed;
-use crate::stitch::{StitchUniforms, rgba8_texture};
-use yip_capture::{DmabufHandle, import_to_wgpu};
+use crate::stitch::{FULL_CLIP, StitchUniforms, rgba8_texture};
+use yip_capture::{BufferTransform, DmabufHandle, import_to_wgpu};
 
-/// a sub-rect of the source buffer, in physical pixels. the recording
-/// region path crops at conversion time so the encoder only ever sees
-/// region-sized frames
+/// a sub-rect of the source as it shows on screen, in physical pixels. the
+/// recording region path crops at conversion time so the encoder only ever
+/// sees region-sized frames
 #[derive(Copy, Clone, Debug)]
 pub struct Crop {
   pub x: u32,
@@ -31,14 +31,34 @@ pub struct Crop {
   pub h: u32,
 }
 
+/// the quad that draws `crop` of a source whose on-screen size is `screen`
+/// over `dst_clip`, upright
+fn crop_uniforms(
+  transform: BufferTransform,
+  screen: (u32, u32),
+  crop: Crop,
+  dst_clip: [f32; 4],
+) -> StitchUniforms {
+  let (sw, sh) = (screen.0 as f32, screen.1 as f32);
+  let screen_rect = [
+    crop.x as f32 / sw,
+    crop.y as f32 / sh,
+    (crop.x + crop.w) as f32 / sw,
+    (crop.y + crop.h) as f32 / sh,
+  ];
+  StitchUniforms::transformed(transform, screen_rect, dst_clip)
+}
+
 pub struct FrameConverter {
   device: wgpu::Device,
   queue: wgpu::Queue,
   pipeline: wgpu::RenderPipeline,
   sampler: wgpu::Sampler,
   bind_group_layout: wgpu::BindGroupLayout,
-  /// uniform buffers indexed by y_invert
-  uniforms: [wgpu::Buffer; 2],
+  /// the source transform this converter undoes. a frame with another one
+  /// needs a new converter
+  transform: BufferTransform,
+  uniforms: wgpu::Buffer,
   target: wgpu::Texture,
   staging: wgpu::Buffer,
   /// staging buffer bytes per row, width*4 rounded up to wgpu's 256-byte
@@ -55,23 +75,35 @@ pub struct FrameConverter {
 }
 
 impl FrameConverter {
-  /// `src_size` is the stream buffer's full dimensions; `crop` selects
-  /// the sub-rect that becomes the output frame (`None` = whole buffer)
-  pub fn new(warmed: &Prewarmed, src_size: (u32, u32), crop: Option<Crop>) -> Self {
-    Self::build(warmed, src_size, crop, None)
+  /// `buffer_size` is the source buffer's full dimensions and `transform`
+  /// how it's turned against the screen. `crop` selects the on-screen
+  /// sub-rect that becomes the output frame (`None` = the whole source)
+  pub fn new(
+    warmed: &Prewarmed,
+    buffer_size: (u32, u32),
+    transform: BufferTransform,
+    crop: Option<Crop>,
+  ) -> Self {
+    Self::build(warmed, buffer_size, transform, crop, None)
   }
 
   /// letterbox the whole source into a fixed `target`: used after a
-  /// recorded window resizes, when the encoder's dimensions are
-  /// locked but the buffer's changed. aspect is preserved; the bars
+  /// recorded source resizes or turns, when the encoder's dimensions are
+  /// locked but the on-screen size changed. aspect is preserved; the bars
   /// are black
-  pub fn new_fit(warmed: &Prewarmed, src_size: (u32, u32), target: (u32, u32)) -> Self {
-    Self::build(warmed, src_size, None, Some(target))
+  pub fn new_fit(
+    warmed: &Prewarmed,
+    buffer_size: (u32, u32),
+    transform: BufferTransform,
+    target: (u32, u32),
+  ) -> Self {
+    Self::build(warmed, buffer_size, transform, None, Some(target))
   }
 
   fn build(
     warmed: &Prewarmed,
-    src_size: (u32, u32),
+    buffer_size: (u32, u32),
+    transform: BufferTransform,
     crop: Option<Crop>,
     fit: Option<(u32, u32)>,
   ) -> Self {
@@ -79,49 +111,29 @@ impl FrameConverter {
     let queue = warmed.queue.clone();
     let res = warmed.stitch_resources.clone();
 
-    let (src_w, src_h) = (src_size.0 as f32, src_size.1 as f32);
+    let screen = transform.screen_size(buffer_size);
     let crop = crop.unwrap_or(Crop {
       x: 0,
       y: 0,
-      w: src_size.0,
-      h: src_size.1,
+      w: screen.0,
+      h: screen.1,
     });
     let (width, height) = fit.unwrap_or((crop.w, crop.h));
     // letterbox: scale the source to fit the fixed target,
     // centered; full-quad otherwise
     let dst_clip = if let Some((tw, th)) = fit {
-      let scale =
-        (f64::from(tw) / f64::from(src_size.0)).min(f64::from(th) / f64::from(src_size.1));
-      let qw = (f64::from(src_size.0) * scale / f64::from(tw)) as f32;
-      let qh = (f64::from(src_size.1) * scale / f64::from(th)) as f32;
+      let scale = (f64::from(tw) / f64::from(screen.0)).min(f64::from(th) / f64::from(screen.1));
+      let qw = (f64::from(screen.0) * scale / f64::from(tw)) as f32;
+      let qh = (f64::from(screen.1) * scale / f64::from(th)) as f32;
       [-qw, qh, qw, -qh]
     } else {
-      [-1.0, 1.0, 1.0, -1.0]
+      FULL_CLIP
     };
-    // the crop's rows in an unflipped buffer are y..y+h top-down; in
-    // a y-inverted buffer the same screen rows live at
-    // (src_h - y - h)..(src_h - y), and sampling walks them bottom-up
-    let quad = |y_invert: bool| {
-      let u0 = crop.x as f32 / src_w;
-      let u1 = (crop.x + crop.w) as f32 / src_w;
-      let (v_top, v_bottom) = if y_invert {
-        (
-          (src_size.1 - crop.y) as f32 / src_h,
-          (src_size.1 - crop.y - crop.h) as f32 / src_h,
-        )
-      } else {
-        (crop.y as f32 / src_h, (crop.y + crop.h) as f32 / src_h)
-      };
-      StitchUniforms::new(dst_clip, [u0, v_top, u1, v_bottom])
-    };
-    let uniform = |y_invert: bool| {
-      device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("rec-frame-uniforms"),
-        contents: bytemuck::cast_slice(&[quad(y_invert)]),
-        usage: wgpu::BufferUsages::UNIFORM,
-      })
-    };
-    let uniforms = [uniform(false), uniform(true)];
+    let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+      label: Some("rec-frame-uniforms"),
+      contents: bytemuck::cast_slice(&[crop_uniforms(transform, screen, crop, dst_clip)]),
+      usage: wgpu::BufferUsages::UNIFORM,
+    });
 
     let target = rgba8_texture(
       &device,
@@ -144,6 +156,7 @@ impl FrameConverter {
       pipeline: res.stitch_pipeline,
       sampler: res.stitch_sampler,
       bind_group_layout: res.bind_group_layout,
+      transform,
       uniforms,
       target,
       staging,
@@ -160,10 +173,16 @@ impl FrameConverter {
     (self.width, self.height)
   }
 
-  /// render `frame`, a dmabuf of `src_size`, into the RGBA target and
-  /// read it back into `self.rgba`. synchronous: when this returns, the
-  /// gpu is done with the source buffer and its producer may reuse it
-  pub fn convert(&mut self, frame: DmabufHandle, y_invert: bool) -> Result<()> {
+  /// the source transform this converter was built to undo
+  pub const fn transform(&self) -> BufferTransform {
+    self.transform
+  }
+
+  /// render `frame`, a dmabuf of the size and transform this converter was
+  /// built for, into the RGBA target and read it back into `self.rgba`.
+  /// synchronous: when this returns, the gpu is done with the source buffer
+  /// and its producer may reuse it
+  pub fn convert(&mut self, frame: DmabufHandle) -> Result<()> {
     // fresh import per frame; see the module doc for why once-only
     // import freezes on the first frame
     let texture =
@@ -183,7 +202,7 @@ impl FrameConverter {
         },
         wgpu::BindGroupEntry {
           binding: 2,
-          resource: self.uniforms[usize::from(y_invert)].as_entire_binding(),
+          resource: self.uniforms.as_entire_binding(),
         },
       ],
     });
@@ -281,5 +300,51 @@ impl FrameConverter {
     }
     self.staging.unmap();
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn crop_samples_the_on_screen_rect_for_every_transform() {
+    // a 4x6 screen, cropped to the 2x3 rect at (1, 2). each output pixel
+    // must sample the buffer pixel that shows at the matching screen pixel
+    let screen = (4, 6);
+    let crop = Crop {
+      x: 1,
+      y: 2,
+      w: 2,
+      h: 3,
+    };
+    for t in [
+      BufferTransform::Normal,
+      BufferTransform::Rotate90,
+      BufferTransform::Rotate180,
+      BufferTransform::Rotate270,
+      BufferTransform::Flipped,
+      BufferTransform::Flipped90,
+      BufferTransform::Flipped180,
+      BufferTransform::Flipped270,
+    ] {
+      let buffer = t.screen_size(screen);
+      let u = crop_uniforms(t, screen, crop, FULL_CLIP);
+      for dy in 0..crop.h {
+        for dx in 0..crop.w {
+          let corner = (
+            (dx as f32 + 0.5) / crop.w as f32,
+            (dy as f32 + 0.5) / crop.h as f32,
+          );
+          let (su, sv) = u.sample_at(corner);
+          let sampled = ((su * buffer.0 as f32) as u32, (sv * buffer.1 as f32) as u32);
+          assert_eq!(
+            sampled,
+            t.buffer_pixel(crop.x + dx, crop.y + dy, buffer),
+            "{t:?} output ({dx}, {dy})"
+          );
+        }
+      }
+    }
   }
 }

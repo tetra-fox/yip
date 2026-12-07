@@ -40,7 +40,7 @@ use spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, SpaTypes};
 
 use super::FrameSource;
 use yip_capture::ModifierQuery;
-use yip_capture::{DmabufHandle, FOURCC_PREFERENCE};
+use yip_capture::{BufferTransform, DmabufHandle, FOURCC_PREFERENCE};
 use yip_render::frames::FrameConverter;
 use yip_render::gpu::Prewarmed;
 
@@ -275,7 +275,7 @@ impl PipewireFrameSource<'_> {
         height = size.1,
         "source resized; letterboxing into the original canvas",
       );
-      *conv = FrameConverter::new_fit(self.warmed, size, conv.size());
+      *conv = FrameConverter::new_fit(self.warmed, size, BufferTransform::Normal, conv.size());
       *src = size;
     }
     on_process(&self.stream, &self.shared)
@@ -497,7 +497,7 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
     fourcc: format.fourcc,
     modifier: format.modifier,
   };
-  conv.convert(frame, false)?;
+  conv.convert(frame)?;
   s.fresh = true;
   Ok(())
 }

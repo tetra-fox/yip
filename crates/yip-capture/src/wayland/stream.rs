@@ -15,7 +15,7 @@
 //! [`WaylandCapturer::open_window_feed`] are where a recording picks this
 //! session or KWin's screencast (`screencast.rs`)
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use wayland_client::QueueHandle;
@@ -29,7 +29,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 use crate::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
 
 use super::dmabuf::allocate_wl_buffer;
-use crate::{ModifierQuery, OutputInfo, WindowHandle};
+use crate::{BufferTransform, ModifierQuery, OutputInfo, WindowHandle};
 
 use super::screencast::{Cast, Screencast};
 use super::{
@@ -41,6 +41,11 @@ use super::{
 /// consumer overlapped reads across ticks, which the recording loop
 /// doesn't
 pub const STREAM_BUFFERS: usize = 2;
+
+/// how long a stream waits for its first frame at open. a frame request
+/// makes the compositor render one, so this only bounds a stuck source or a
+/// switched-off output
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// a live recording stream on one output. exclusive-borrows the
 /// capturer: recording never captures anything else concurrently, and
@@ -190,7 +195,7 @@ impl WaylandCapturer {
   }
 
   /// shared body: create the session on a source, negotiate, allocate
-  /// the buffer pair
+  /// the buffer pair, and capture a first frame for its transform
   fn open_stream_from<'a>(
     &'a mut self,
     make_source: impl FnOnce(&ExtCapture, &QueueHandle<State>) -> Result<ExtImageCaptureSourceV1>,
@@ -232,7 +237,7 @@ impl WaylandCapturer {
       }
     };
     let (handles, buffers) = split_pair(pairs);
-    Ok(OutputStream {
+    let mut stream = OutputStream {
       cap: self,
       session_id: id,
       source,
@@ -243,7 +248,11 @@ impl WaylandCapturer {
       width: layout.width,
       height: layout.height,
       modifier_query,
-    })
+    };
+    // a rotated or mirrored source records upright, which needs its
+    // transform before the encoder is sized
+    stream.capture_first_frame()?;
+    Ok(stream)
   }
 
   /// wait for session `id` to finish its constraint batch, then resolve the
@@ -339,14 +348,32 @@ fn split_pair(
 }
 
 impl OutputStream<'_> {
-  /// whether the newest frame arrived y-inverted (compositor
-  /// Transform::Flipped180). per-session in practice; read after a
-  /// ready so the transform event has landed
-  pub fn y_invert(&self) -> bool {
-    matches!(
-      self.cap.state.sessions[&self.session_id].transform,
-      Some(wayland_client::protocol::wl_output::Transform::Flipped180)
-    )
+  /// how the newest frame's buffer is rotated or mirrored against the
+  /// screen. the transform only arrives with a frame, so the stream
+  /// captures one at open and this holds from then on
+  pub fn transform(&self) -> BufferTransform {
+    self.cap.state.sessions[&self.session_id].buffer_transform()
+  }
+
+  /// the buffer's size as it shows on screen, with [`Self::transform`] undone
+  pub fn screen_size(&self) -> (u32, u32) {
+    self.transform().screen_size((self.width, self.height))
+  }
+
+  /// capture one frame and drop it, so [`Self::transform`] is the source's
+  /// before the caller sizes the encoder or maps a crop
+  fn capture_first_frame(&mut self) -> Result<()> {
+    let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+    loop {
+      self.arm(0)?;
+      match self.wait_ready(deadline)? {
+        WaitOutcome::Ready(_) => return Ok(()),
+        WaitOutcome::Resized => self.handles = Some(self.renegotiate()?),
+        WaitOutcome::Deadline => bail!(
+          "the compositor sent no frame within {FIRST_FRAME_TIMEOUT:?} of opening the capture"
+        ),
+      }
+    }
   }
 
   /// the import descriptions for the buffer pair, in arm-index order.

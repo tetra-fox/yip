@@ -2,8 +2,8 @@
 //! platform-neutral recording loop. the loop only ever needs one
 //! thing: "pump capture until this deadline and let me read the
 //! newest frame as tightly packed rgba". everything behind that --
-//! dmabuf streams, gpu conversion, y-flips, crops -- is the
-//! platform's business.
+//! dmabuf streams, gpu conversion, undoing a rotated or mirrored source,
+//! crops -- is the platform's business.
 //!
 //! on linux, two impls: the wayland one (ext-image-copy-capture stream +
 //! wgpu convert) and a PipeWire node's dmabuf frames, which is how KWin
@@ -38,8 +38,8 @@ pub(crate) use wayland::WaylandFrameSource;
 #[cfg(target_os = "linux")]
 mod wayland {
   use super::{FrameSource, Instant, Result};
-  use yip_capture::DmabufHandle;
   use yip_capture::stream::{OutputStream, STREAM_BUFFERS, WaitOutcome};
+  use yip_capture::{BufferTransform, DmabufHandle};
   use yip_render::frames::FrameConverter;
   use yip_render::gpu::Prewarmed;
 
@@ -48,9 +48,10 @@ mod wayland {
   /// lets the compositor's next copy overlap the conversion.
   ///
   /// a source resize (recorded window toggled floating, user resized
-  /// it) renegotiates the stream's buffers and rebuilds the converter
-  /// to letterbox the new size into the fixed encoder dimensions; the
-  /// loop above never notices
+  /// it) renegotiates the stream's buffers, and a frame with a new
+  /// transform (output rotated mid-recording) keeps them. both rebuild
+  /// the converter to letterbox the new on-screen size into the fixed
+  /// encoder dimensions; the loop above never notices
   pub(crate) struct WaylandFrameSource<'cap> {
     pub stream: OutputStream<'cap>,
     /// import descriptions for the stream's buffer pair, in arm-index
@@ -64,10 +65,17 @@ mod wayland {
     fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
       match self.stream.wait_ready(deadline)? {
         WaitOutcome::Ready(i) => {
+          // the ready frame's transform, read before arming the next one
+          let transform = self.stream.transform();
           self.stream.arm(1 - i)?;
-          self
-            .conv
-            .convert(self.handles[i].try_clone()?, self.stream.y_invert())?;
+          if transform != self.conv.transform() {
+            tracing::info!(
+              ?transform,
+              "source turned; letterboxing into the original canvas"
+            );
+            self.refit(transform);
+          }
+          self.conv.convert(self.handles[i].try_clone()?)?;
           Ok(true)
         }
         WaitOutcome::Deadline => Ok(false),
@@ -78,17 +86,7 @@ mod wayland {
             height = self.stream.height,
             "source resized; letterboxing into the original canvas",
           );
-          let mut conv = FrameConverter::new_fit(
-            self.warmed,
-            (self.stream.width, self.stream.height),
-            self.conv.size(),
-          );
-          // carry the last real frame across the rebuild (the target
-          // never changes size): resize animations renegotiate every
-          // animation frame, and without this each rebuild would
-          // flash black until its first convert lands
-          std::mem::swap(&mut conv.rgba, &mut self.conv.rgba);
-          self.conv = conv;
+          self.refit(self.stream.transform());
           self.stream.arm(0)?;
           // no frame this call; the next one captures at the new size
           Ok(false)
@@ -98,6 +96,25 @@ mod wayland {
 
     fn rgba(&self) -> &[u8] {
       &self.conv.rgba
+    }
+  }
+
+  impl WaylandFrameSource<'_> {
+    /// rebuild the converter for the stream's current buffer turned by
+    /// `transform`, letterboxing the whole source into the encoder's fixed size
+    fn refit(&mut self, transform: BufferTransform) {
+      let mut conv = FrameConverter::new_fit(
+        self.warmed,
+        (self.stream.width, self.stream.height),
+        transform,
+        self.conv.size(),
+      );
+      // carry the last real frame across the rebuild (the target never
+      // changes size): resize animations renegotiate every animation frame,
+      // and without this each rebuild would flash black until its first
+      // convert lands
+      std::mem::swap(&mut conv.rgba, &mut self.conv.rgba);
+      self.conv = conv;
     }
   }
 }

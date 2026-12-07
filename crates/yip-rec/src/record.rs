@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use yip_capture::stream::Screencast;
 use yip_capture::stream::WaylandCapturer;
 use yip_capture::stream::{Feed, OutputStream};
-use yip_capture::{Capturer, OutputCapture, OutputInfo, WindowHandle};
+use yip_capture::{BufferTransform, Capturer, OutputCapture, OutputInfo, WindowHandle};
 use yip_render::gpu;
 use yip_render::picker::MIN_RECORD_SIDE_PX;
 
@@ -122,10 +122,10 @@ fn region_error(r: &yip_capture::Region) -> String {
   )
 }
 
-/// project the resolved area into the output's buffer pixels, forcing
+/// project the resolved area into the output's on-screen pixels, forcing
 /// even dimensions (H.265 4:2:0) and the encoder minimum side. dims
 /// round down so the recording never includes pixels outside what was
-/// asked for. the logical case scales by buffer/logical; the physical
+/// asked for. the logical case scales by on-screen/logical; the physical
 /// case is already in pixel units and only needs re-basing onto this
 /// output (they differ only when this monitor's scale isn't the
 /// desktop's max scale)
@@ -133,14 +133,14 @@ fn area_crop(
   area: &Area,
   o: &OutputInfo,
   outputs: &[OutputInfo],
-  buf_w: u32,
-  buf_h: u32,
+  screen_w: u32,
+  screen_h: u32,
 ) -> Result<Option<Crop>> {
   let (fx, fy, fw, fh) = match area {
     Area::Whole => return Ok(None),
     Area::Logical(r) => {
-      let rx = f64::from(buf_w) / f64::from(o.logical_width);
-      let ry = f64::from(buf_h) / f64::from(o.logical_height);
+      let rx = f64::from(screen_w) / f64::from(o.logical_width);
+      let ry = f64::from(screen_h) / f64::from(o.logical_height);
       (
         f64::from(r.x - o.logical_x) * rx,
         f64::from(r.y - o.logical_y) * ry,
@@ -152,8 +152,8 @@ fn area_crop(
       let scale = OutputCapture::info_global_scale(outputs)
         .expect("resolve_target already required a physical mode");
       let (px, py, pw, _) = o.physical_bounds(scale);
-      // space units -> this output's buffer pixels
-      let k = f64::from(buf_w) / pw.max(1.0);
+      // space units -> this output's on-screen pixels
+      let k = f64::from(screen_w) / pw.max(1.0);
       (
         (f64::from(r.x) - px) * k,
         (f64::from(r.y) - py) * k,
@@ -164,8 +164,8 @@ fn area_crop(
   };
   let x = fx.round() as u32;
   let y = fy.round() as u32;
-  let w = (fw.floor() as u32).min(buf_w.saturating_sub(x)) & !1;
-  let h = (fh.floor() as u32).min(buf_h.saturating_sub(y)) & !1;
+  let w = (fw.floor() as u32).min(screen_w.saturating_sub(x)) & !1;
+  let h = (fh.floor() as u32).min(screen_h.saturating_sub(y)) & !1;
   if w < MIN_RECORD_SIDE_PX || h < MIN_RECORD_SIDE_PX {
     bail!(
       "region is {w}x{h} physical pixels; the encoder needs at least \
@@ -202,11 +202,31 @@ impl<'cap> Video<'cap> {
     })
   }
 
-  /// the full frame the source delivers, before any crop
-  const fn size(&self) -> (u32, u32) {
+  /// the full frame the source delivers as it shows on screen, before any
+  /// crop
+  fn size(&self) -> (u32, u32) {
     match self {
-      Self::Wayland(stream) => (stream.width, stream.height),
+      Self::Wayland(stream) => stream.screen_size(),
       Self::Pipewire(source) => (source.width, source.height),
+    }
+  }
+
+  /// the converter that turns this source's frames upright and crops them to
+  /// `crop`, an on-screen rect
+  fn converter(&self, warmed: &gpu::Prewarmed, crop: Option<Crop>) -> FrameConverter {
+    match self {
+      Self::Wayland(stream) => FrameConverter::new(
+        warmed,
+        (stream.width, stream.height),
+        stream.transform(),
+        crop,
+      ),
+      Self::Pipewire(source) => FrameConverter::new(
+        warmed,
+        (source.width, source.height),
+        BufferTransform::Normal,
+        crop,
+      ),
     }
   }
 
@@ -358,16 +378,16 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     Setup::Output(output, area, picked_crop) => {
       let feed = capturer.open_output_feed(&output, &query, !rec.no_cursor)?;
       let (video, screencast) = Video::open(feed, &warmed, fps)?;
-      let (buf_w, buf_h) = video.size();
+      let (screen_w, screen_h) = video.size();
       let crop = match picked_crop {
         Some(c) => Some(c),
-        None => area_crop(&area, &output, &outputs, buf_w, buf_h)?,
+        None => area_crop(&area, &output, &outputs, screen_w, screen_h)?,
       };
       // a ring + panel around a sub-monitor region, or a transient
       // countdown overlay when the whole monitor records (no
       // outside space, persistent chrome would land in the frames)
       let ui_mode = match crop {
-        Some(c) if (c.w, c.h) != (buf_w, buf_h) => ui::UiMode::Region { crop: c },
+        Some(c) if (c.w, c.h) != (screen_w, screen_h) => ui::UiMode::Region { crop: c },
         _ => ui::UiMode::Fullscreen,
       };
       (video, crop, ui_mode, output, screencast)
@@ -398,7 +418,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   };
   let (width, height) = crop.map_or_else(|| video.size(), |c| (c.w, c.h));
   if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-    bail!("capture buffer {width}x{height} has odd dimensions; H.265 4:2:0 needs even");
+    bail!("capture size {width}x{height} is odd; H.265 4:2:0 needs even dimensions");
   }
 
   eprintln!(
@@ -421,7 +441,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   session::countdown(rec.countdown, &chrome.control, &STOP)?;
   chrome.begin_recording();
 
-  let conv = FrameConverter::new(&warmed, video.size(), crop);
+  let conv = video.converter(&warmed, crop);
   // capture starts after the countdown so no countdown-time audio
   // leaks in. the session lines the samples up with the video clock
   let audio_capture = if rec.audio {

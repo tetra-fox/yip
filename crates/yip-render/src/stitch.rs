@@ -75,6 +75,10 @@ impl Stitch {
   }
 }
 
+/// a `dst_clip` that covers the whole target
+#[cfg(target_os = "linux")]
+pub(crate) const FULL_CLIP: [f32; 4] = [-1.0, 1.0, 1.0, -1.0];
+
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 pub(crate) struct StitchUniforms {
@@ -98,16 +102,53 @@ impl StitchUniforms {
     }
   }
 
-  /// a full-target quad that samples a buffer with `transform` upright
+  /// a quad over `dst_clip` that shows `screen_rect` of a buffer with
+  /// `transform`, upright. `screen_rect` is (left, top, right, bottom) in
+  /// 0..1 of the image as it shows on screen
   #[cfg(target_os = "linux")]
-  fn undo_transform(transform: BufferTransform) -> Self {
+  pub(crate) const fn transformed(
+    transform: BufferTransform,
+    screen_rect: [f32; 4],
+    dst_clip: [f32; 4],
+  ) -> Self {
     let m = transform.mapping();
-    let (u0, u1) = if m.mirror_x { (1.0, 0.0) } else { (0.0, 1.0) };
-    let (v0, v1) = if m.mirror_y { (1.0, 0.0) } else { (0.0, 1.0) };
+    let [left, top, right, bottom] = screen_rect;
+    // the shader swaps the quad's corner before it picks the uv, so with
+    // swapped axes the buffer's u runs along the screen's y
+    let (u, v) = if m.swap_axes {
+      ([top, bottom], [left, right])
+    } else {
+      ([left, right], [top, bottom])
+    };
+    let [u0, u1] = if m.mirror_x {
+      [1.0 - u[0], 1.0 - u[1]]
+    } else {
+      u
+    };
+    let [v0, v1] = if m.mirror_y {
+      [1.0 - v[0], 1.0 - v[1]]
+    } else {
+      v
+    };
     Self {
-      swap_axes: u32::from(m.swap_axes),
-      ..Self::new([-1.0, 1.0, 1.0, -1.0], [u0, v0, u1, v1])
+      swap_axes: m.swap_axes as u32,
+      ..Self::new(dst_clip, [u0, v0, u1, v1])
     }
+  }
+}
+
+#[cfg(test)]
+impl StitchUniforms {
+  /// the source uv the vertex shader interpolates to at `corner`, a point of
+  /// the quad in 0..1 from its top-left
+  pub(crate) fn sample_at(&self, corner: (f32, f32)) -> (f32, f32) {
+    let (cx, cy) = if self.swap_axes != 0 {
+      (corner.1, corner.0)
+    } else {
+      corner
+    };
+    let [u0, v0, u1, v1] = self.src_uv;
+    (u0 + (u1 - u0) * cx, v0 + (v1 - v0) * cy)
   }
 }
 
@@ -406,7 +447,7 @@ fn blit_upright(
   );
   let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
   let dest_view = dest.create_view(&wgpu::TextureViewDescriptor::default());
-  let uniforms = StitchUniforms::undo_transform(placement.transform);
+  let uniforms = StitchUniforms::transformed(placement.transform, [0.0, 0.0, 1.0, 1.0], FULL_CLIP);
   let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
     label: Some("upright-uniforms"),
     contents: bytemuck::cast_slice(&[uniforms]),
