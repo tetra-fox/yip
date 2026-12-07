@@ -40,9 +40,8 @@
     # recording path names (see crates/yip-rec/src/encoder.rs): libx265 (software hevc,
     # the always-present fallback) and nvenc, which is dlopen'd at runtime so
     # it adds no hard NEEDED. aac and the mp4 muxer are ffmpeg's own. vaapi
-    # is off for now: it would add a hard NEEDED libva.so, so a box without
-    # vaapi couldn't even start the binary. enabling it needs a static libva
-    # too, follow-up.
+    # stays off: it adds a hard NEEDED libva.so, so a box without vaapi
+    # couldn't start the binary. TODO: enable it with a static libva
     ffmpegStatic = pkgs:
       (pkgs.ffmpeg.override {
         withHeadlessDeps = false;
@@ -69,7 +68,7 @@
     packages = ci.lib.eachSystem ci.lib.linux (pkgs: {
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.yip;
       # the only build: static ffmpeg linked in, ELF interpreter reset to
-      # the distro-standard path so the binary runs off the nix store.
+      # the distro-standard path so the binary runs off the nix store
       yip = pkgs.callPackage ./package.nix {
         ffmpeg = ffmpegStatic pkgs;
         rustPlatform = rustPlatform pkgs;
@@ -81,7 +80,7 @@
         # dev builds link ffmpeg dynamically (fast, cached from the binary
         # cache), so pull build inputs from a plain-ffmpeg instance. using
         # the release package here would force a from-source static ffmpeg
-        # build just to enter the shell.
+        # build just to enter the shell
         inputsFrom = [(pkgs.callPackage ./package.nix {rustPlatform = rustPlatform pkgs;})];
         packages = [
           (ci.lib.toolchain pkgs ./rust-toolchain.toml)
