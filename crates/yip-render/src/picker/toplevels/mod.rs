@@ -165,35 +165,28 @@ fn match_unique_pass(
     )
   }
   for i in 0..rects.len() {
-    // snapshot the anchor so the counting iteration below can borrow
-    // `rects` immutably without conflicting with the `rects[i]` read.
-    // its handle moves out so a match can write it back with the identifier
-    let mut anchor = rects[i].clone();
-    let Some(WindowHandle::Hyprland {
-      address,
-      identifier: None,
-    }) = anchor.handle.take()
-    else {
+    let anchor = &rects[i];
+    if !unmatched(anchor) {
       continue;
-    };
+    }
     let rect_count = rects
       .iter()
-      .filter(|r| unmatched(r) && rect_matches(r, &anchor))
+      .filter(|r| unmatched(r) && rect_matches(r, anchor))
       .count();
     if rect_count != 1 {
       continue;
     }
     let mut candidates = unconsumed
       .iter_mut()
-      .filter(|t| t.as_ref().is_some_and(|t| toplevel_matches(t, &anchor)));
+      .filter(|t| t.as_ref().is_some_and(|t| toplevel_matches(t, anchor)));
     let (Some(slot), None) = (candidates.next(), candidates.next()) else {
       // zero or more than one candidate toplevel: ambiguous, leave it
       continue;
     };
-    rects[i].handle = Some(WindowHandle::Hyprland {
-      address,
-      identifier: Some(slot.take().unwrap().identifier),
-    });
+    let toplevel = slot.take().expect("the filter only yields filled slots");
+    if let Some(WindowHandle::Hyprland { identifier, .. }) = &mut rects[i].handle {
+      *identifier = Some(toplevel.identifier);
+    }
   }
 }
 
