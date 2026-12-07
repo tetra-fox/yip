@@ -1,8 +1,8 @@
 //! interactive region picker. backend-neutral state and input handling
-//! live in `app`/`geom`/`input`/`toplevels`; per-platform glue (windowing,
-//! event loop, native input) lives in `wayland` (today) or a future
-//! `windows` sibling. the GPU stitch the picker hands its selection to
-//! lives in [`crate::stitch`], shared with the non-picker capture paths
+//! live in `app`, `geom`, `input` and `toplevels`. per-platform glue
+//! (windowing, event loop, native input) lives in `wayland` and `windows`.
+//! the GPU stitch the picker hands its selection to lives in
+//! [`crate::stitch`], shared with the non-picker capture paths
 
 use anyhow::{Result, bail};
 

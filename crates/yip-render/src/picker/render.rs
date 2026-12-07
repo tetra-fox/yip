@@ -19,8 +19,9 @@ pub(super) type Corners = ((f64, f64), (f64, f64));
 /// next hovered target. ease-out-cubic
 const TWEEN_DURATION: Duration = Duration::from_millis(150);
 
-/// how long the whole overlay takes to fade in at open (windows only; other
-/// compositors animate the window themselves). ease-out-cubic
+/// how long the whole overlay takes to fade in at open, on Windows only
+///
+/// compositors elsewhere animate the window themselves. ease-out-cubic
 const FADE_DURATION: Duration = Duration::from_millis(250);
 
 /// running tween between two rects, live only in a snap mode (window or
@@ -68,11 +69,12 @@ pub(crate) struct BackendSurface {
   pub(crate) placement_index: usize,
 }
 
-/// backend hook for nudging the OS pointer with sub-pixel precision.
-/// Wayland implements it via wlr-virtual-pointer-v1's `motion` request
-/// (wl_fixed deltas, 24.8). `None` when the platform exposes no warp
-/// mechanism: cursor_vd still updates and the rect/magnifier respond, but
-/// the OS crosshair doesn't follow arrow keys
+/// backend hook that moves the OS pointer along with arrow-key nudges
+///
+/// wayland implements it with wlr-virtual-pointer-v1 `motion` (wl_fixed
+/// deltas), Windows with `SetCursorPos`. `PickerState::cursor_warp` stays
+/// `None` without one: cursor_vd still updates and the rect and magnifier
+/// respond, but the OS crosshair doesn't follow arrow keys
 pub(crate) trait OsCursorWarp {
   /// move the OS pointer by `(dx, dy)` in compositor logical pixels,
   /// sub-pixel precision preserved
@@ -84,7 +86,8 @@ pub(crate) struct PickerState {
   pub(crate) queue: wgpu::Queue,
   pub(super) pipeline: wgpu::RenderPipeline,
   pub(crate) windows: Vec<WindowState>,
-  /// coords throughout are compositor logical (VD) pixels from xdg-output
+  /// coords throughout are VD pixels: compositor logical pixels on wayland,
+  /// desktop pixels on Windows
   pub(crate) placements: Vec<OutputCapture>,
   /// which coordinate space the tooltip's cursor/size readout reports in.
   /// derived from the user's region flag at request start: `-r` -> logical,
@@ -154,8 +157,9 @@ pub(crate) struct PickerState {
 }
 
 impl PickerState {
-  /// true while an animation is mid-flight; the wayland backend polls
-  /// this to decide whether to schedule the next frame
+  /// true while the rect tween is mid-flight
+  ///
+  /// the wayland backend polls this to schedule the next frame
   pub(crate) const fn tween_active(&self) -> bool {
     self.tween.is_some()
   }
@@ -389,7 +393,7 @@ pub(super) struct Uniforms {
   pub(super) magnifier_cursor_px: [f32; 2],
   // 1 = frozen capture base, 0 = live desktop base
   pub(super) freeze: u32,
-  // whole-overlay fade-in 0..1 (windows); 1.0 elsewhere
+  // whole-overlay fade-in 0..1 on Windows, 1.0 elsewhere
   pub(super) fade: f32,
   pub(super) _pad: [u32; 2],
 }

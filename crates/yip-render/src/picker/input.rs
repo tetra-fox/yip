@@ -13,8 +13,8 @@ pub(crate) enum PickerInput {
     button: PickerButton,
     pressed: bool,
   },
-  /// position in **VD coords** (compositor logical pixels). backends
-  /// translate from native window-local coords before sending
+  /// position in VD coords. backends translate from native window-local
+  /// coords before sending
   PointerMoved {
     position: (f64, f64),
   },

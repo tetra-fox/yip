@@ -51,8 +51,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       button: PickerButton::Left,
       pressed: true,
     } => {
-      // backends feed a `PointerMoved` before any `PointerButton`
-      // press, so cursor_vd is populated by now
+      // a press before the first PointerMoved has no position to anchor
       let Some(vd) = state.cursor_vd else {
         return PickerOutcome::Continue;
       };
@@ -279,10 +278,11 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
   Some(display)
 }
 
-/// advance the picker's tween by one frame, called by the wayland
-/// backend's wl_surface.frame callback once per vsync while a tween is in
-/// flight. forces at least one window dirty so the next commit attaches a
-/// buffer and the frame-callback chain keeps firing; without it a
+/// advances the running animations by one frame
+///
+/// the wayland backend calls it from its frame callback, the windows backend
+/// once per loop turn. forces at least one window dirty so a wayland commit
+/// attaches a buffer and the frame-callback chain keeps firing. without it a
 /// sub-pixel tick that changes no uniforms would stall the animation
 pub(crate) fn tick_tween(state: &mut PickerState) {
   if !state.animating() {
