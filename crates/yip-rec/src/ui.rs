@@ -1,21 +1,22 @@
-//! recording chrome: a border ring just outside the recorded region
-//! plus a small control panel (countdown / elapsed readout, stop and
-//! abort buttons), all drawn into one output-covering layer surface.
-//! runs on its own thread with its own wayland connection so the
-//! capture loop never blocks on ui events; the two sides talk through
-//! [`UiControl`] atomics.
+//! recording chrome: the border ring and the control panel
 //!
-//! one full-output surface instead of per-element surfaces, on
-//! purpose: anchoring to all four edges means the surface's physical
-//! origin is exactly the output's, so nothing depends on how the
-//! compositor rounds a logical position at fractional scale. with
-//! wp_viewport the buffer is allocated at the output's exact physical
-//! resolution, buffer pixels map 1:1 to hardware pixels, and the ring
-//! can sit truly adjacent to the crop with no bleed and no gap. it
-//! also sidesteps a hyprland bug where a 1-logical-px surface at a
-//! fractional physical offset is culled outright. everything in this
-//! module is physical pixels; logical only appears at the viewport
-//! destination and the input region, which the protocol requires.
+//! the panel shows the countdown or elapsed time and has stop and abort
+//! buttons. ring and panel draw into one layer surface covering the output,
+//! on a thread with its own wayland connection so the capture loop never
+//! blocks on ui events. the two sides talk through [`UiControl`].
+//!
+//! the surface anchors to all four output edges, so its physical origin is
+//! exactly the output's and nothing depends on how the compositor rounds a
+//! logical position at fractional scale. with wp_viewport the buffer is
+//! allocated at the output's exact physical resolution, buffer pixels map 1:1
+//! to hardware pixels, and the ring can sit right against the crop with no
+//! bleed and no gap. it also sidesteps a Hyprland bug where a 1-logical-px
+//! surface at a fractional physical offset is culled outright.
+//!
+//! geometry is in physical pixels. logical units come in with the configure
+//! size, pointer positions and window geometry, size the ui elements, and go
+//! out at the viewport destination and the input region, where the protocol
+//! requires them
 //!
 //! full-monitor recordings have no outside space for a ring, so they
 //! get a transient centered countdown overlay instead.
