@@ -43,7 +43,7 @@ serde_json = "1"
 # desktop-audio capture for --audio, straight from the pipewire graph
 # (no pipewire-pulse hop). wayland desktops all run pipewire already;
 # screenshare depends on it
-pipewire = { version = "0.8", optional = true }
+pipewire = { version = "0.10", optional = true }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = [

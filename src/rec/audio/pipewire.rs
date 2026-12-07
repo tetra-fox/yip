@@ -65,10 +65,10 @@ fn capture_thread(
   ready_tx: &Sender<Result<(), String>>,
 ) -> Result<()> {
   pw::init();
-  let mainloop = pw::main_loop::MainLoop::new(None).context("pipewire main loop")?;
-  let context = pw::context::Context::new(&mainloop).context("pipewire context")?;
+  let mainloop = pw::main_loop::MainLoopRc::new(None).context("pipewire main loop")?;
+  let context = pw::context::ContextRc::new(&mainloop, None).context("pipewire context")?;
   let core = context
-    .connect(None)
+    .connect_rc(None)
     .context("connecting to pipewire (is the pipewire daemon running?)")?;
 
   let props = properties! {
@@ -78,7 +78,7 @@ fn capture_thread(
       // the default sink's monitor: what the user hears, not the mic
       *pw::keys::STREAM_CAPTURE_SINK => "true",
   };
-  let stream = pw::stream::Stream::new(&core, "yip-audio", props)?;
+  let stream = pw::stream::StreamRc::new(core, "yip-audio", props)?;
 
   let sender = tx.clone();
   let _listener = stream
