@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use super::OutputInfo;
 
-/// how the user named the display on `-d`: numeric goes to `Index`,
-/// anything else to `Name`. [`DisplaySelector::resolve`] turns it into an
-/// index once `ready_outputs()` returns
+/// a display as the user names it on `-d`
+///
+/// a number parses as `Index`, anything else as `Name`.
+/// [`DisplaySelector::resolve`] turns it into an index into `ready_outputs()`
 #[derive(Clone, Debug, Serialize, Deserialize, Schema)]
 pub enum DisplaySelector {
-  /// u32 rather than usize, whose wire width depends on the platform
+  /// 0-based position in `ready_outputs()`
+  // u32 because usize's wire width depends on the platform
   Index(u32),
   Name(String),
 }
@@ -31,10 +33,9 @@ impl FromStr for DisplaySelector {
 }
 
 impl DisplaySelector {
-  /// resolve against the backend's `ready_outputs()` list, returning
-  /// the 0-based index downstream code wants. errors on an unknown
-  /// name or out-of-range index. shared by the screenshot planner and
-  /// the recording front-end
+  /// resolves to a 0-based index into `outputs`, the backend's `ready_outputs()`
+  ///
+  /// errors on an unknown name or an out-of-range index
   pub fn resolve(&self, outputs: &[OutputInfo]) -> Result<usize> {
     match self {
       Self::Index(i) => {
@@ -61,11 +62,12 @@ impl DisplaySelector {
   }
 }
 
-/// explicit region. `-r` is logical (compositor units), `-R` is physical
-/// at max-scale. the planner + pipeline work in physical-max-scale;
-/// `plan::normalize` converts the logical case after outputs are known.
-/// width and height are unsigned: a zero-or-negative-extent rect is not
-/// a valid capture target
+/// a region as `x,y wxh`, in the space its flag names
+///
+/// `-r` gives compositor logical units, `-R` physical pixels at max scale.
+/// the screenshot planner and pipeline work in physical pixels at max scale
+/// and convert a logical region once outputs are known. parsing rejects a
+/// zero width or height
 #[derive(Clone, Debug, Serialize, Deserialize, Schema)]
 pub struct Region {
   pub x: i32,
@@ -74,9 +76,10 @@ pub struct Region {
   pub h: u32,
 }
 
-/// the two coordinate spaces yip accepts on its region flags. tracked
-/// past parse so the picker tooltip can report numbers in whichever
-/// space the user asked for
+/// the coordinate space of a region flag
+///
+/// carried past parsing so the picker tooltip reports numbers in the space
+/// the user asked for
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum CoordinateSpace {
   /// compositor's logical units. slurp / grim / wayshot speak this
@@ -89,8 +92,9 @@ pub enum CoordinateSpace {
 
 impl FromStr for Region {
   type Err = String;
-  /// parses slurp / grim's region syntax: `"X,Y WxH"`. tolerant of
-  /// extra whitespace around any of the separators
+  /// parses slurp and grim's region syntax, `"X,Y WxH"`
+  ///
+  /// accepts leading, trailing and repeated whitespace between the two halves
   fn from_str(s: &str) -> std::result::Result<Self, String> {
     let s = s.trim();
     let mut halves = s.split_whitespace();
@@ -140,9 +144,8 @@ mod tests {
 
   #[test]
   fn region_trims_outer_whitespace() {
-    // slurp emits strict "X,Y WxH" with no padding; we accept leading
-    // / trailing whitespace so e.g. `"$(slurp)"` with a trailing
-    // newline still parses cleanly
+    // slurp prints strict "X,Y WxH". trimming lets padded or piped input
+    // with a trailing newline parse
     let r: Region = "  0,0 100x100\n".parse().unwrap();
     assert_eq!((r.x, r.y, r.w, r.h), (0, 0, 100, 100));
   }
@@ -157,15 +160,13 @@ mod tests {
 
   #[test]
   fn region_rejects_old_comma_only_syntax() {
-    // the previous "X,Y,W,H" format is no longer accepted; users
-    // upgrading should see a clear error
     assert!("0,0,100,100".parse::<Region>().is_err());
   }
 
   #[test]
   fn region_rejects_malformed_origin_or_size() {
-    // origin needs exactly two comma-separated parts; size needs
-    // exactly one 'x'
+    // origin needs exactly two comma-separated parts. size needs exactly
+    // one 'x'
     assert!("0 100x100".parse::<Region>().is_err());
     assert!("0,0 100".parse::<Region>().is_err());
     assert!("0,0,0 100x100".parse::<Region>().is_err());
