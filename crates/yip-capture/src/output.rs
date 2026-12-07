@@ -1,4 +1,4 @@
-//! output metadata and captured frames: pixels and where they sit on the desktop
+//! output metadata and captures: pixels and their place on the desktop
 
 #[cfg(target_os = "linux")]
 use super::dmabuf::DmabufHandle;
@@ -253,8 +253,7 @@ impl OutputCapture {
 
   /// builds a placement for tests, with no real backend
   ///
-  /// for this module's tests and the picker's, which need an OutputCapture
-  /// without a real backend
+  /// for this module's tests and the picker's
   #[cfg(any(test, feature = "test-util"))]
   pub fn for_test(origin_x: i32, origin_y: i32, w: u32, h: u32, scale: f64) -> Self {
     Self {
@@ -533,7 +532,7 @@ mod tests {
     let mut buf = Vec::new();
     write_display_list(&mut buf, &outputs, true).unwrap();
     let s = String::from_utf8(buf).unwrap();
-    // name column widens to "HDMI-A-3" (8 chars); position to "2304,0" (6)
+    // name column widens to "HDMI-A-3" (8 chars). position to "2304,0" (6)
     assert_eq!(
       s,
       "index  name      position  logical    scale\n\
