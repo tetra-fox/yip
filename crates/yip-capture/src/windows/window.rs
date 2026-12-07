@@ -3,7 +3,7 @@
 //! DIB, then crops to the visible frame bounds and reorders BGRA to RGBA.
 //! unlike a desktop crop this captures the window's own pixels even where
 //! another window overlaps it. some hardware-accelerated apps render black
-//! through PrintWindow; on failure the caller falls back to cropping the
+//! through PrintWindow. on failure the caller falls back to cropping the
 //! desktop
 
 use anyhow::{Context, Result, bail};
@@ -20,7 +20,7 @@ use crate::Picture;
 
 pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
   let wr = window_rect(hwnd)?;
-  // the visible frame, no drop shadow; matches the picker highlight
+  // the visible frame with no drop shadow, matching the picker highlight
   let fb = frame_bounds(hwnd).unwrap_or(wr);
   let ww = wr.right - wr.left;
   let wh = wr.bottom - wr.top;
@@ -49,8 +49,8 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
   };
 
   let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-  // SAFETY: bmi describes a valid 32-bit top-down DIB; bits receives the
-  // pixel pointer, owned by the returned bitmap
+  // SAFETY: bmi describes a valid 32-bit top-down DIB, and bits receives the
+  // pixel pointer owned by the returned bitmap
   let created = unsafe { CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
   let hbmp = match created {
     Ok(h) if !bits.is_null() => h,
@@ -62,9 +62,9 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
     }
   };
 
-  // SAFETY: hbmp is a valid bitmap selected into our memory DC
+  // SAFETY: hbmp and mem_dc are live handles created above
   let old = unsafe { SelectObject(mem_dc, HGDIOBJ(hbmp.0)) };
-  // SAFETY: hwnd is a live window; mem_dc has the DIB selected as its target
+  // SAFETY: hwnd is a live window and mem_dc has the DIB selected as its target
   let ok = unsafe { PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
   // GDI may batch the drawing, and the DIB bits are only current after a flush
   // SAFETY: no preconditions
