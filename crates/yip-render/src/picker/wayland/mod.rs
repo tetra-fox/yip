@@ -59,6 +59,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
+use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 use wayland_protocols_wlr::screencopy::v1::client::{
   zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
   zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
@@ -149,12 +150,14 @@ struct AppState {
   fractional_mgr: Option<WpFractionalScaleManagerV1>,
   /// wlr-virtual-pointer-v1 manager for arrow-key cursor nudges
   ///
-  /// the nudges warp the OS cursor with sub-pixel precision (the protocol's
-  /// `motion` takes wl_fixed deltas). the manager is bound at startup. the
-  /// per-seat pointer is created when the keyboard capability fires (first
-  /// seat wins)
+  /// bound at startup. the per-seat pointer is created when the keyboard
+  /// capability fires (first seat wins)
   virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
-  virtual_pointer: Option<ZwlrVirtualPointerV1>,
+  /// OS pointer warp for arrow-key nudges
+  ///
+  /// KWin's fake input is bound at startup when wlr-virtual-pointer-v1 is
+  /// absent. `None` when the compositor offers neither
+  cursor_warp: Option<WaylandWarp>,
   /// wlr-screencopy manager for the live magnifier's region reads
   ///
   /// `None` (protocol absent) means the live picker has no magnifier
@@ -252,12 +255,26 @@ pub(crate) fn run(
   let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
   let fractional_mgr: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
   let virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
+  // KWin has no wlr-virtual-pointer-v1. its fake input is restricted only
+  // for sandboxed clients, and ignores requests until authenticate
+  let fake_input: Option<OrgKdeKwinFakeInput> = if virtual_pointer_mgr.is_none() {
+    globals.bind(&qh, 1..=5, ()).ok()
+  } else {
+    None
+  };
+  if let Some(fi) = &fake_input {
+    fi.authenticate(
+      "yip".into(),
+      "move the pointer with the picker's arrow keys".into(),
+    );
+  }
   let screencopy_mgr: Option<ZwlrScreencopyManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
   tracing::debug!(
     ?host,
     viewporter = viewporter.is_some(),
     fractional_scale = fractional_mgr.is_some(),
     virtual_pointer = virtual_pointer_mgr.is_some(),
+    fake_input = fake_input.is_some(),
     screencopy = screencopy_mgr.is_some(),
     "picker globals bound",
   );
@@ -277,7 +294,7 @@ pub(crate) fn run(
     viewporter,
     fractional_mgr,
     virtual_pointer_mgr,
-    virtual_pointer: None,
+    cursor_warp: fake_input.map(WaylandWarp::FakeInput),
     screencopy_mgr,
     mag_pool: None,
     mag_capture: None,
@@ -451,8 +468,8 @@ pub(crate) fn run(
     base,
   )
   .context("create_picker_state")?;
-  if let Some(vp) = state.virtual_pointer.clone() {
-    picker.cursor_warp = Some(Box::new(WaylandWarp { vp }));
+  if let Some(warp) = state.cursor_warp.clone() {
+    picker.cursor_warp = Some(Box::new(warp));
   }
   mark_all_dirty(&mut picker);
   state.picker = Some(picker);
@@ -1048,15 +1065,15 @@ impl SeatHandler for AppState {
           }
           Err(e) => tracing::warn!("keyboard init failed: {e}"),
         }
-        // same seat gets the virtual pointer for arrow-key nudges.
-        // without wlr-virtual-pointer-v1 (KDE/GNOME) we skip it. the
-        // picker still works, the OS cursor just doesn't follow
-        // arrow keys
-        if self.virtual_pointer.is_none()
+        // same seat gets the virtual pointer for arrow-key nudges. with
+        // neither it nor fake input (GNOME) the picker still works, the OS
+        // cursor just doesn't follow arrow keys
+        if self.cursor_warp.is_none()
           && let Some(mgr) = &self.virtual_pointer_mgr
         {
           tracing::debug!("picker virtual pointer created for arrow-key nudges");
-          self.virtual_pointer = Some(mgr.create_virtual_pointer(Some(&seat), qh, ()));
+          let vp = mgr.create_virtual_pointer(Some(&seat), qh, ());
+          self.cursor_warp = Some(WaylandWarp::VirtualPointer(vp));
         }
       }
       _ => {}
@@ -1339,21 +1356,30 @@ delegate_noop!(AppState: WpFractionalScaleManagerV1);
 // virtual-pointer protocol: no events at the manager or per-pointer object
 delegate_noop!(AppState: ZwlrVirtualPointerManagerV1);
 delegate_noop!(AppState: ZwlrVirtualPointerV1);
+delegate_noop!(AppState: OrgKdeKwinFakeInput);
 
-/// [`OsCursorWarp`] backed by wlr-virtual-pointer-v1's `motion`
+/// [`OsCursorWarp`] backed by a relative-motion protocol
 ///
-/// f64 deltas land as wl_fixed_t (24.8) on the wire, so sub-pixel arrow
-/// nudges on HiDPI hit exact pixels and the compositor's Motion echo
-/// matches `cursor_vd`
-struct WaylandWarp {
-  vp: ZwlrVirtualPointerV1,
+/// both take wl_fixed_t (24.8) deltas, so sub-pixel arrow nudges on HiDPI
+/// hit exact pixels and the compositor's Motion echo matches `cursor_vd`
+#[derive(Clone)]
+enum WaylandWarp {
+  /// wlr-virtual-pointer-v1's `motion` (wlroots, Hyprland)
+  VirtualPointer(ZwlrVirtualPointerV1),
+  /// `org_kde_kwin_fake_input`'s `pointer_motion` (KWin)
+  FakeInput(OrgKdeKwinFakeInput),
 }
 
 impl OsCursorWarp for WaylandWarp {
   fn warp_relative(&self, dx_logical: f64, dy_logical: f64) {
-    // the time field is monotonic-ms per protocol, but sway/Hyprland
-    // ignore it for relative motion, so 0 is fine
-    self.vp.motion(0, dx_logical, dy_logical);
-    self.vp.frame();
+    match self {
+      Self::VirtualPointer(vp) => {
+        // the time field is monotonic-ms per protocol, but sway/Hyprland
+        // ignore it for relative motion, so 0 is fine
+        vp.motion(0, dx_logical, dy_logical);
+        vp.frame();
+      }
+      Self::FakeInput(fi) => fi.pointer_motion(dx_logical, dy_logical),
+    }
   }
 }

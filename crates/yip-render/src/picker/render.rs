@@ -68,8 +68,9 @@ pub(crate) struct BackendSurface {
 
 /// backend hook that moves the OS pointer along with arrow-key nudges
 ///
-/// wayland implements it with wlr-virtual-pointer-v1 `motion` (wl_fixed
-/// deltas), Windows with `SetCursorPos`. `PickerState::cursor_warp` stays
+/// wayland implements it with wlr-virtual-pointer-v1 `motion` or KWin's
+/// fake input `pointer_motion` (both wl_fixed deltas), Windows with
+/// `SetCursorPos`. `PickerState::cursor_warp` stays
 /// `None` without one: cursor_vd still updates and the rect and magnifier
 /// respond, but the OS crosshair doesn't follow arrow keys
 pub(crate) trait OsCursorWarp {
