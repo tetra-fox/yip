@@ -50,6 +50,7 @@ use spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, SpaTypes};
 
 use super::FrameSource;
 use yip_capture::ModifierQuery;
+use yip_capture::stream::Screencast;
 use yip_capture::{BufferTransform, DmabufHandle, FOURCC_PREFERENCE};
 use yip_render::frames::FrameConverter;
 use yip_render::gpu::Prewarmed;
@@ -187,21 +188,27 @@ pub(crate) struct PipewireFrameSource<'w> {
   /// the size at connect, which the first converter is built for
   pub width: u32,
   pub height: u32,
+  /// KWin's cast feeding the node
+  ///
+  /// a field drops after `Drop::drop`, so KWin closes the cast only once the
+  /// stream thread has stopped and unlinked
+  _cast: Screencast,
 }
 
 impl<'w> PipewireFrameSource<'w> {
-  /// connects to `node` and negotiates an importable dmabuf format
+  /// connects to the node `cast` streams into and negotiates a dmabuf format
   ///
   /// the format is one the `warmed` device imports, at most `fps` frames a
   /// second. returns once the producer has fixated one, with the stream
-  /// paused
+  /// paused. the source keeps `cast` open until it drops
   #[tracing::instrument(
     level = "debug",
     name = "pipewire_connect",
     skip_all,
-    fields(node = node, fps = fps)
+    fields(node = cast.node, fps = fps)
   )]
-  pub(crate) fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
+  pub(crate) fn connect(cast: Screencast, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
+    let node = cast.node;
     let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
     // unbounded, since frames go through the handoff and at most one frame
     // event waits at a time
@@ -258,6 +265,7 @@ impl<'w> PipewireFrameSource<'w> {
       rgba: Vec::new(),
       width: format.width,
       height: format.height,
+      _cast: cast,
     })
   }
 

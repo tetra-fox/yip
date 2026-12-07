@@ -11,7 +11,6 @@
 
 use anyhow::{Context, Result, bail};
 
-use yip_capture::stream::Screencast;
 use yip_capture::stream::WaylandCapturer;
 use yip_capture::stream::{Feed, OutputStream};
 use yip_capture::{BufferTransform, Capturer, OutputInfo, WindowHandle};
@@ -162,25 +161,15 @@ enum Video<'cap> {
 
 impl<'cap> Video<'cap> {
   /// opens `feed`, a PipeWire one through a stream on its node
-  ///
-  /// KWin's cast comes back alongside, to stay open until the recording
-  /// finalizes
-  fn open(
-    feed: Feed<'cap>,
-    warmed: &'cap gpu::Prewarmed,
-    fps: u32,
-  ) -> Result<(Self, Option<Screencast>)> {
+  fn open(feed: Feed<'cap>, warmed: &'cap gpu::Prewarmed, fps: u32) -> Result<Self> {
     Ok(match feed {
       Feed::Ext(stream) => {
         tracing::debug!("video through an ext-image-copy-capture stream");
-        (Self::Wayland(stream), None)
+        Self::Wayland(stream)
       }
       Feed::Pipewire(cast) => {
         tracing::debug!(node = cast.node, "video through a KWin screencast node");
-        (
-          Self::Pipewire(PipewireFrameSource::connect(cast.node, warmed, fps)?),
-          Some(cast),
-        )
+        Self::Pipewire(PipewireFrameSource::connect(cast, warmed, fps)?)
       }
     })
   }
@@ -373,13 +362,10 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let query = gpu::dmabuf_modifier_query(&warmed);
   // chrome geometry works in the physical space of the output the
   // chrome sits on, which for windows is not the capture buffer
-  //
-  // KWin's cast stays open until the recording finalizes, and closes after
-  // the source reading it drops
-  let (video, crop, ui_mode, output, _screencast) = match setup {
+  let (video, crop, ui_mode, output) = match setup {
     Setup::Output(output, area, picked_crop) => {
       let feed = capturer.open_output_feed(&output, &query, !rec.no_cursor)?;
-      let (video, screencast) = Video::open(feed, &warmed, fps)?;
+      let video = Video::open(feed, &warmed, fps)?;
       let (screen_w, screen_h) = video.size();
       let crop = match picked_crop {
         Some(c) => Some(c),
@@ -392,11 +378,11 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
         Some(c) if (c.w, c.h) != (screen_w, screen_h) => ui::UiMode::Region { crop: c },
         _ => ui::UiMode::Fullscreen,
       };
-      (video, crop, ui_mode, output, screencast)
+      (video, crop, ui_mode, output)
     }
     Setup::Window(handle, output, rect) => {
       let feed = capturer.open_window_feed(&handle, &query, !rec.no_cursor)?;
-      let (video, screencast) = Video::open(feed, &warmed, fps)?;
+      let video = Video::open(feed, &warmed, fps)?;
       // window sizes aren't even-constrained. shave the odd edge pixel at
       // the converter crop
       let (w, h) = video.size();
@@ -409,13 +395,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
       });
       // chrome around the window's rect at pick time, following it where
       // the compositor reports window geometry
-      (
-        video,
-        crop,
-        ui::UiMode::Window { rect, handle },
-        output,
-        screencast,
-      )
+      (video, crop, ui::UiMode::Window { rect, handle }, output)
     }
   };
   let (width, height) = crop.map_or_else(|| video.size(), |c| (c.w, c.h));
