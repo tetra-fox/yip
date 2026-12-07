@@ -85,8 +85,8 @@ pub(crate) fn for_platform() -> Option<Box<dyn HotkeyBackend>> {
 ///
 /// ctrl+shift+3 captures the whole desktop and ctrl+shift+4 an interactive
 /// region, both to the clipboard, matching win+shift+s
-// TODO: bind ctrl+shift+5 to interactive-region recording once rec runs on
-// windows and the daemon can record to a file
+// TODO: bind ctrl+shift+5 to interactive-region recording once the windows
+// recorder has the picker and the daemon can record to a file
 pub(crate) fn default_bindings() -> Vec<Binding> {
   vec![
     Binding {
@@ -102,7 +102,7 @@ pub(crate) fn default_bindings() -> Vec<Binding> {
   ]
 }
 
-/// `ctrl+shift+<key>`, the shared shape of the defaults
+/// builds the `ctrl+shift+<key>` chord the defaults share
 const fn chord(key: Key) -> Chord {
   Chord {
     ctrl: true,
