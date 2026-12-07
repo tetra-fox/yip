@@ -1,0 +1,98 @@
+[package]
+name = "yip"
+description = "fast gpu-accelerated screen capture utility"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+raw-window-handle.workspace = true
+mtpng.workspace = true
+anyhow.workspace = true
+# EAGAIN for the encoder drain (all platforms) + unix signal/syscall glue (linux)
+libc.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+clap_complete_nushell.workspace = true
+ffmpeg-the-third = { workspace = true, optional = true }
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+serde.workspace = true
+postcard.workspace = true
+jiff.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# hyprctl's JSON, for the picker's window list on hyprland
+serde_json.workspace = true
+# desktop-audio capture for --audio, straight from the pipewire graph
+# (no pipewire-pulse hop), and kwin's screencast frames. wayland desktops
+# all run pipewire already, screenshare depends on it
+pipewire = { workspace = true, optional = true }
+wayland-client.workspace = true
+wayland-backend.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+wayland-protocols-hyprland.workspace = true
+# kwin's zkde_screencast_unstable_v1, which hands recording a pipewire node on
+# compositors without ext-image-copy-capture
+wayland-protocols-plasma.workspace = true
+smithay-client-toolkit.workspace = true
+memmap2.workspace = true
+gbm.workspace = true
+drm-fourcc.workspace = true
+ash.workspace = true
+wl-clipboard-rs.workspace = true
+# kwin's ScreenShot2 interface, for stills on compositors without
+# ext-image-copy-capture
+zbus.workspace = true
+
+# arboard covers the platforms where the OS stores clipboard contents. on
+# linux the clipboard-serve helper speaks wl-clipboard-rs directly
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+arboard.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    # DXGI desktop duplication + d3d11 readback for the screenshot path. draws
+    # no on-screen capture border, unlike Windows.Graphics.Capture
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    # the picker overlay: a borderless topmost HWND per monitor + its message loop
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    # window-mode: enumerate toplevels, their visible frame bounds + cloak state
+    "Win32_Graphics_Dwm",
+    # PrintWindow, for per-window capture (lives under Storage_Xps in the metadata)
+    "Win32_Storage_Xps",
+    # daemon IPC: named-pipe transport (Pipes + FileSystem for the pipe/file
+    # calls, System_IO for the OVERLAPPED param on ReadFile/WriteFile) and the
+    # console-ctrl handler for graceful shutdown
+    "Win32_System_Pipes",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Console",
+    # daemon autostart: the HKCU Run-key value
+    "Win32_System_Registry",
+] }
+
+[features]
+default = ["rec"]
+rec = ["dep:ffmpeg-the-third", "dep:pipewire"]
+# static-link ffmpeg into the binary for portable release builds. implies
+# rec so the ffmpeg dep is present to forward its own `static` feature to
+ffmpeg-static = ["rec", "ffmpeg-the-third/static"]

@@ -57,6 +57,8 @@ in
     # link ffmpeg statically (via ffmpeg-the-third/static) so the binary
     # carries it instead of asking users to install one.
     buildFeatures = ["ffmpeg-static"];
+    # the bin's features only exist on the yip package, not the workspace root
+    cargoBuildFlags = ["-p" "yip"];
 
     postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
       installShellCompletion --cmd yip \

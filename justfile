@@ -14,16 +14,16 @@ profile-build:
     cargo build --profile release-debug
 
 test:
-    cargo test
+    cargo test --workspace
 
 lint:
     cargo fmt --all --check
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
 
 # the windows port as it builds for windows, without recording: bindgen makes the ffmpeg bindings
 # from the linux headers, whose layouts don't match the windows target
 check-windows:
-    cargo check --target x86_64-pc-windows-gnu --no-default-features --all-targets
+    cargo check --workspace --target x86_64-pc-windows-gnu --no-default-features --all-targets
 
 # the gate for every push; ci.yml runs it
 ci: lint test check-windows
@@ -98,7 +98,7 @@ bench-table: profile-build
 
 # install to ~/.cargo/bin
 install:
-    cargo install --path .
+    cargo install --path crates/yip
 
 clean:
     cargo clean
