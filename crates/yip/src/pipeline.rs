@@ -25,8 +25,8 @@ use yip_render::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitc
 /// paths) or [`OutputSink::stitch`] for a gpu stitch the sink can render
 /// straight to PNG without the full-rgba allocation
 pub(crate) enum OutputSink<W: std::io::Write> {
-  /// collect a `Picture` in memory. clipboard needs raw rgba, and non-PNG
-  /// encoders work on a single buffer, so they take this path
+  /// collect a `Picture` in memory. clipboard needs raw rgba, so `-c`
+  /// and the daemon's IPC payload take this path
   Buffer,
   /// encode PNG straight into `writer`. on the stitch branch this skips
   /// the full-rgba allocation; tiles stream into a strip buffer while

@@ -218,9 +218,9 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     }
   }
 
-  // resolve the whole routing decision once; the plan is the single
+  // resolve the whole routing decision once. the plan is the single
   // source of truth for both the prewarm-skip below and produce()'s
-  // dispatch. the only error source is `-d` resolution
+  // dispatch
   let plan = plan::plan(&cli, &outputs)?;
 
   // start wgpu prewarm only when the plan needs the stitch pipeline

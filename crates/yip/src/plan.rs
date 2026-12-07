@@ -114,9 +114,9 @@ pub(crate) fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
 }
 
 /// resolve a request to its [`CapturePlan`]. `outputs` is the backend's
-/// current list; `cli.region` is already physical max-scale (call
-/// [`normalize`] first). errors only on `-d` resolution (unknown name /
-/// out-of-range index) and an empty output set
+/// current list. `cli.region` is already physical max-scale (call
+/// [`normalize`] first). errors on an empty output set, an unknown `-d`
+/// name or out-of-range index, and a region that misses every display
 pub(crate) fn plan(cli: &Cli, outputs: &[OutputInfo]) -> Result<CapturePlan> {
   if outputs.is_empty() {
     bail!("no outputs available");
@@ -245,8 +245,8 @@ fn region_stitch(region: &Region, outputs: &[OutputInfo]) -> Result<CapturePlan>
 
 /// outputs whose max-scale physical bounds intersect the region. `None` if
 /// any output is missing mode info (caller captures every output instead).
-/// a region fully outside the desktop returns `Some(empty)`, which the
-/// pipeline bails on before any compositor work
+/// a region fully outside the desktop returns `Some(empty)`, which
+/// [`region_stitch`] bails on before any compositor work
 fn intersecting_outputs(outputs: &[OutputInfo], r: &Region) -> Option<Vec<OutputInfo>> {
   let scale = OutputCapture::info_global_scale(outputs)?;
   let rx = r.x as f64;
@@ -342,9 +342,8 @@ mod tests {
 
   #[test]
   fn intersecting_outputs_outside_desktop_returns_empty() {
-    // pins the early-bail path -- the pipeline checks `.is_empty()` and
-    // refuses to capture instead of letting capture_region do it
-    // post-capture
+    // pins the early-bail path. region_stitch checks `.is_empty()` and
+    // refuses to capture instead of finding out post-capture
     let outs = vec![info(0, 0, 1920, 1080, 1.0)];
     let r = region(5000, 5000, 100, 100);
     let got = intersecting_outputs(&outs, &r).expect("scale info present");
