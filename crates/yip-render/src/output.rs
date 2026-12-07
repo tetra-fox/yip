@@ -9,13 +9,16 @@ use anyhow::{Context, Result, anyhow};
 use crate::png::{Compression, write_png};
 use yip_capture::Picture;
 
-/// capacity of the buffered writers images are written through. bigger
-/// than the std 8 KiB default so mtpng's strip-sized writes take one
+/// capacity of the buffered writers images go through
+///
+/// bigger than the std 8 KiB default so mtpng's strip-sized writes take one
 /// syscall each
 const WRITE_BUFFER_BYTES: usize = 256 * 1024;
 
-/// `-o -` writes the PNG to stdout. used as a sentinel inside the path field
-/// because clap's `-o <PATH>` arg is the natural place to express it
+/// the `-o` path that means stdout
+///
+/// a sentinel inside the path field, because clap's `-o <PATH>` arg is the
+/// natural place to express it
 pub const STDOUT_SENTINEL: &str = "-";
 
 #[derive(Clone, Debug)]
@@ -34,9 +37,10 @@ impl std::fmt::Display for Destination {
 }
 
 impl Destination {
-  /// open a buffered writer for this destination. the BufWriter flushes
-  /// on Drop. stdout takes the lock for the writer's lifetime so writes
-  /// don't contend
+  /// opens a buffered writer for this destination
+  ///
+  /// the BufWriter flushes on Drop. stdout takes the lock for the writer's
+  /// lifetime so writes don't contend
   pub fn open(&self) -> Result<Box<dyn Write>> {
     match self {
       Self::File(path) => {
@@ -51,12 +55,13 @@ impl Destination {
   }
 }
 
-/// expand strftime codes against local time and resolve to an absolute
-/// path, shared by the screenshot and recording front-ends (output paths
-/// outlive this process's cwd: daemon requests, the recording session).
-/// `%` not followed by a valid spec is a jiff error, and a path with `%`
-/// that isn't UTF-8 is an error too, both surfaced instead of a corrupted
-/// path. the stdout sentinel passes through untouched
+/// expands strftime codes against local time and makes the path absolute
+///
+/// the screenshot and recording front-ends share it, since output paths outlive
+/// this process's cwd (daemon requests, the recording session). a `%` not
+/// followed by a valid spec is a jiff error, and a path with `%` that isn't
+/// UTF-8 is an error too, so neither yields a corrupted path.
+/// [`STDOUT_SENTINEL`] passes through untouched
 pub fn resolve_output_path(p: &Path) -> Result<PathBuf> {
   if p.as_os_str() == STDOUT_SENTINEL {
     return Ok(p.to_path_buf());
@@ -79,10 +84,11 @@ pub fn resolve_output_path(p: &Path) -> Result<PathBuf> {
   std::path::absolute(&expanded).context("resolving output path")
 }
 
-/// write `picture`'s encoded bytes to `output` (file path or stdout).
-/// clipboard handling is the caller's job. `stdout_writer` is only
-/// consumed on `Destination::Stdout`: one-shot passes a locked stdout,
-/// the daemon passes a `&mut Vec<u8>` so the bytes ride back through IPC
+/// encodes `picture` as PNG and writes it to `output`
+///
+/// the caller copies to the clipboard. `stdout_writer` is consumed only for
+/// [`Destination::Stdout`]: one-shot passes a locked stdout, the daemon passes a
+/// `&mut Vec<u8>` so the bytes ride back through IPC. `None` writes nothing
 pub fn write_outputs<W: Write>(
   picture: &Picture,
   output: Option<&Destination>,
@@ -97,8 +103,9 @@ pub fn write_outputs<W: Write>(
   Ok(())
 }
 
-/// human-readable summary of what `write_outputs` produced. callers
-/// print it to stderr so stdout stays clean for piped image bytes
+/// formats the line reporting what [`write_outputs`] produced
+///
+/// callers print it to stderr so stdout stays clean for piped image bytes
 pub fn output_summary(
   width: u32,
   height: u32,
