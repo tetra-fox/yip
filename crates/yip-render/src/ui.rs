@@ -133,7 +133,7 @@ static FONT: LazyLock<Font> = LazyLock::new(|| {
   }
 });
 
-/// returns the width in buffer px of `text` set with digits `height` buffer px tall
+/// returns the width of `text` with digits `height` tall, in buffer px
 ///
 /// in whole pixels, from the hinted advances
 fn buffer_text_width(text: &str, height: f32) -> f32 {
