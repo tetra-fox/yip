@@ -72,14 +72,7 @@ pub(super) fn setup(
   // hot-plugged outputs
   state.xdg_output_mgr = Some(xdg_output_mgr);
 
-  // wait for wl_output.done AND a non-zero xdg-output logical size.
-  // xdg_output.done is deprecated in v3, so logical_size arrival is the
-  // signal that xdg-output finished
-  while !state
-    .outputs
-    .values()
-    .all(|o| o.done && o.logical_width > 0 && o.logical_height > 0)
-  {
+  while !state.all_outputs_ready() {
     event_queue.blocking_dispatch(&mut state)?;
   }
 

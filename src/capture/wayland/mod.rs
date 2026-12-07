@@ -147,17 +147,21 @@ pub(super) struct ToplevelEntry {
 }
 
 impl State {
-  /// fully-advertised outputs (wl_output Done + non-zero xdg_output size),
-  /// sorted by global_name for stable order
+  /// fully-advertised outputs, sorted by global_name for stable order
   pub(super) fn ready_outputs(&self) -> Vec<WaylandOutput> {
     let mut o: Vec<WaylandOutput> = self
       .outputs
       .values()
-      .filter(|o| o.done && o.logical_width > 0 && o.logical_height > 0)
+      .filter(|o| o.is_ready())
       .cloned()
       .collect();
     o.sort_by_key(|o| o.global_name);
     o
+  }
+
+  /// true once every bound wl_output has finished advertising itself
+  pub(super) fn all_outputs_ready(&self) -> bool {
+    self.outputs.values().all(WaylandOutput::is_ready)
   }
 }
 
@@ -232,6 +236,13 @@ impl WaylandOutput {
       physical_height: 0,
     }
   }
+
+  /// wl_output.done arrived and xdg-output reported a non-zero logical
+  /// size. xdg_output.done is deprecated in v3, so the logical size is the
+  /// signal that xdg-output finished
+  const fn is_ready(&self) -> bool {
+    self.done && self.logical_width > 0 && self.logical_height > 0
+  }
 }
 
 /// owned handles to the compositor globals we need. sibling modules in
@@ -292,6 +303,23 @@ impl WaylandCapturer {
     Ok(())
   }
 
+  /// fold in whatever the compositor already sent (hot-plug, unplug, mode
+  /// changes) without a round trip. a newly bound output gets dispatched
+  /// until it has advertised itself, so it shows up in this request
+  fn refresh_outputs(&mut self) -> Result<()> {
+    self.event_queue.flush()?;
+    // None means events are already queued, dispatch_pending takes them.
+    // libwayland reads with MSG_DONTWAIT, so an empty socket returns at once
+    if let Some(guard) = self.event_queue.prepare_read() {
+      guard.read()?;
+    }
+    self.event_queue.dispatch_pending(&mut self.state)?;
+    while !self.state.all_outputs_ready() {
+      self.event_queue.blocking_dispatch(&mut self.state)?;
+    }
+    Ok(())
+  }
+
   /// neutral id -> wayland record. errors on stale ids (hot-unplug between
   /// `ready_outputs` and capture)
   pub(super) fn resolve(&self, outputs: &[OutputInfo]) -> Result<Vec<WaylandOutput>> {
@@ -316,6 +344,11 @@ impl WaylandCapturer {
 
 impl crate::capture::Capturer for WaylandCapturer {
   fn ready_outputs(&mut self) -> Vec<OutputInfo> {
+    // a failed read leaves the last known list, which still serves a
+    // request on an unchanged desktop
+    if let Err(e) = self.refresh_outputs() {
+      tracing::warn!("reading output events: {e:#}");
+    }
     self
       .state
       .ready_outputs()
