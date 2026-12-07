@@ -61,7 +61,7 @@ pub fn dispatch_error(conn: &Connection, err: calloop::Error) -> anyhow::Error {
     .map_or_else(|| std::io::Error::from(err).into(), anyhow::Error::new)
 }
 
-/// returns a failed overlay roundtrip with its backend cause printed once
+/// returns a roundtrip error with its backend cause printed once
 ///
 /// `DispatchError::Backend` writes its cause into its own message and returns
 /// it as the source too, so an error chain would print it twice
@@ -72,7 +72,7 @@ pub fn roundtrip_error(err: DispatchError) -> anyhow::Error {
   }
 }
 
-/// returns a failed overlay registry listing with its backend cause printed once
+/// returns a registry listing error with its backend cause printed once
 ///
 /// `GlobalError::Backend` doubles its cause the way `DispatchError` does
 pub fn registry_error(err: GlobalError) -> anyhow::Error {
