@@ -91,11 +91,6 @@ impl WindowSource for HyprlandSource {
   }
 }
 
-/// current cursor position in compositor logical pixels via
-/// `j/cursorpos`. no portable protocol exposes the pointer without a
-/// surface, so recording's --fullscreen leans on hyprland's IPC and
-/// other compositors get told to use -d
-#[cfg(feature = "rec")]
 /// current geometry of the window with hyprland address `address`, in
 /// global logical coords. recording's window-follow panel polls this;
 /// no portable protocol reports toplevel geometry, so non-hyprland
@@ -120,16 +115,18 @@ pub(crate) fn client_rect(address: &str) -> Result<(f64, f64, f64, f64)> {
     .ok_or_else(|| anyhow::anyhow!("window {address} is gone"))
 }
 
+/// current cursor position in compositor logical pixels via
+/// `j/cursorpos`. no portable protocol exposes the pointer without a
+/// surface, so recording's --fullscreen asks hyprland's IPC
+#[cfg(feature = "rec")]
 pub(crate) fn cursor_pos() -> Result<(f64, f64)> {
   #[derive(Deserialize)]
   struct Pos {
     x: f64,
     y: f64,
   }
-  let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").context(
-    "--fullscreen resolves the monitor under the cursor via hyprland's IPC; \
-         on other compositors pick the monitor with -d",
-  )?;
+  let instance =
+    std::env::var("HYPRLAND_INSTANCE_SIGNATURE").context("HYPRLAND_INSTANCE_SIGNATURE not set")?;
   let src = HyprlandSource::new(&instance)?;
   let raw = src.query("j/cursorpos").context("hyprctl j/cursorpos")?;
   let pos: Pos = serde_json::from_slice(&raw).context("parse cursorpos JSON")?;

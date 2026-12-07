@@ -44,7 +44,11 @@ pub struct RecCli {
   #[arg(short, long)]
   pub output: PathBuf,
 
-  /// record the monitor under the cursor at launch, skipping the picker
+  /// record the monitor you're on at launch, skipping the picker
+  ///
+  /// on hyprland, the monitor under the cursor. on KDE, the monitor KWin
+  /// considers active, which is where the pointer last moved or a window
+  /// was last activated
   #[arg(long, conflicts_with_all = ["display", "region"])]
   pub fullscreen: bool,
 
@@ -139,7 +143,8 @@ pub enum RecTarget {
   /// interactive picker (bare `yip rec`, valueless `-r` or `-R`);
   /// the space picks the tooltip's readout units
   Picker(CoordinateSpace),
-  /// the monitor under the cursor at launch (`--fullscreen`)
+  /// the monitor the user is on at launch (`--fullscreen`), the one under
+  /// the cursor where the platform says where that is
   CursorMonitor,
   /// one monitor by selector (`-d`)
   Display(DisplaySelector),

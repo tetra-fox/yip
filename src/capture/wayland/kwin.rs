@@ -29,25 +29,8 @@ impl KwinScreenshot {
   /// connect to the session bus and check that KWin's screenshot service is
   /// there
   pub(super) fn connect() -> Result<Self> {
-    zbus::block_on(async {
-      let conn = Connection::session()
-        .await
-        .context("connecting to the D-Bus session bus")?;
-      let reply = conn
-        .call_method(
-          Some("org.freedesktop.DBus"),
-          "/org/freedesktop/DBus",
-          Some("org.freedesktop.DBus"),
-          "NameHasOwner",
-          &SERVICE,
-        )
-        .await
-        .context("asking the session bus who owns org.kde.KWin.ScreenShot2")?;
-      let owned: bool = reply.body().deserialize()?;
-      if !owned {
-        bail!("nothing owns {SERVICE} on the session bus");
-      }
-      Ok(Self { conn })
+    Ok(Self {
+      conn: session_bus_with(SERVICE)?,
     })
   }
 
@@ -115,6 +98,31 @@ impl KwinScreenshot {
       RawFrame::from_results(&results).with_context(|| format!("KWin CaptureScreen for {name}"))?;
     Ok((frame, read))
   }
+}
+
+/// a session bus connection, once something owns `service` on it. KWin's
+/// services are only there under KWin, so this doubles as KWin detection
+pub(crate) fn session_bus_with(service: &str) -> Result<Connection> {
+  zbus::block_on(async {
+    let conn = Connection::session()
+      .await
+      .context("connecting to the D-Bus session bus")?;
+    let reply = conn
+      .call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "NameHasOwner",
+        &service,
+      )
+      .await
+      .with_context(|| format!("asking the session bus who owns {service}"))?;
+    let owned: bool = reply.body().deserialize()?;
+    if !owned {
+      bail!("nothing owns {service} on the session bus");
+    }
+    Ok(conn)
+  })
 }
 
 /// D-Bus error with a hint for the one older Plasma releases send to every

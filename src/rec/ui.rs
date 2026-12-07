@@ -640,6 +640,10 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let pool = SlotPool::new(4096, &shm).context("shm pool")?;
 
   let is_region = matches!(spec.mode, UiMode::Region { .. } | UiMode::Window { .. });
+  // only window mode asks, and detecting can cost a D-Bus round trip
+  let desk = matches!(spec.mode, UiMode::Window { .. })
+    .then(crate::compositor::detect)
+    .flatten();
   let spec_primary = spec.primary.min(spec.outputs.len().saturating_sub(1));
   let mut state = UiState {
     registry,
@@ -670,7 +674,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     last_track_poll: None,
     current_output: spec_primary,
     viewporter: None,
-    desk: crate::compositor::detect(),
+    desk,
   };
 
   // two roundtrips: globals list, then per-output metadata (names)

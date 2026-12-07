@@ -45,7 +45,7 @@ use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v
 mod dispatch;
 mod dmabuf;
 mod hyprland;
-mod kwin;
+pub(crate) mod kwin;
 #[cfg(feature = "rec")]
 mod screencast;
 mod setup;

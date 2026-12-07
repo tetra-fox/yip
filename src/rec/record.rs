@@ -52,22 +52,12 @@ enum Area {
 }
 
 fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<ResolvedTarget> {
-  let monitor_under_cursor = || -> Result<OutputInfo> {
+  let active_output = || -> Result<OutputInfo> {
     let desk = crate::compositor::detect().context(
-      "--fullscreen resolves the monitor under the cursor via the compositor's \
-             ipc, which this compositor doesn't offer; pick the monitor with -d",
+      "--fullscreen asks the compositor which monitor you're on, which this \
+       compositor doesn't say; pick the monitor with -d",
     )?;
-    let (x, y) = desk.cursor_pos()?;
-    outputs
-      .iter()
-      .find(|o| {
-        x >= f64::from(o.logical_x)
-          && x < f64::from(o.logical_x + o.logical_width)
-          && y >= f64::from(o.logical_y)
-          && y < f64::from(o.logical_y + o.logical_height)
-      })
-      .cloned()
-      .with_context(|| format!("no monitor contains the cursor at {x},{y}"))
+    desk.active_output(outputs).cloned()
   };
   match target {
     RecTarget::Display(sel) => Ok(ResolvedTarget {
@@ -75,7 +65,7 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
       area: Area::Whole,
     }),
     RecTarget::CursorMonitor => Ok(ResolvedTarget {
-      output: monitor_under_cursor()?,
+      output: active_output()?,
       area: Area::Whole,
     }),
     // v1 records single-monitor regions only: a seam-crossing rect

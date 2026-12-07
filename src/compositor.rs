@@ -1,21 +1,24 @@
-//! compositor introspection that no wayland protocol covers: where the
-//! cursor is, where a window is. compositors that expose an ipc for
-//! these get an impl; detection is env-based, and callers treat `None`
-//! or an `Err` as "this compositor doesn't say", degrading to their
-//! documented fallbacks (--fullscreen errors toward -d, the recording
-//! chrome stays where the window was picked).
+//! compositor introspection that no wayland protocol covers: which output
+//! the user is on, where a window is. compositors that expose an ipc for
+//! these get an impl, and callers treat `None` or an `Err` as "this
+//! compositor doesn't say", degrading to their documented fallbacks
+//! (--fullscreen errors toward -d, the recording chrome stays where the
+//! window was picked).
 //!
-//! today: hyprland. sway's i3 ipc tree is the obvious second impl for
-//! window geometry; the windows port answers both from win32 in its
-//! own backend rather than through this detection
+//! today: hyprland, found by its env var, and KWin, found by its D-Bus
+//! service. sway's i3 ipc tree is the obvious next impl for window
+//! geometry; the windows port answers both from win32 in its own backend
+//! rather than through this detection
 
-use anyhow::Result;
+use anyhow::{Context, Result, anyhow, bail};
 
-use crate::capture::WindowHandles;
+use crate::capture::{OutputInfo, WindowHandles};
 
 pub trait CompositorInfo {
-  /// cursor position in global logical coords
-  fn cursor_pos(&self) -> Result<(f64, f64)>;
+  /// the output the user is on: the one under the pointer on hyprland,
+  /// KWin's active output on KWin, which follows pointer motion and window
+  /// activation
+  fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo>;
 
   /// a window's rect in global logical coords `(x, y, w, h)`, keyed
   /// by whichever handle in `handles` this compositor understands
@@ -28,21 +31,75 @@ pub fn detect() -> Option<Box<dyn CompositorInfo>> {
   if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok() {
     return Some(Box::new(Hyprland));
   }
-  None
+  match Kwin::connect() {
+    Ok(kwin) => Some(Box::new(kwin)),
+    Err(e) => {
+      tracing::debug!("no compositor introspection: {e:#}");
+      None
+    }
+  }
 }
 
 struct Hyprland;
 
 impl CompositorInfo for Hyprland {
-  fn cursor_pos(&self) -> Result<(f64, f64)> {
-    crate::picker::toplevels::cursor_pos()
+  fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
+    let (x, y) = crate::picker::toplevels::cursor_pos()?;
+    outputs
+      .iter()
+      .find(|o| {
+        x >= f64::from(o.logical_x)
+          && x < f64::from(o.logical_x + o.logical_width)
+          && y >= f64::from(o.logical_y)
+          && y < f64::from(o.logical_y + o.logical_height)
+      })
+      .with_context(|| format!("no monitor contains the cursor at {x},{y}"))
   }
 
   fn window_rect(&self, handles: &WindowHandles) -> Result<(f64, f64, f64, f64)> {
     let address = handles
       .hyprland_address
       .as_deref()
-      .ok_or_else(|| anyhow::anyhow!("window has no hyprland address"))?;
+      .ok_or_else(|| anyhow!("window has no hyprland address"))?;
     crate::picker::toplevels::client_rect(address)
+  }
+}
+
+const KWIN_SERVICE: &str = "org.kde.KWin";
+
+struct Kwin {
+  conn: zbus::Connection,
+}
+
+impl Kwin {
+  fn connect() -> Result<Self> {
+    Ok(Self {
+      conn: crate::capture::wayland::kwin::session_bus_with(KWIN_SERVICE)?,
+    })
+  }
+}
+
+impl CompositorInfo for Kwin {
+  fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
+    let reply = zbus::block_on(self.conn.call_method(
+      Some(KWIN_SERVICE),
+      "/KWin",
+      Some(KWIN_SERVICE),
+      "activeOutputName",
+      &(),
+    ))
+    .context("asking KWin for its active output")?;
+    let name: String = reply
+      .body()
+      .deserialize()
+      .context("decoding KWin's active output name")?;
+    outputs
+      .iter()
+      .find(|o| o.name.as_deref() == Some(name.as_str()))
+      .with_context(|| format!("KWin's active output {name:?} is not among the monitors"))
+  }
+
+  fn window_rect(&self, _: &WindowHandles) -> Result<(f64, f64, f64, f64)> {
+    bail!("KWin doesn't report window geometry to yip")
   }
 }
