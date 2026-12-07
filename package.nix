@@ -66,10 +66,10 @@ in
     '';
 
     # point the binary at the distro loader and drop the nix RUNPATH. ffmpeg
-    # is static so it isn't NEEDED; the remaining NEEDED libs (glibc, wayland,
-    # xkbcommon, gbm, drm, libstdc++) resolve from the system on any modern
-    # wayland desktop. runs after postInstall's completion probe, which still
-    # needs the un-patched binary to execute in the build sandbox.
+    # and x265 are static so they aren't NEEDED. the remaining NEEDED libs
+    # (glibc, libstdc++, pipewire, xkbcommon, gbm) resolve from the system on
+    # any modern wayland desktop. runs after postInstall's completion probe,
+    # which still needs the un-patched binary to execute in the build sandbox
     postFixup = ''
       patchelf --set-interpreter ${sysInterpreter} --remove-rpath $out/bin/yip
     '';

@@ -17,24 +17,53 @@
         rustc = toolchain;
       };
 
+    # x265 as a static archive alone, for the static ffmpeg below. nixpkgs
+    # deletes the archive it builds and links numa, which has none. 8-bit
+    # only, the depth the recorder feeds it (yuv420p): the 10 and 12-bit
+    # builds are linked into the shared library alone, so the archive would
+    # reference them without carrying them
+    x265Static = pkgs:
+      (pkgs.x265.override {
+        numaSupport = false;
+        multibitdepthSupport = false;
+        cliSupport = false;
+      })
+      .overrideAttrs (old: {
+        preConfigure = old.preConfigure + "cmakeFlagsArray+=(-DENABLE_SHARED=OFF)";
+        postInstall = "";
+      });
+
     # ffmpeg built as static archives, linked into the portable release
-    # binary so users don't need a system ffmpeg. only the encoders the
-    # recording path names get enabled (see src/rec/encoder.rs): libx265
-    # (software hevc, the always-present fallback) and nvenc, which is
-    # dlopen'd at runtime so it adds no hard NEEDED. vaapi is off for now:
-    # it would add a hard NEEDED libva.so, so a box without vaapi couldn't
-    # even start the binary. enabling it needs a static libva too, follow-up.
+    # binary so users don't need a system ffmpeg. it starts from none of
+    # nixpkgs' optional deps, whose own deps have no static archives, and
+    # builds the libraries yip links (see Cargo.toml) with the encoders the
+    # recording path names (see src/rec/encoder.rs): libx265 (software hevc,
+    # the always-present fallback) and nvenc, which is dlopen'd at runtime so
+    # it adds no hard NEEDED. aac and the mp4 muxer are ffmpeg's own. vaapi
+    # is off for now: it would add a hard NEEDED libva.so, so a box without
+    # vaapi couldn't even start the binary. enabling it needs a static libva
+    # too, follow-up.
     ffmpegStatic = pkgs:
       (pkgs.ffmpeg.override {
+        withHeadlessDeps = false;
+        withSmallDeps = false;
+        buildAvcodec = true;
+        buildAvformat = true;
+        buildAvutil = true;
+        buildSwscale = true;
         withX265 = true;
+        x265 = x265Static pkgs;
         withNvcodec = true;
-        withVaapi = false;
+        withNvenc = true;
       })
       .overrideAttrs (old: {
         configureFlags =
           (old.configureFlags or [])
           ++ ["--enable-static" "--pkg-config-flags=--static"];
         dontDisableStatic = true;
+        # `make check` builds every ffmpeg tool, example and test program
+        # whatever configure left out, so it can't link against these libraries
+        doCheck = false;
       });
   in {
     packages = ci.lib.eachSystem ci.lib.linux (pkgs: {
