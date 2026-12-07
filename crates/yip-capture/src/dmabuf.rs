@@ -124,9 +124,6 @@ impl Allocator {
   ) -> Result<BufferObject<()>> {
     let format = DrmFourcc::try_from(fourcc)
       .map_err(|e| anyhow!("unrecognized DRM fourcc {fourcc:#x}: {e}"))?;
-    if modifiers.is_empty() {
-      bail!("no modifiers in intersection of compositor + driver");
-    }
     let mods_iter = || modifiers.iter().copied().map(DrmModifier::from);
     // accept a successful allocation only if gbm picked an explicit
     // modifier we asked for. INVALID (implicit) can't go through Vulkan's
