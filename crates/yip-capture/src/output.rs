@@ -101,7 +101,8 @@ pub struct OutputCapture {
   pub logical_size: (u32, u32),
   pub name: Option<String>,
   pub source: OutputSource,
-  /// how the buffer in `source` is rotated or mirrored against the screen.
+  /// how the buffer in `source` is rotated or mirrored against the screen
+  ///
   /// shm captures undo it CPU-side during decode, so only the dmabuf path
   /// sets it. `physical_size` is already the on-screen size
   pub transform: BufferTransform,
@@ -149,9 +150,10 @@ impl OutputCapture {
     }
   }
 
-  /// like [`Self::from_toplevel_frame`] for the dmabuf path. `transform`
-  /// comes from the frame's flags/transform and is undone by the gpu
-  /// blit at upload
+  /// like [`Self::from_toplevel_frame`], for the dmabuf path
+  ///
+  /// `transform` comes from the frame's transform event, or its y-invert
+  /// flag on Hyprland, and the gpu blit undoes it at upload
   #[cfg(target_os = "linux")]
   pub(crate) const fn from_toplevel_dmabuf(
     handle: DmabufHandle,
