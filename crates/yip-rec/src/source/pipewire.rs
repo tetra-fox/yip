@@ -123,6 +123,7 @@ impl<'w> PipewireFrameSource<'w> {
   /// second. returns once the producer has fixated one, with the stream
   /// paused
   pub(crate) fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
+    let _connect = tracing::debug_span!("pipewire_connect", node, fps).entered();
     let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
     pw::init();
     let mainloop =
@@ -241,7 +242,9 @@ impl<'w> PipewireFrameSource<'w> {
     self
       .stream
       .set_active(true)
-      .context("activating the PipeWire stream")
+      .context("activating the PipeWire stream")?;
+    tracing::debug!("PipeWire video stream activated");
+    Ok(())
   }
 }
 
@@ -284,7 +287,8 @@ impl PipewireFrameSource<'_> {
       if *src == size {
         return Ok(());
       }
-      tracing::info!(
+      // debug, since a resizing cast window renegotiates every animation frame
+      tracing::debug!(
         width = size.0,
         height = size.1,
         "source resized, letterboxing into the original canvas",
@@ -329,8 +333,18 @@ fn format_pods(modifier_query: ModifierQuery<'_>, fps: u32) -> Result<Vec<Vec<u8
       .map(u64::cast_signed)
       .collect();
     let Some(&first) = modifiers.first() else {
+      tracing::debug!(
+        fourcc = format_args!("{fourcc:#x}"),
+        "no driver modifiers, format not offered"
+      );
       continue;
     };
+    tracing::debug!(
+      fourcc = format_args!("{fourcc:#x}"),
+      ?spa_format,
+      modifiers = modifiers.len(),
+      "offering format"
+    );
     let object = Object {
       type_: SpaTypes::ObjectParamFormat.as_raw(),
       id: ParamType::EnumFormat.as_raw(),
@@ -410,6 +424,7 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
       "the producer offered a format with no dmabuf modifier: recording reads dmabufs only",
     )?;
   if modifier.flags().contains(PodPropFlags::DONT_FIXATE) {
+    tracing::debug!("producer offered a modifier list, waiting for it to fixate");
     return Ok(());
   }
   let mut info = VideoInfoRaw::new();
@@ -435,6 +450,14 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
   if format.width == 0 || format.height == 0 {
     bail!("the producer fixated a zero-sized format");
   }
+  // trace, since a resizing cast window renegotiates every animation frame
+  tracing::trace!(
+    fourcc = format_args!("{fourcc:#x}"),
+    modifier = format_args!("{:#x}", format.modifier),
+    width = format.width,
+    height = format.height,
+    "producer fixated a format"
+  );
   shared.borrow_mut().format = Some(format);
   let buffers = serialize(Object {
     type_: SpaTypes::ObjectParamBuffers.as_raw(),
@@ -472,13 +495,16 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
     }
   }
   let mut newest = None;
+  let mut dequeued = 0u32;
   while let Some(mut buffer) = stream.dequeue_buffer() {
+    dequeued += 1;
     // a corrupted chunk carries no video, only metadata
     if buffer
       .datas_mut()
       .first()
       .is_some_and(|d| d.chunk().flags().contains(ChunkFlags::CORRUPTED))
     {
+      tracing::trace!("skipping a corrupted video chunk");
       continue;
     }
     // replacing drops the older buffer, which queues it back
@@ -487,6 +513,7 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
   let Some(mut buffer) = newest else {
     return Ok(());
   };
+  tracing::trace!(dequeued, "PipeWire video frame");
   let s = &mut *shared.borrow_mut();
   let Some((conv, _)) = s.conv.as_mut() else {
     tracing::debug!("dropping a frame from before the recording started");

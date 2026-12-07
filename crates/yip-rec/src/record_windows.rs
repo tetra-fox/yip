@@ -58,11 +58,13 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   if rec.audio {
     bail!("--audio is not implemented on windows yet");
   }
+  let _rec = tracing::info_span!("rec").entered();
   let target = rec.target();
 
   let mut capturer = yip_capture::new_for_platform()?;
   let outputs = capturer.ready_outputs();
   let output = resolve_monitor(&target, &outputs)?;
+  tracing::debug!(output = ?output.name, id = output.id, "resolved the target monitor");
 
   let mut stream = DuplicationStream::new(output.id)?;
   let (width, height) = stream.dimensions();
@@ -71,6 +73,13 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   }
 
   let fps = rec.fps.unwrap_or_else(|| stream.refresh_hz());
+  tracing::debug!(
+    fps,
+    from_flag = rec.fps.is_some(),
+    width,
+    height,
+    "frame rate"
+  );
   // fail fast on encoder availability before the countdown, so a cancelled
   // countdown leaves no file behind
   let codec = encoder::pick(rec.encoder, fps)?;

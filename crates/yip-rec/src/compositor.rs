@@ -33,7 +33,10 @@ pub(crate) trait CompositorInfo {
 /// `None` when it has no known ipc for these questions
 pub(crate) fn detect() -> Option<Box<dyn CompositorInfo>> {
   match HyprlandSource::from_env() {
-    Ok(Some(ipc)) => return Some(Box::new(Hyprland { ipc })),
+    Ok(Some(ipc)) => {
+      tracing::debug!("compositor introspection through hyprland ipc");
+      return Some(Box::new(Hyprland { ipc }));
+    }
     Ok(None) => {}
     Err(e) => {
       tracing::debug!("no compositor introspection: {e:#}");
@@ -41,7 +44,10 @@ pub(crate) fn detect() -> Option<Box<dyn CompositorInfo>> {
     }
   }
   match Kwin::connect() {
-    Ok(kwin) => Some(Box::new(kwin)),
+    Ok(kwin) => {
+      tracing::debug!("compositor introspection through KWin D-Bus");
+      Some(Box::new(kwin))
+    }
     Err(e) => {
       tracing::debug!("no compositor introspection: {e:#}");
       None
@@ -56,6 +62,7 @@ struct Hyprland {
 impl CompositorInfo for Hyprland {
   fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
     let (x, y) = self.ipc.cursor_pos()?;
+    tracing::debug!(x, y, "hyprland cursor position");
     outputs
       .iter()
       .find(|o| o.contains_logical(x, y))
@@ -101,6 +108,7 @@ impl CompositorInfo for Kwin {
   fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
     let name = zbus::block_on(self.proxy.active_output_name())
       .context("asking KWin for its active output")?;
+    tracing::debug!(name = %name, "KWin active output");
     outputs
       .iter()
       .find(|o| o.name.as_deref() == Some(name.as_str()))

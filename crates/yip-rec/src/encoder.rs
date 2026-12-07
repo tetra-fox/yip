@@ -122,20 +122,26 @@ fn select_inner(
     EncoderChoice::Auto => CANDIDATES.iter().collect(),
     _ => CANDIDATES.iter().filter(|c| c.choice == choice).collect(),
   };
+  let _probe = tracing::debug_span!("encoder_probe", ?choice, width, height, fps).entered();
   let mut failures: Vec<String> = Vec::new();
   for c in candidates {
     match probe(c, width, height, fps) {
       Ok(()) => {
-        if !failures.is_empty() {
-          tracing::debug!(skipped = failures.join("; "), "encoder probe");
-        }
+        tracing::debug!(codec = c.codec, pix_fmt = ?c.pix_fmt, "encoder selected");
         if choice == EncoderChoice::Auto && c.choice == EncoderChoice::Software {
           // x265 burns cpu, so a missing hardware encoder is made visible
           eprintln!("yip: hardware encoders unavailable, using software x265");
         }
         return Ok(c);
       }
-      Err(e) => failures.push(format!("{}: {e:#}", c.codec)),
+      Err(e) => {
+        tracing::debug!(
+          codec = c.codec,
+          error = format!("{e:#}"),
+          "encoder probe failed"
+        );
+        failures.push(format!("{}: {e:#}", c.codec));
+      }
     }
   }
   bail!("no encoder available: {}", failures.join("; "));
@@ -212,6 +218,7 @@ pub(crate) fn open(
     bail!("encoder dimensions must be even, got {width}x{height}");
   }
 
+  let _open = tracing::debug_span!("encoder_open", audio).entered();
   let c = select(choice, width, height, fps)?;
 
   let stdout_sentinel = path.as_os_str() == yip_render::output::STDOUT_SENTINEL;
@@ -235,7 +242,8 @@ pub(crate) fn open(
   enc.set_frame_rate(Some(ff::Rational(fps as i32, 1)));
   // a keyframe every 2 seconds keeps seeking usable without hurting
   // screen-content bitrate much
-  enc.set_gop(fps * 2);
+  let gop = fps * 2;
+  enc.set_gop(gop);
   if octx
     .format()
     .flags()
@@ -287,6 +295,14 @@ pub(crate) fn open(
       .context("creating RGBA color converter")?,
     )
   };
+  tracing::debug!(
+    codec = c.codec,
+    pix_fmt = ?c.pix_fmt,
+    gop,
+    convert = sws.is_some(),
+    fragmented = stdout_sentinel,
+    "encoder opened"
+  );
 
   Ok(Encoder {
     octx,
@@ -329,6 +345,12 @@ fn open_audio_track(octx: &mut ff::format::context::Output) -> Result<AudioTrack
   stream.set_time_base(time_base);
   let stream_index = stream.index();
   let frame_size = opened.frame_size() as usize;
+  tracing::debug!(
+    rate = crate::audio::RATE,
+    channels = crate::audio::CHANNELS,
+    frame_size,
+    "aac track opened"
+  );
   Ok(AudioTrack {
     enc: opened,
     stream_index,

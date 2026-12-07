@@ -78,6 +78,7 @@ mod wayland {
       }
       match self.stream.wait_ready(deadline)? {
         WaitOutcome::Ready(i) => {
+          tracing::trace!(buffer = i, "stream frame ready");
           // the ready frame's transform, read before arming the next one
           let transform = self.stream.transform();
           self.stream.arm(1 - i)?;
@@ -91,10 +92,14 @@ mod wayland {
           self.conv.convert(self.handles[i].try_clone()?)?;
           Ok(true)
         }
-        WaitOutcome::Deadline => Ok(false),
+        WaitOutcome::Deadline => {
+          tracing::trace!("no stream frame before the deadline");
+          Ok(false)
+        }
         WaitOutcome::Resized => {
           self.handles = self.stream.renegotiate()?;
-          tracing::info!(
+          // debug, since a resize animation renegotiates every animation frame
+          tracing::debug!(
             width = self.stream.width,
             height = self.stream.height,
             "source resized, letterboxing into the original canvas",

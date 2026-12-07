@@ -109,10 +109,12 @@ pub(crate) fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) 
   let end = *control
     .countdown_end
     .get_or_init(|| Instant::now() + Duration::from_secs(u64::from(secs)));
+  tracing::debug!(secs, "countdown started");
   let mut next_print = secs;
   loop {
     let now = Instant::now();
     if now >= end {
+      tracing::debug!("countdown finished");
       return Ok(());
     }
     let left = (end - now).as_secs_f64().ceil() as u32;
@@ -180,9 +182,17 @@ pub(crate) fn run_recording(
   let captured = AtomicU64::new(0);
   let encoder_done = AtomicBool::new(false);
   let audio_wanted = audio.is_some();
+  let session = tracing::info_span!(
+    "session",
+    width = params.width,
+    height = params.height,
+    fps = params.fps
+  );
+  let _session = session.enter();
 
   let (produced, finished) = thread::scope(|s| {
     let enc = s.spawn(|| {
+      let _session = session.enter();
       encode_loop(
         &params,
         frame_rx,
@@ -266,13 +276,17 @@ fn capture_produce(
     // producer on a static screen, where next_frame keeps timing out and
     // the pool and frame channel below are never touched
     if requested_end(control, hard_stop).is_some() || encoder_done.load(Ordering::Acquire) {
+      tracing::debug!("capture producer stopped");
       return Ok(());
     }
     if let Some(cap) = audio {
       loop {
         match cap.rx.try_recv() {
-          // fails only once the encoder thread is gone, its result says why
-          Ok(chunk) => _ = audio_tx.send(chunk),
+          Ok(chunk) => {
+            tracing::trace!(samples = chunk.samples.len(), "audio chunk forwarded");
+            // fails only once the encoder thread is gone, its result says why
+            _ = audio_tx.send(chunk);
+          }
           Err(TryRecvError::Empty) => break,
           Err(TryRecvError::Disconnected) => bail!("desktop audio capture stopped mid-recording"),
         }
@@ -287,16 +301,19 @@ fn capture_produce(
     // a free buffer to hand off. recv errors once the encoder exits and
     // drops the pool sender, which wakes a producer blocked here
     let Ok(mut buf) = pool_rx.recv() else {
+      tracing::debug!("capture producer stopped, encoder gone");
       return Ok(());
     };
     let rgba = source.rgba();
     buf.clear();
     buf.extend_from_slice(rgba);
     if frame_tx.send(buf).is_err() {
+      tracing::debug!("capture producer stopped, encoder gone");
       return Ok(());
     }
     // Relaxed: only read once, at finalize, after the threads join
-    captured.fetch_add(1, Ordering::Relaxed);
+    let index = captured.fetch_add(1, Ordering::Relaxed);
+    tracing::trace!(index, "frame captured");
   }
 }
 
@@ -333,11 +350,23 @@ fn encode_loop(
     }
   };
 
+  tracing::info!(
+    codec = enc.codec,
+    max_frames = params.max_frames,
+    "encoder started"
+  );
+
   let frame_dur = Duration::from_secs_f64(1.0 / f64::from(params.fps));
   // the instant video frame 0 stands for, and the origin audio lines up to
   let start = *control.recording_start.get_or_init(Instant::now);
   let mut audio_align = AudioAlign::new(start);
   let mut current: Option<Vec<u8>> = None;
+  // whether `current` arrived since the last encode, so the next one is new
+  let mut fresh = false;
+  // encodes of a frame already encoded: a static source or a slow capture
+  let mut repeated: u64 = 0;
+  // encodes beyond one per tick, made up for ticks the encoder missed
+  let mut caught_up: u64 = 0;
 
   // Ok(aborted) on every requested or natural end. an abort finalizes too,
   // so the file has a valid trailer for the moment before the unlink, and a
@@ -345,11 +374,13 @@ fn encode_loop(
   let loop_result = (|| -> Result<bool> {
     loop {
       if let Some(aborted) = requested_end(control, hard_stop) {
+        tracing::debug!(aborted, "stop requested");
         return Ok(aborted);
       }
       if let Some(max) = params.max_frames
         && enc.frames_pushed() >= max
       {
+        tracing::debug!(max, "frame limit reached");
         return Ok(false);
       }
       // nothing to encode or pace against before the first frame, so block
@@ -357,9 +388,14 @@ fn encode_loop(
       // dropping its sender ends the recording, its result says why
       if current.is_none() {
         match frame_rx.recv_timeout(frame_dur) {
-          Ok(buf) => current = Some(buf),
+          Ok(buf) => {
+            tracing::debug!("first frame received");
+            current = Some(buf);
+            fresh = true;
+          }
           Err(RecvTimeoutError::Timeout) => continue,
           Err(RecvTimeoutError::Disconnected) => {
+            tracing::debug!("capture producer ended before the first frame");
             return Ok(requested_end(control, hard_stop).unwrap_or(false));
           }
         }
@@ -370,13 +406,18 @@ fn encode_loop(
         match frame_rx.try_recv() {
           Ok(buf) => {
             if let Some(old) = current.replace(buf) {
+              if fresh {
+                tracing::trace!("newer frame replaced an unencoded one");
+              }
               pool_tx
                 .send(old)
                 .expect("pool_rx lives until the end of run_recording");
             }
+            fresh = true;
           }
           Err(TryRecvError::Empty) => break,
           Err(TryRecvError::Disconnected) => {
+            tracing::debug!("capture producer ended");
             return Ok(requested_end(control, hard_stop).unwrap_or(false));
           }
         }
@@ -391,7 +432,21 @@ fn encode_loop(
       if let Some(buf) = current.as_deref() {
         let due = (start.elapsed().as_secs_f64() * f64::from(params.fps)).floor() as i64 + 1;
         let due = params.max_frames.map_or(due, |max| due.min(max));
+        let behind = due - enc.frames_pushed();
+        if behind > 1 {
+          tracing::trace!(behind, "encoder catching up on missed ticks");
+          caught_up += (behind - 1) as u64;
+        }
         while enc.frames_pushed() < due {
+          tracing::trace!(
+            index = enc.frames_pushed(),
+            repeat = !fresh,
+            "frame encoded"
+          );
+          if !fresh {
+            repeated += 1;
+          }
+          fresh = false;
           enc.push_rgba(buf)?;
         }
       }
@@ -420,13 +475,20 @@ fn encode_loop(
 
   let frames = enc.frames_pushed();
   let codec = enc.codec;
+  tracing::info!(
+    frames,
+    repeated,
+    caught_up,
+    secs = frames as f64 / f64::from(params.fps),
+    "encoder stopped"
+  );
   let (stopped, aborted) = match loop_result {
     Ok(aborted) => (Ok(()), aborted),
     Err(e) => (Err(e), false),
   };
   Ok(Finished {
     stopped,
-    finalized: enc.finish(),
+    finalized: tracing::debug_span!("finalize").in_scope(|| enc.finish()),
     aborted,
     frames,
     codec,
@@ -527,12 +589,17 @@ impl AudioAlign {
     let frames = chunk.samples.len() / channels;
     match audio_lead(self.epoch, chunk.received, frames, RATE) {
       // the whole chunk predates the epoch. the next one may straddle it
-      Lead::Drop(n) if n >= frames => Ok(()),
+      Lead::Drop(n) if n >= frames => {
+        tracing::trace!(frames, "audio chunk predates video, dropped");
+        Ok(())
+      }
       Lead::Drop(n) => {
+        tracing::debug!(dropped = n, "audio aligned to video");
         self.aligned = true;
         enc.push_audio(&chunk.samples[n * channels..])
       }
       Lead::Pad(n) => {
+        tracing::debug!(padded = n, "audio aligned to video");
         self.aligned = true;
         enc.push_audio(&vec![0.0; n * channels])?;
         enc.push_audio(&chunk.samples)

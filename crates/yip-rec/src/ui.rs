@@ -147,10 +147,11 @@ impl UiHandle {
   }
 
   fn join(&mut self) {
-    if let Some(t) = self.thread.take() {
-      // a panic in the ui thread is discarded since chrome failure is
-      // never fatal
-      let _ = t.join();
+    // a panic in the ui thread only warns since chrome failure is never fatal
+    if let Some(t) = self.thread.take()
+      && t.join().is_err()
+    {
+      tracing::warn!("recording ui thread panicked");
     }
   }
 }
@@ -165,9 +166,16 @@ pub(crate) fn spawn(spec: UiSpec) -> UiHandle {
   let control = Arc::new(UiControl::new());
   let thread_control = control.clone();
   let overlay = matches!(spec.mode, UiMode::Fullscreen);
+  let mode = match spec.mode {
+    UiMode::Region { .. } => "region",
+    UiMode::Window { .. } => "window",
+    UiMode::Fullscreen => "fullscreen",
+  };
+  let span = tracing::debug_span!("chrome", mode);
   let thread = std::thread::Builder::new()
     .name("rec-ui".into())
     .spawn(move || {
+      let _chrome = span.entered();
       if let Err(e) = ui_thread(spec, thread_control) {
         tracing::warn!("recording ui unavailable: {e:#}");
       }
@@ -507,6 +515,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize)
   }
   layer.commit();
   state.layer = Some(layer);
+  tracing::debug!(output = ?state.spec.outputs[target].name, "chrome surface created");
   Ok(())
 }
 
@@ -574,8 +583,12 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   }
   // an error means the window closed or the compositor can't say. the chrome
   // stays where it was
-  let Ok(window) = desk.window_rect(handle) else {
-    return;
+  let window = match desk.window_rect(handle) {
+    Ok(window) => window,
+    Err(e) => {
+      tracing::trace!("no window geometry: {e:#}");
+      return;
+    }
   };
   // the surface re-homes when the window's center crosses monitors:
   // a layer surface binds to one output at creation, so following
@@ -594,6 +607,11 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
     && target != state.current_output
     && state.failed_home.is_none()
   {
+    tracing::debug!(
+      from = ?state.spec.outputs[state.current_output].name,
+      to = ?state.spec.outputs[target].name,
+      "window crossed outputs, re-homing the chrome"
+    );
     match rehome_surface(state, qh, target) {
       // geometry rebuilds on the new surface's configure. placement
       // happens on the next track tick
@@ -624,6 +642,7 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   let Some(vacated) = geom.follow(&rect, out) else {
     return;
   };
+  tracing::trace!(?rect, "chrome followed the window");
   // blank everything at its old spot on the next draw and repaint at
   // the new one. the input region moves with the panel
   state.clear_rects.extend(vacated);
@@ -799,6 +818,12 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let desk = matches!(spec.mode, UiMode::Window { .. })
     .then(crate::compositor::detect)
     .flatten();
+  tracing::debug!(
+    ?host,
+    viewporter = viewporter.is_some(),
+    follows_window = desk.is_some(),
+    "chrome connected"
+  );
   let current_output = spec.primary;
   let mut state = UiState {
     registry,
@@ -942,6 +967,7 @@ fn redraw(state: &mut UiState, phase: u8) -> bool {
     return false;
   }
   state.drawn = (phase, step);
+  tracing::trace!(phase, step, "chrome redraw");
   if let Err(e) = draw(state, phase) {
     tracing::warn!("drawing chrome: {e:#}");
   }
@@ -1182,19 +1208,21 @@ impl SeatHandler for UiState {
     match capability {
       Capability::Pointer if self.pointer.is_none() => {
         let cursor_surface = self.compositor.create_surface(qh);
-        if let Ok(p) = self.seat.get_pointer_with_theme(
+        match self.seat.get_pointer_with_theme(
           qh,
           &seat,
           self.shm.wl_shm(),
           cursor_surface,
           ThemeSpec::default(),
         ) {
-          self.pointer = Some(p);
+          Ok(p) => self.pointer = Some(p),
+          Err(e) => tracing::debug!("chrome has no pointer: {e}"),
         }
       }
       Capability::Keyboard if self.keyboard.is_none() => {
-        if let Ok(k) = self.seat.get_keyboard(qh, &seat, None) {
-          self.keyboard = Some(k);
+        match self.seat.get_keyboard(qh, &seat, None) {
+          Ok(k) => self.keyboard = Some(k),
+          Err(e) => tracing::debug!("chrome has no keyboard: {e}"),
         }
       }
       _ => {}
@@ -1249,6 +1277,7 @@ impl KeyboardHandler for UiState {
     event: KeyEvent,
   ) {
     if event.keysym == Keysym::Escape {
+      tracing::debug!(phase = self.phase(), "chrome escape pressed");
       self.request_cancel_or_stop();
     }
   }
@@ -1298,6 +1327,7 @@ impl PointerHandler for UiState {
       // events only arrive inside the input region (the panel).
       // positions convert to the module's physical space
       let phys = (ev.position.0 * scale, ev.position.1 * scale);
+      tracing::trace!(kind = ?ev.kind, x = phys.0, y = phys.1, "chrome pointer event");
       match ev.kind {
         PointerEventKind::Enter { .. } => {
           self.panel_pointer = Some(phys);
@@ -1319,8 +1349,10 @@ impl PointerHandler for UiState {
             continue;
           };
           if geom.stop.contains(phys.0, phys.1) && self.phase() == PHASE_RECORDING {
+            tracing::debug!("chrome stop button pressed");
             self.control.stop.store(true, Ordering::Release);
           } else if geom.abort.contains(phys.0, phys.1) {
+            tracing::debug!(phase = self.phase(), "chrome abort button pressed");
             self.request_abort();
           }
         }
@@ -1334,6 +1366,7 @@ impl LayerShellHandler for UiState {
   fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
     // the compositor took the surface away. recording continues without
     // chrome, and nothing draws to the dead surface
+    tracing::warn!("compositor closed the recording ui surface");
     drop_surface(self);
   }
   fn configure(
@@ -1353,6 +1386,15 @@ impl LayerShellHandler for UiState {
       self.current_output,
       logical,
       self.viewport.is_some(),
+    );
+    tracing::debug!(
+      logical_w = logical.0,
+      logical_h = logical.1,
+      scale = geom.scale,
+      buffer_scale = geom.buffer_scale,
+      exact = self.viewport.is_some(),
+      panel = ?geom.panel,
+      "chrome surface configured"
     );
     // set before the first attach, so no buffer is read at the wrong scale
     layer

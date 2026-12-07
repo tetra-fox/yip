@@ -182,11 +182,17 @@ impl<'cap> Video<'cap> {
     fps: u32,
   ) -> Result<(Self, Option<Screencast>)> {
     Ok(match feed {
-      Feed::Ext(stream) => (Self::Wayland(stream), None),
-      Feed::Pipewire(cast) => (
-        Self::Pipewire(PipewireFrameSource::connect(cast.node, warmed, fps)?),
-        Some(cast),
-      ),
+      Feed::Ext(stream) => {
+        tracing::debug!("video through an ext-image-copy-capture stream");
+        (Self::Wayland(stream), None)
+      }
+      Feed::Pipewire(cast) => {
+        tracing::debug!(node = cast.node, "video through a KWin screencast node");
+        (
+          Self::Pipewire(PipewireFrameSource::connect(cast.node, warmed, fps)?),
+          Some(cast),
+        )
+      }
     })
   }
 
@@ -327,10 +333,12 @@ fn pick_recording_area(
 }
 
 pub(crate) fn record(rec: &RecCli) -> Result<()> {
+  let _rec = tracing::info_span!("rec").entered();
   let target = rec.target();
   // TODO(linux): default fps to the wayland output's refresh rate like the
   // windows path does (DuplicationStream::refresh_hz). 60 until then
   let fps = rec.fps.unwrap_or(60);
+  tracing::debug!(fps, from_flag = rec.fps.is_some(), "frame rate");
   // fail fast on encoder availability before any capture setup or
   // countdown. the real open happens after the countdown, so a
   // cancelled countdown leaves no file behind
@@ -348,17 +356,29 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   }
   let setup = if let RecTarget::Picker(space) = &target {
     let toplevels = capturer.enumerate_toplevels();
+    tracing::debug!(
+      ?space,
+      toplevels = toplevels.len(),
+      "opening the recording picker"
+    );
     match pick_recording_area(&outputs, toplevels, &warmed, *space)? {
       None => bail!("selection cancelled, nothing written"),
-      Some(PickedArea::Region(output, crop)) => Setup::Output(output, Area::Whole, Some(crop)),
+      Some(PickedArea::Region(output, crop)) => {
+        tracing::debug!(output = ?output.name, ?crop, "picked a region");
+        Setup::Output(output, Area::Whole, Some(crop))
+      }
       Some(PickedArea::Window {
         handle,
         output,
         rect,
-      }) => Setup::Window(handle, output, rect),
+      }) => {
+        tracing::debug!(?handle, output = ?output.name, ?rect, "picked a window");
+        Setup::Window(handle, output, rect)
+      }
     }
   } else {
     let resolved = resolve_target(&target, &outputs)?;
+    tracing::debug!(output = ?resolved.output.name, "resolved the target output");
     Setup::Output(resolved.output, resolved.area, None)
   };
   let query = gpu::dmabuf_modifier_query(&warmed);
@@ -413,6 +433,15 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
     bail!("odd capture size {width}x{height}: H.265 4:2:0 needs even dimensions");
   }
+  let (source_w, source_h) = video.size();
+  tracing::debug!(
+    source_w,
+    source_h,
+    ?crop,
+    width,
+    height,
+    "recording geometry"
+  );
 
   session::announce(&output, width, height, fps, codec);
   session::install_stop_handler()?;

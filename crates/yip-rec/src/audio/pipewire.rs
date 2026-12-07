@@ -77,6 +77,7 @@ pub(super) fn start(tx: Sender<AudioChunk>) -> Result<Box<dyn AudioBackend>> {
     backend.stop();
     return Err(e);
   }
+  tracing::debug!(rate = RATE, channels = CHANNELS, "desktop audio streaming");
   Ok(Box::new(backend))
 }
 
@@ -135,11 +136,13 @@ fn capture_thread(
         let received = std::time::Instant::now();
         let datas = buffer.datas_mut();
         if datas.is_empty() {
+          tracing::trace!("audio buffer with no data, skipped");
           return;
         }
         let data = &mut datas[0];
         let n_bytes = data.chunk().size() as usize;
         if let Some(bytes) = data.data() {
+          tracing::trace!(bytes = n_bytes, "audio buffer received");
           let n = (n_bytes / 4).min(bytes.len() / 4);
           let samples: Vec<f32> = bytes[..n * 4]
             .as_chunks::<4>()
