@@ -33,11 +33,6 @@ impl Rect {
     }
   }
 
-  /// returns the min and max corners
-  pub const fn corners(&self) -> ((f64, f64), (f64, f64)) {
-    ((self.min_x, self.min_y), (self.max_x, self.max_y))
-  }
-
   pub const fn width(&self) -> f64 {
     self.max_x - self.min_x
   }
@@ -84,7 +79,7 @@ impl Rect {
 
   /// returns the smallest rect covering both
   #[must_use]
-  pub const fn union(&self, other: &Self) -> Self {
+  pub(crate) const fn union(&self, other: &Self) -> Self {
     Self {
       min_x: self.min_x.min(other.min_x),
       min_y: self.min_y.min(other.min_y),

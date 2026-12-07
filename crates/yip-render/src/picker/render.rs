@@ -12,9 +12,6 @@ use super::app::mark_window_dirty;
 use super::geom::{Modifiers, selection_corners};
 use crate::stitch::{StitchResources, upload_screenshots};
 
-/// pair of corners describing a selection rect in VD coords
-pub(super) type Corners = ((f64, f64), (f64, f64));
-
 /// slide time of the snap-mode rect to the next hovered target
 ///
 /// applies in window and display mode. ease-out-cubic
@@ -30,13 +27,13 @@ const FADE_DURATION: Duration = Duration::from_millis(250);
 /// live only in a snap mode (window or display) while the rect is
 /// mid-flight. cleared once it settles
 pub(super) struct Tween {
-  pub(super) start: Corners,
-  pub(super) end: Corners,
+  pub(super) start: Rect,
+  pub(super) end: Rect,
   pub(super) started: Instant,
 }
 
 impl Tween {
-  pub(super) fn at(&self, now: Instant) -> Corners {
+  pub(super) fn at(&self, now: Instant) -> Rect {
     let elapsed = now.duration_since(self.started);
     if elapsed >= TWEEN_DURATION {
       return self.end;
@@ -45,16 +42,12 @@ impl Tween {
     // ease-out-cubic
     let e = 1.0 - (1.0 - t).powi(3);
     let lerp = |a: f64, b: f64| a + (b - a) * e;
-    (
-      (
-        lerp(self.start.0.0, self.end.0.0),
-        lerp(self.start.0.1, self.end.0.1),
-      ),
-      (
-        lerp(self.start.1.0, self.end.1.0),
-        lerp(self.start.1.1, self.end.1.1),
-      ),
-    )
+    Rect {
+      min_x: lerp(self.start.min_x, self.end.min_x),
+      min_y: lerp(self.start.min_y, self.end.min_y),
+      max_x: lerp(self.start.max_x, self.end.max_x),
+      max_y: lerp(self.start.max_y, self.end.max_y),
+    }
   }
 
   pub(super) fn done(&self, now: Instant) -> bool {
@@ -163,12 +156,12 @@ pub(crate) struct PickerState {
   ///
   /// some selections want the pixels underneath unobstructed
   pub(super) hud_visible: bool,
-  /// corners last shown in a snap mode, where the next tween starts
+  /// rect last shown in a snap mode, where the next tween starts
   ///
   /// snap mode is window or display. the tween runs when the cursor moves
   /// to a new target. `None` in drag mode or before the first snap-mode
   /// frame
-  pub(super) last_window_corners: Option<Corners>,
+  pub(super) last_window_rect: Option<Rect>,
   /// active rect-slide animation, set only while a tween is in progress
   pub(super) tween: Option<Tween>,
   /// start of the open fade-in
@@ -250,30 +243,25 @@ pub(crate) enum PickerMode {
 }
 
 impl PickerState {
-  /// returns the corners of the active selection rect after modifiers
+  /// returns the active selection rect after modifiers
   ///
   /// applies the modifier-key constraints (1:1 / from-center). `None` when
   /// nothing should be highlighted (idle Drag mode, or no cursor position
   /// yet)
-  pub(super) fn current_corners(&self) -> Option<((f64, f64), (f64, f64))> {
+  pub(super) fn current_rect(&self) -> Option<Rect> {
     match self.mode {
       PickerMode::Drag => {
         let start = self.drag_start?;
         let cursor = self.cursor_vd?;
-        let corners = selection_corners(start, cursor, self.modifiers, self.drag_bounds());
+        let (a, b) = selection_corners(start, cursor, self.modifiers, self.drag_bounds());
+        let rect = Rect::from_corners(a, b);
         Some(match self.drag_clamp {
-          Some(c) => snap_even_physical(corners, c),
-          None => corners,
+          Some(c) => snap_even_physical(rect, c),
+          None => rect,
         })
       }
-      PickerMode::Window => {
-        let cursor = self.cursor_vd?;
-        Some(self.window_mode_rect_at(cursor)?.corners())
-      }
-      PickerMode::Display => {
-        let cursor = self.cursor_vd?;
-        Some(self.display_rect_at(cursor)?.corners())
-      }
+      PickerMode::Window => self.window_mode_rect_at(self.cursor_vd?),
+      PickerMode::Display => self.display_rect_at(self.cursor_vd?),
     }
   }
 
@@ -357,17 +345,14 @@ impl PickerState {
 ///
 /// H.265 4:2:0 encodes even sizes only, and the picker shows what will
 /// encode. shrinks toward the min corner so the rect never leaves the monitor
-fn snap_even_physical(corners: Corners, c: DragClamp) -> Corners {
-  let r = Rect::from_corners(corners.0, corners.1);
+fn snap_even_physical(r: Rect, c: DragClamp) -> Rect {
   let w_even = (r.width() * c.rx).floor() as u64 & !1;
   let h_even = (r.height() * c.ry).floor() as u64 & !1;
-  (
-    (r.min_x, r.min_y),
-    (
-      r.min_x + w_even as f64 / c.rx,
-      r.min_y + h_even as f64 / c.ry,
-    ),
-  )
+  Rect {
+    max_x: r.min_x + w_even as f64 / c.rx,
+    max_y: r.min_y + h_even as f64 / c.ry,
+    ..r
+  }
 }
 
 pub(crate) struct WindowState {
@@ -942,7 +927,7 @@ pub(crate) fn create_picker_state(
     window_mode_hint_shown: false,
     cursor_warp: None,
     magnifier_viewport_pixels: DEFAULT_MAGNIFIER_VIEWPORT,
-    last_window_corners: None,
+    last_window_rect: None,
     tween: None,
     fade_start: None,
     dirty: Vec::new(),

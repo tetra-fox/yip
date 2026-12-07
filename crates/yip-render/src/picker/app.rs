@@ -3,8 +3,8 @@ use yip_capture::{OutputCapture, Rect};
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
-  Corners, DragClamp, MAGNIFIER_REGION_PAD, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT,
-  PickerMode, PickerState, Tween, Uniforms, surface_pixel_size,
+  DragClamp, MAGNIFIER_REGION_PAD, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode,
+  PickerState, Tween, Uniforms, surface_pixel_size,
 };
 use crate::stitch::{ensure_alloc_fits, intended_output};
 
@@ -90,7 +90,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       button: PickerButton::Left,
       pressed: false,
     } => {
-      // window mode's hover-rect makes `current_corners` return Some
+      // window mode's hover-rect makes `current_rect` return Some
       // even without a press. gate capture on drag_start so a stray
       // release can't fire one
       if state.drag_start.is_none() {
@@ -107,9 +107,8 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       } else {
         None
       };
-      match state.current_corners() {
-        Some((a, b)) => {
-          let rect = Rect::from_corners(a, b);
+      match state.current_rect() {
+        Some(rect) => {
           if rect.width() < MIN_DRAG_LOGICAL_PX || rect.height() < MIN_DRAG_LOGICAL_PX {
             state.drag_start = None;
             invalidate(state);
@@ -220,19 +219,19 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
 ///
 /// in window and display mode it returns the eased rect, starting or
 /// rebasing a tween as the target moves. in drag mode it passes
-/// `current_corners` through and clears any leftover tween
-fn animated_corners(state: &mut PickerState) -> Option<Corners> {
-  let target = state.current_corners();
+/// `current_rect` through and clears any leftover tween
+fn animated_rect(state: &mut PickerState) -> Option<Rect> {
+  let target = state.current_rect();
   if state.mode == PickerMode::Drag {
     // clear any in-flight tween and reset last-shown, so re-entering a
     // snap mode starts fresh on the first hovered rect
     state.tween = None;
-    state.last_window_corners = None;
+    state.last_window_rect = None;
     return target;
   }
   let Some(target) = target else {
     state.tween = None;
-    state.last_window_corners = None;
+    state.last_window_rect = None;
     return None;
   };
   let now = std::time::Instant::now();
@@ -257,7 +256,7 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
       });
       from
     }
-    None => match state.last_window_corners {
+    None => match state.last_window_rect {
       Some(last) if last != target => {
         state.tween = Some(Tween {
           start: last,
@@ -269,7 +268,7 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
       _ => target,
     },
   };
-  state.last_window_corners = Some(display);
+  state.last_window_rect = Some(display);
   Some(display)
 }
 
@@ -312,7 +311,7 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
   {
     return;
   }
-  let corners = animated_corners(state);
+  let sel_rect = animated_rect(state);
   let cursor_vd = state.cursor_vd;
   let magnifier_viewport = state.magnifier_viewport_pixels;
   let fade = state.fade_value();
@@ -323,7 +322,7 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
     win.stale = false;
     let pixel_size = surface_pixel_size(&win.config);
     let placement = &state.placements[win.placement_index];
-    let sel = corners.and_then(|(a, b)| local_uv_for_selection(a, b, placement));
+    let sel = sel_rect.and_then(|r| local_uv_for_selection(r, placement));
 
     let mut uniforms = Uniforms::empty(pixel_size, state.freeze);
     uniforms.fade = fade;
@@ -346,7 +345,7 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
       };
       if let Some(lines) = tooltip_lines(
         cv,
-        corners,
+        sel_rect,
         placement,
         &state.placements,
         state.tooltip_space,
@@ -388,7 +387,7 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
 /// the tooltip shows on the monitor whose logical rect contains the cursor
 fn tooltip_lines(
   cursor_vd: (f64, f64),
-  corners: Option<((f64, f64), (f64, f64))>,
+  sel: Option<Rect>,
   placement: &OutputCapture,
   all_placements: &[OutputCapture],
   tooltip_space: yip_capture::CoordinateSpace,
@@ -411,8 +410,7 @@ fn tooltip_lines(
     (cursor_vd.0 * coord_scale).round() as i64,
     (cursor_vd.1 * coord_scale).round() as i64,
   )];
-  lines.extend(corners.map(|(a, b)| {
-    let sel = Rect::from_corners(a, b);
+  lines.extend(sel.map(|sel| {
     let size_scale = match tooltip_space {
       yip_capture::CoordinateSpace::Logical => 1.0,
       yip_capture::CoordinateSpace::Physical => all_placements

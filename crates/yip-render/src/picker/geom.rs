@@ -92,11 +92,9 @@ pub(crate) fn selection_corners(
 }
 
 pub(super) fn local_uv_for_selection(
-  corner_a: (f64, f64),
-  corner_b: (f64, f64),
+  sel: Rect,
   placement: &OutputCapture,
 ) -> Option<LocalSelection> {
-  let sel = Rect::from_corners(corner_a, corner_b);
   let mon = placement.logical_rect();
   let part = sel.intersect(&mon)?;
 
@@ -252,7 +250,8 @@ mod tests {
   #[test]
   fn local_uv_fully_inside_monitor_all_edges() {
     let mon = OutputCapture::for_test(100, 100, 1920, 1080, 1.0);
-    let sel = local_uv_for_selection((200.0, 200.0), (500.0, 500.0), &mon).unwrap();
+    let sel =
+      local_uv_for_selection(Rect::from_corners((200.0, 200.0), (500.0, 500.0)), &mon).unwrap();
     // every side of the selection lies inside the monitor's rect, so
     // every edge bit is set
     assert_eq!(sel.edges_mask, 0b1111);
@@ -264,7 +263,8 @@ mod tests {
   fn local_uv_clipped_left_loses_left_edge() {
     let mon = OutputCapture::for_test(100, 100, 1920, 1080, 1.0);
     // sel starts to the left of the monitor, so its left edge is a monitor seam
-    let sel = local_uv_for_selection((-100.0, 200.0), (500.0, 500.0), &mon).unwrap();
+    let sel =
+      local_uv_for_selection(Rect::from_corners((-100.0, 200.0), (500.0, 500.0)), &mon).unwrap();
     assert_eq!(sel.edges_mask, 0b1110);
     assert_eq!(sel.min_uv.0, 0.0);
   }
@@ -272,7 +272,8 @@ mod tests {
   #[test]
   fn local_uv_clipped_right_loses_right_edge() {
     let mon = OutputCapture::for_test(100, 100, 1920, 1080, 1.0);
-    let sel = local_uv_for_selection((200.0, 200.0), (3000.0, 500.0), &mon).unwrap();
+    let sel =
+      local_uv_for_selection(Rect::from_corners((200.0, 200.0), (3000.0, 500.0)), &mon).unwrap();
     assert_eq!(sel.edges_mask, 0b1101);
     assert_eq!(sel.max_uv.0, 1.0);
   }
@@ -280,7 +281,8 @@ mod tests {
   #[test]
   fn local_uv_clipped_top_loses_top_edge() {
     let mon = OutputCapture::for_test(100, 100, 1920, 1080, 1.0);
-    let sel = local_uv_for_selection((200.0, -100.0), (500.0, 500.0), &mon).unwrap();
+    let sel =
+      local_uv_for_selection(Rect::from_corners((200.0, -100.0), (500.0, 500.0)), &mon).unwrap();
     assert_eq!(sel.edges_mask, 0b1011);
     assert_eq!(sel.min_uv.1, 0.0);
   }
@@ -288,7 +290,8 @@ mod tests {
   #[test]
   fn local_uv_clipped_bottom_loses_bottom_edge() {
     let mon = OutputCapture::for_test(100, 100, 1920, 1080, 1.0);
-    let sel = local_uv_for_selection((200.0, 200.0), (500.0, 2000.0), &mon).unwrap();
+    let sel =
+      local_uv_for_selection(Rect::from_corners((200.0, 200.0), (500.0, 2000.0)), &mon).unwrap();
     assert_eq!(sel.edges_mask, 0b0111);
     assert_eq!(sel.max_uv.1, 1.0);
   }
@@ -296,13 +299,18 @@ mod tests {
   #[test]
   fn local_uv_outside_monitor_returns_none() {
     let mon = OutputCapture::for_test(0, 0, 1920, 1080, 1.0);
-    assert!(local_uv_for_selection((-500.0, -500.0), (-100.0, -100.0), &mon).is_none());
+    assert!(
+      local_uv_for_selection(Rect::from_corners((-500.0, -500.0), (-100.0, -100.0)), &mon)
+        .is_none()
+    );
   }
 
   #[test]
   fn local_uv_touching_edge_returns_none() {
     // sel's right edge exactly meets monitor's left edge, zero overlap area
     let mon = OutputCapture::for_test(0, 0, 1920, 1080, 1.0);
-    assert!(local_uv_for_selection((-500.0, 200.0), (0.0, 500.0), &mon).is_none());
+    assert!(
+      local_uv_for_selection(Rect::from_corners((-500.0, 200.0), (0.0, 500.0)), &mon).is_none()
+    );
   }
 }
