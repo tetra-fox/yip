@@ -202,7 +202,7 @@ pub(crate) fn run(
       .and_then(|src| match src.list() {
         Ok(t) => Some(t),
         Err(e) => {
-          tracing::warn!("toplevel enumeration failed: {e}");
+          tracing::warn!("listing windows: {e:#}");
           None
         }
       })
@@ -220,13 +220,11 @@ pub(crate) fn run(
 
   let registry = RegistryState::new(&globals);
   let output = OutputState::new(&globals, &qh);
-  let compositor =
-    CompositorState::bind(&globals, &qh).map_err(|e| anyhow!("binding wl_compositor: {e}"))?;
+  let compositor = CompositorState::bind(&globals, &qh).context("binding wl_compositor")?;
   let seat = SeatState::new(&globals, &qh);
-  let shm = Shm::bind(&globals, &qh).map_err(|e| anyhow!("binding wl_shm: {e}"))?;
-  let layer_shell = LayerShell::bind(&globals, &qh).map_err(|e| {
-    anyhow!("binding zwlr_layer_shell_v1 (compositor doesn't support layer-shell?): {e}")
-  })?;
+  let shm = Shm::bind(&globals, &qh).context("binding wl_shm")?;
+  let layer_shell = LayerShell::bind(&globals, &qh)
+    .context("binding zwlr_layer_shell_v1, which the picker needs")?;
   let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
   let fractional_mgr: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
   let virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
