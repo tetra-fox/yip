@@ -387,21 +387,12 @@ impl Geom {
   }
 }
 
-/// create the chrome surface on `state.current_output`, tearing down
-/// any previous one (window-follow re-homing across monitors). the new
+/// create the chrome surface on output `target` and home the chrome
+/// there, replacing any previous surface (window-follow re-homing across
+/// monitors). on error the previous surface stays as it was. the new
 /// surface has no geometry until its configure arrives
-fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> {
-  if let Some(old) = state.layer.take() {
-    drop(old);
-  }
-  state.viewport = None;
-  state.geom = None;
-  state.buffer = None;
-  state.drawn = (u8::MAX, u32::MAX);
-  state.clear_rects.clear();
-  state.frame_requested = false;
-
-  let name = state.spec.outputs[state.current_output]
+fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize) -> Result<()> {
+  let name = state.spec.outputs[target]
     .name
     .as_deref()
     .context("the output has no name to find its wl_output by")?;
@@ -410,6 +401,18 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
     .outputs()
     .find(|o| state.output.info(o).and_then(|i| i.name).as_deref() == Some(name))
     .with_context(|| format!("no wl_output named {name:?}"))?;
+  // input region set to the panel's rect after geometry lands. empty
+  // until then so nothing is intercepted
+  let empty = Region::new(&state.compositor)?;
+
+  drop_surface(state);
+  state.geom = None;
+  // the server may still read it until it repaints without the old surface
+  state.retired.extend(state.buffer.take());
+  state.drawn = (u8::MAX, u32::MAX);
+  state.clear_rects.clear();
+  state.frame_requested = false;
+  state.current_output = target;
 
   let is_region = matches!(
     state.spec.mode,
@@ -435,9 +438,6 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
   } else {
     KeyboardInteractivity::None
   });
-  // input region set to the panel's rect after geometry lands; empty
-  // until then so nothing is intercepted
-  let empty = Region::new(&state.compositor)?;
   layer.wl_surface().set_input_region(Some(empty.wl_region()));
   if let Some(vp) = &state.viewporter {
     // exact-physical path: buffer at the output's native resolution,
@@ -447,6 +447,15 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
   layer.commit();
   state.layer = Some(layer);
   Ok(())
+}
+
+/// destroy the chrome surface. a dropped wayland-client proxy sends no
+/// destroy request, and the viewport goes before the surface it scales
+fn drop_surface(state: &mut UiState) {
+  if let Some(vp) = state.viewport.take() {
+    vp.destroy();
+  }
+  state.layer = None;
 }
 
 /// clicks outside the panel fall through to the desktop; the panel
@@ -516,16 +525,24 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
     .outputs
     .iter()
     .position(|o| o.contains_logical(cx, cy));
+  if target != state.failed_home {
+    state.failed_home = None;
+  }
   if let Some(target) = target
     && target != state.current_output
+    && state.failed_home.is_none()
   {
-    state.current_output = target;
-    if let Err(e) = rehome_surface(state, qh) {
-      tracing::warn!("moving chrome to another output: {e:#}");
+    match rehome_surface(state, qh, target) {
+      // geometry rebuilds on the new surface's configure. placement
+      // happens on the next track tick
+      Ok(()) => return,
+      // the chrome keeps following from the output it is on, where the
+      // panel clamps on-screen and stays usable
+      Err(e) => {
+        tracing::warn!("moving chrome to another output: {e:#}");
+        state.failed_home = Some(target);
+      }
     }
-    // geometry rebuilds on the new surface's configure; placement
-    // happens on the next track tick
-    return;
   }
   let Some(geom) = state.geom.as_mut() else {
     return;
@@ -610,6 +627,9 @@ struct UiState {
   last_track_poll: Option<Instant>,
   /// index into spec.outputs of the surface's current home
   current_output: usize,
+  /// the output a re-home failed for. not retried while the window
+  /// stays on it, so a failure warns once per crossing
+  failed_home: Option<usize>,
   viewporter: Option<WpViewporter>,
   /// read once from this connection's registry. a re-home creates the
   /// surface again and asks it again
@@ -703,6 +723,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     needs_commit: false,
     last_track_poll: None,
     current_output,
+    failed_home: None,
     viewporter: None,
     host,
     desk,
@@ -713,7 +734,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   event_queue.roundtrip(&mut state)?;
 
   state.viewporter = viewporter;
-  rehome_surface(&mut state, &qh)?;
+  rehome_surface(&mut state, &qh, current_output)?;
 
   // pump until the first configure builds geometry, then draw
   let deadline = Instant::now() + Duration::from_secs(2);
