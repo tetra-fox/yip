@@ -93,7 +93,8 @@ pub struct RecCli {
 
   /// frames per second (constant frame rate)
   ///
-  /// defaults to the recorded display's refresh rate. output PTS is synthetic
+  /// defaults to 60 on linux and to the recorded display's refresh rate on
+  /// windows. output PTS is synthetic
   /// from the frame index; when the source delivers no new frame for a tick
   /// the previous frame repeats, which hardware encoders compress to near-zero
   /// bitrate
