@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use smithay_client_toolkit::{
   compositor::{CompositorHandler, CompositorState, Region},
   delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
@@ -803,21 +803,20 @@ fn dispatch_within(
 }
 
 fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
-  let conn = Connection::connect_to_env().context("wayland connect")?;
-  let (globals, mut event_queue) = registry_queue_init::<UiState>(&conn)?;
+  let conn = Connection::connect_to_env().context("connecting to wayland")?;
+  let (globals, mut event_queue) =
+    registry_queue_init::<UiState>(&conn).context("listing wayland globals")?;
   let qh: QueueHandle<UiState> = event_queue.handle();
 
   let registry = RegistryState::new(&globals);
   let output = OutputState::new(&globals, &qh);
-  let compositor =
-    CompositorState::bind(&globals, &qh).map_err(|e| anyhow!("wl_compositor: {e}"))?;
+  let compositor = CompositorState::bind(&globals, &qh).context("binding wl_compositor")?;
   let seat = SeatState::new(&globals, &qh);
-  let shm = Shm::bind(&globals, &qh).map_err(|e| anyhow!("wl_shm: {e}"))?;
-  let layer_shell =
-    LayerShell::bind(&globals, &qh).map_err(|e| anyhow!("zwlr_layer_shell_v1: {e}"))?;
+  let shm = Shm::bind(&globals, &qh).context("binding wl_shm")?;
+  let layer_shell = LayerShell::bind(&globals, &qh).context("binding zwlr_layer_shell_v1")?;
   let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
   let host = Host::detect(&globals);
-  let pool = SlotPool::new(4096, &shm).context("shm pool")?;
+  let pool = SlotPool::new(4096, &shm).context("creating the shm pool")?;
 
   // only window mode asks, and detecting can cost a D-Bus round trip
   let desk = matches!(spec.mode, UiMode::Window { .. })
@@ -890,7 +889,7 @@ fn show(
     }
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
-      anyhow::bail!("layer surface never configured");
+      anyhow::bail!("the compositor never configured the chrome surface");
     }
     dispatch_within(event_queue, state, left)?;
   }
@@ -962,13 +961,13 @@ fn redraw(state: &mut UiState, phase: u8) -> bool {
   }
   state.drawn = (phase, step);
   if let Err(e) = draw(state, phase) {
-    tracing::warn!("ui draw failed: {e:#}");
+    tracing::warn!("drawing chrome: {e:#}");
   }
   true
 }
 
 fn draw(state: &mut UiState, phase: u8) -> Result<()> {
-  let geom = state.geom.as_ref().expect("checked by redraw");
+  let geom = state.geom.as_ref().expect("geometry is built");
   let ratio = geom.ratio;
   let out = &state.spec.outputs[state.current_output];
   let (bw, bh) = (
@@ -992,7 +991,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     let (new_buf, _) = state
       .pool
       .create_buffer(bw, bh, stride, wl_shm::Format::Argb8888)
-      .map_err(|e| anyhow!("create_buffer: {e}"))?;
+      .context("creating the chrome buffer")?;
     if let Some(old) = state.buffer.replace(new_buf) {
       state.retired.push(old);
     }
@@ -1009,8 +1008,8 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     panel_pointer,
     ..
   } = state;
-  let geom = geom.as_ref().expect("checked by redraw");
-  let buffer = buffer.as_ref().expect("just ensured");
+  let geom = geom.as_ref().expect("geometry is built");
+  let buffer = buffer.as_ref().expect("a buffer is attached");
   let canvas = buffer
     .canvas(pool)
     .context("buffer canvas unavailable after release check")?;
@@ -1168,11 +1167,11 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     }
   }
 
-  let layer = layer.as_ref().expect("checked by redraw");
+  let layer = layer.as_ref().expect("the surface exists");
   let surface = layer.wl_surface();
   buffer
     .attach_to(surface)
-    .map_err(|e| anyhow!("attach: {e}"))?;
+    .context("attaching the chrome buffer")?;
   // a fresh buffer is zero-filled and then drawn whole, so it differs from
   // what the surface showed only in the rects this draw touched
   if repaint_all {
