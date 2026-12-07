@@ -56,7 +56,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-hyprland = { version = "1", features = ["client"] }
 # kwin's zkde_screencast_unstable_v1, which hands recording a pipewire node on
 # compositors without ext-image-copy-capture
-wayland-protocols-plasma = { version = "0.3", features = ["client"], optional = true }
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 smithay-client-toolkit = "0.20"
 memmap2 = "0.9"
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
@@ -105,7 +105,7 @@ windows = { version = "0.62", features = [
 
 [features]
 default = ["rec"]
-rec = ["dep:ffmpeg-the-third", "dep:pipewire", "dep:wayland-protocols-plasma"]
+rec = ["dep:ffmpeg-the-third", "dep:pipewire"]
 # static-link ffmpeg into the binary for portable release builds. implies
 # rec so the ffmpeg dep is present to forward its own `static` feature to.
 ffmpeg-static = ["rec", "ffmpeg-the-third/static"]
