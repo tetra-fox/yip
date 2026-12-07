@@ -174,15 +174,12 @@ extern "C" fn shutdown_signal_handler(_: libc::c_int) {
 /// device and instance were dropped first
 #[cfg(unix)]
 fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
-  use anyhow::anyhow;
+  use anyhow::Context;
   let mut fds = [0i32; 2];
   // SAFETY: `pipe2` with a valid array pointer
   let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
   if r != 0 {
-    return Err(anyhow!(
-      "pipe2 for shutdown signal: {}",
-      std::io::Error::last_os_error()
-    ));
+    return Err(std::io::Error::last_os_error()).context("creating the shutdown signal pipe");
   }
   let [read_fd, write_fd] = fds;
   SIGNAL_WRITE_FD.store(write_fd, Ordering::Release);

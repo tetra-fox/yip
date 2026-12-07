@@ -87,7 +87,7 @@ fn bind(dir: &Path) -> Result<Listener> {
     }
     _ => {}
   }
-  let socket = UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
+  let socket = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
   Ok(Listener {
     socket,
     _lock: lock,

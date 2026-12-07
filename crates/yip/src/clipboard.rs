@@ -21,15 +21,15 @@ pub(crate) fn copy(picture: &Picture) -> Result<()> {
   }
   #[cfg(not(target_os = "linux"))]
   {
-    let mut clipboard =
-      arboard::Clipboard::new().map_err(|e| anyhow::anyhow!("clipboard init: {e}"))?;
+    use anyhow::Context;
+    let mut clipboard = arboard::Clipboard::new().context("initializing the clipboard")?;
     clipboard
       .set_image(arboard::ImageData {
         width: picture.width as usize,
         height: picture.height as usize,
         bytes: picture.rgba.as_slice().into(),
       })
-      .map_err(|e| anyhow::anyhow!("clipboard set_image: {e}"))?;
+      .context("setting the clipboard image")?;
     Ok(())
   }
 }
@@ -135,16 +135,14 @@ pub(crate) fn serve() -> Result<()> {
       Source::Bytes(png.into_boxed_slice()),
       MimeType::Specific(String::from("image/png")),
     )
-    .map_err(|e| anyhow!("clipboard prepare: {e}"))?;
+    .context("preparing the clipboard copy")?;
   // the selection request is queued; serve()'s first dispatch flushes
   // it. signaling here leaves the same hair-width handoff wl-copy's
   // fork does, after the expensive part (the encode) is already done
   let mut stdout = std::io::stdout();
   stdout.write_all(b"r")?;
   stdout.flush()?;
-  prepared
-    .serve()
-    .map_err(|e| anyhow!("clipboard serve: {e}"))?;
+  prepared.serve().context("serving the clipboard")?;
   Ok(())
 }
 

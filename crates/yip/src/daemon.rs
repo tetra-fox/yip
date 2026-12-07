@@ -6,7 +6,7 @@
 
 use std::io::{Read, Write};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use postcard_schema::Schema;
 use postcard_schema::key::Key;
 use serde::{Deserialize, Serialize};
@@ -101,14 +101,12 @@ pub(crate) fn write_request<W: Write>(stream: &mut W, msg: &ClientMessage) -> Re
 pub(crate) fn read_request<R: Read>(stream: &mut R) -> Result<Incoming> {
   let frame = read_frame(stream)?;
   let ((version, layout), body): ((&str, [u8; 8]), &[u8]) =
-    postcard::take_from_bytes(&frame).map_err(|e| anyhow!("decode header: {e}"))?;
+    postcard::take_from_bytes(&frame).context("decoding the request header")?;
   let msg = postcard::from_bytes::<ClientMessage>(body);
   if layout != LAYOUT && !matches!(msg, Ok(ClientMessage::Shutdown)) {
     return Ok(Incoming::OtherBuild(version.to_owned()));
   }
-  msg
-    .map(Incoming::Message)
-    .map_err(|e| anyhow!("decode: {e}"))
+  msg.map(Incoming::Message).context("decoding the request")
 }
 
 /// the reply to a request from [`Incoming::OtherBuild`]
@@ -120,7 +118,7 @@ pub(crate) fn other_build_message(client_version: &str) -> String {
 }
 
 fn write_msg<W: Write, T: Serialize>(stream: &mut W, value: &T) -> Result<()> {
-  let bytes = postcard::to_allocvec(value).map_err(|e| anyhow!("encode: {e}"))?;
+  let bytes = postcard::to_allocvec(value).context("encoding the message")?;
   let len = u32::try_from(bytes.len()).context("message too large for u32 length prefix")?;
   stream.write_all(&len.to_le_bytes())?;
   stream.write_all(&bytes)?;
@@ -183,7 +181,7 @@ pub(crate) fn read_response<R: Read, W: Write>(
   }
   let mut stderr_buf = vec![0u8; stderr_len];
   stream.read_exact(&mut stderr_buf)?;
-  let stderr = String::from_utf8(stderr_buf).map_err(|e| anyhow!("stderr utf-8: {e}"))?;
+  let stderr = String::from_utf8(stderr_buf).context("decoding stderr as utf-8")?;
   stream.read_exact(&mut u32_buf)?;
   let stdout_len = u32::from_le_bytes(u32_buf) as usize;
   // 256MB covers a 7K-wide selection at worst-case encode size; bigger

@@ -25,7 +25,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// register the daemon to start at logon and, unless one is already running,
 /// start it now
 pub(crate) fn install() -> Result<()> {
-  let exe = std::env::current_exe().context("locate the yip executable")?;
+  let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
   // the logon entry runs the server loop directly; explorer can't pass
   // CREATE_NO_WINDOW, so --hidden hides the console it gets
   let command = format!("\"{}\" daemon serve --hidden", exe.display());
@@ -45,7 +45,7 @@ pub(crate) fn install() -> Result<()> {
     )
   };
   if status != ERROR_SUCCESS {
-    bail!("write autostart registry value (error {})", status.0);
+    bail!("writing the autostart registry value: error {}", status.0);
   }
 
   let started = super::transport::connect().is_err();
@@ -67,14 +67,14 @@ pub(crate) fn install() -> Result<()> {
 /// spawn the daemon server as a hidden background process (no console
 /// window). shared by `yip daemon start` and `install`
 pub(super) fn spawn_daemon() -> Result<()> {
-  let exe = std::env::current_exe().context("locate the yip executable")?;
+  let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
   // SAFETY of the flag: CREATE_NO_WINDOW is a documented creation flag
   std::process::Command::new(&exe)
     .arg("daemon")
     .arg("serve")
     .creation_flags(CREATE_NO_WINDOW)
     .spawn()
-    .context("start the daemon")?;
+    .context("starting the daemon")?;
   Ok(())
 }
 
@@ -86,7 +86,7 @@ pub(crate) fn uninstall() -> Result<()> {
   let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, PCWSTR(name.as_ptr())) };
   // absent value: already uninstalled, treat as success
   if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
-    bail!("remove autostart registry value (error {})", status.0);
+    bail!("removing the autostart registry value: error {}", status.0);
   }
   eprintln!(
     "{NAME}: autostart disabled. a running daemon keeps running until `{NAME} daemon stop`"
