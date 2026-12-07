@@ -1,9 +1,11 @@
-//! optional cursor compositing for screenshots. DXGI Desktop Duplication
-//! omits the OS cursor, so with `--cursor` we draw the current cursor onto
-//! the monitor it sits over. GetCursorInfo gives the live position + handle,
-//! which is reliable for a single grab (unlike the frame-tied DDA pointer
-//! info), and DrawIconEx renders every cursor format (monochrome, color,
-//! masked) alpha-blended over the captured pixels
+//! cursor compositing for screenshots
+//!
+//! optional. DXGI Desktop Duplication omits the OS cursor, so with `--cursor`
+//! the current cursor is drawn onto the monitor it sits over. GetCursorInfo
+//! gives the live position + handle, which is reliable for a single grab
+//! (unlike the frame-tied DDA pointer info), and DrawIconEx renders every
+//! cursor format (monochrome, color, masked) alpha-blended over the captured
+//! pixels
 
 use windows::Win32::Graphics::Gdi::{
   BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -16,7 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::OutputInfo;
 use crate::Picture;
 
-/// draw the OS cursor into `pic` if it sits over the monitor `info` describes.
+/// draws the OS cursor into `pic` when it sits over `info`'s monitor
+///
 /// no-op when the cursor is hidden or over another monitor. windows keeps
 /// logical == physical (per-monitor-v2 dpi), so the monitor origin is
 /// `logical_x/y` and one capture-buffer pixel is one virtual-desktop pixel

@@ -1,6 +1,8 @@
-//! monitor enumeration. `EnumDisplayMonitors` -> one `OutputInfo` per
-//! `HMONITOR`, with the rect from `GetMonitorInfoW`, the native pixel size
-//! from the display's `DEVMODE`, and per-monitor dpi for the log line.
+//! monitor enumeration
+//!
+//! `EnumDisplayMonitors` -> one `OutputInfo` per `HMONITOR`, with the rect from
+//! `GetMonitorInfoW`, the native pixel size from the display's `DEVMODE`, and
+//! per-monitor dpi for the log line.
 //!
 //! coordinate model, pending verification on real mixed-dpi hardware: under
 //! per-monitor-v2 awareness the monitor rect is expected to be in physical
@@ -19,8 +21,9 @@ use windows::core::{BOOL, PCWSTR};
 
 use crate::OutputInfo;
 
-/// per-monitor facts gathered in the enum callback before projecting to the
-/// neutral `OutputInfo`
+/// per-monitor facts gathered in the enum callback
+///
+/// projected to the neutral `OutputInfo` afterwards
 struct RawMonitor {
   /// HMONITOR pointer as an address, stable per session and opaque
   id: u64,
@@ -119,9 +122,10 @@ unsafe extern "system" fn monitor_enum_proc(
   BOOL(1)
 }
 
-/// native pixel resolution from the display's current mode. authoritative
-/// for physical size regardless of dpi awareness. `None` if the query fails
-/// (caller falls back to the rect size)
+/// reads the display's native pixel size from its current mode
+///
+/// authoritative for physical size regardless of dpi awareness. `None` if the
+/// query fails (caller falls back to the rect size)
 fn native_mode(device: &[u16; 32]) -> Option<(u32, u32)> {
   let mut dm = DEVMODEW {
     dmSize: size_of::<DEVMODEW>() as u16,

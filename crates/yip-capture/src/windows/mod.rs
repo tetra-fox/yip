@@ -1,8 +1,10 @@
-//! windows capture backend. `ready_outputs` enumerates monitors through the
-//! win32 GDI + HiDPI apis. `capture_outputs` grabs whole monitors via DXGI
-//! desktop duplication (shm only). `capture_toplevel` grabs a single window
-//! via PrintWindow. `start_background_capture` prefetches the desktop grab on
-//! a thread so it overlaps the wgpu prewarm
+//! windows capture backend
+//!
+//! `ready_outputs` enumerates monitors through the win32 GDI + HiDPI apis.
+//! `capture_outputs` grabs whole monitors via DXGI desktop duplication (shm
+//! only). `capture_toplevel` grabs a single window via PrintWindow.
+//! `start_background_capture` prefetches the desktop grab on a thread so it
+//! overlaps the wgpu prewarm
 
 use anyhow::{Result, anyhow};
 use windows::Win32::Foundation::HWND;
@@ -20,8 +22,9 @@ mod window;
 // the continuous duplication stream backs the recording frame source
 pub use dda::DuplicationStream;
 
-/// an in-flight [`WindowsCapturer::start_background_capture`], joined by the
-/// matching `capture_outputs`
+/// an in-flight [`WindowsCapturer::start_background_capture`]
+///
+/// joined by the matching `capture_outputs`
 struct PendingCapture {
   ids: Vec<u64>,
   include_cursor: bool,
@@ -29,7 +32,8 @@ struct PendingCapture {
 }
 
 pub(crate) struct WindowsCapturer {
-  /// prefetched desktop capture running concurrently with the wgpu prewarm.
+  /// prefetched desktop capture running alongside the wgpu prewarm
+  ///
   /// `capture_outputs` joins it when the requested outputs match
   pending: Option<PendingCapture>,
 }
@@ -43,9 +47,10 @@ impl WindowsCapturer {
   }
 }
 
-/// capture every listed output to shm through one DDA duplicator, drawing the
-/// OS cursor onto the monitor it sits over when `include_cursor` is set (DDA
-/// itself omits the cursor)
+/// captures every listed output to shm through one DDA duplicator
+///
+/// draws the OS cursor onto the monitor it sits over when `include_cursor` is
+/// set (DDA itself omits the cursor)
 fn capture_all(outputs: &[OutputInfo], include_cursor: bool) -> Result<Vec<OutputCapture>> {
   let dupl = dda::Duplicator::new()?;
   outputs
