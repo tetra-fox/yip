@@ -51,7 +51,9 @@ impl HyprlandSource {
     stream.write_all(cmd.as_bytes())?;
     // half-close: some older Hyprland versions wait for EOF before
     // parsing the command
-    let _ = stream.shutdown(Shutdown::Write);
+    stream
+      .shutdown(Shutdown::Write)
+      .context("half-closing the hyprland socket")?;
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf)?;
     Ok(buf)
