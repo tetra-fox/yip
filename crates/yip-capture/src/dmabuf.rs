@@ -289,10 +289,8 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
   let Ok((_, vk_format)) = formats_for(fourcc) else {
     return Vec::new();
   };
-  // SAFETY: `as_hal` requires the caller not to break wgpu's encapsulation
-  // around the returned hal handles. we only call read-only query methods
-  // on the guard and never store the guard or borrowed handles past the
-  // `drop(hal_dev)` below
+  // SAFETY: `as_hal` forbids destroying the device while wgpu still uses it.
+  // nothing here destroys it, the guard only reads two handles
   let Some(hal_dev) = (unsafe { device.as_hal::<Vulkan>() }) else {
     tracing::debug!("device is not vulkan-backed, no driver modifiers");
     return Vec::new();
@@ -303,11 +301,12 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
 
   let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
   let mut props2 = vk::FormatProperties2::default().push_next(&mut list);
-  // SAFETY: `instance` is an Arc-cloned ash::Instance still tied to a live
-  // wgpu Device. `phys` is its physical device handle, also live. `props2`
-  // is a fully-initialized output struct. its pNext chain holds `list`,
-  // which ash's TaggedStructure trait verifies is a valid extension at
-  // compile time. this first pass writes only `drm_format_modifier_count`
+  // SAFETY: `device` stays borrowed for the whole function, so the VkInstance
+  // and VkPhysicalDevice behind `instance` and `phys` outlive both calls.
+  // `instance` is a copy of ash's dispatch table and owns nothing. `props2`
+  // is a fully-initialized output struct whose pNext chain holds `list`,
+  // which ash's TaggedStructure trait checks is a valid extension at compile
+  // time. this first pass writes only `drm_format_modifier_count`
   unsafe { instance.get_physical_device_format_properties2(phys, vk_format, &mut props2) };
   let count = list.drm_format_modifier_count as usize;
   if count == 0 {
@@ -388,8 +387,8 @@ pub fn import_to_wgpu(
     view_formats: vec![],
   };
 
-  // SAFETY: `as_hal` requires the caller not to break wgpu's encapsulation
-  // around the hal device. the guard only lives for the import call below
+  // SAFETY: `as_hal` forbids destroying the device while wgpu still uses it.
+  // nothing here destroys it, the guard only lives for the import below
   let hal_dev = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
     .context("wgpu device is not vulkan-backed: dmabuf import needs vulkan")?;
   // SAFETY: `fd` is a valid dmabuf matching `hal_desc`, and `modifier` /
