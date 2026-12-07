@@ -600,8 +600,14 @@ pub(crate) fn create_picker_state(
     // else any sRGB format, else the first offered. an empty format
     // list means the surface is unusable (a wayland protocol error
     // killed the connection during setup), so error rather than index
-    // into nothing
+    // into nothing. every surface shares the first one's pipeline, so a
+    // later surface must offer the same format
     let format = if let Some(f) = surface_format {
+      if !surface_caps.formats.contains(&f) {
+        bail!(
+          "picker surface {placement_index} doesn't offer {f:?}, the format the other surfaces use"
+        );
+      }
       f
     } else {
       let f = surface_caps
@@ -649,7 +655,11 @@ pub(crate) fn create_picker_state(
       // instead (wgpu's transparent dx12 path sets ALLOW_TEARING, which
       // CreateSwapChainForComposition rejects)
       alpha_mode: if freeze {
-        surface_caps.alpha_modes[0]
+        surface_caps
+          .alpha_modes
+          .first()
+          .copied()
+          .context("surface reports no alpha modes")?
       } else {
         surface_caps
           .alpha_modes
