@@ -1,0 +1,52 @@
+[package]
+name = "yip-render"
+description = "yip's gpu device, picker, stitch and image output"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+yip-capture.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+# Compression is a flag value
+clap.workspace = true
+jiff.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+mtpng.workspace = true
+raw-window-handle.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# hyprctl's JSON, for the picker's window list on hyprland
+serde_json.workspace = true
+wayland-client.workspace = true
+wayland-backend.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+wayland-protocols-plasma.workspace = true
+smithay-client-toolkit.workspace = true
+# kwin's window list for the picker
+zbus.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    # the picker overlay: a borderless topmost HWND per monitor + its message loop
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[dev-dependencies]
+yip-capture = { workspace = true, features = ["test-util"] }

@@ -11,13 +11,11 @@ use anyhow::Result;
 use anyhow::bail;
 use clap::Parser;
 
-use crate::output::resolve_output_path;
 use yip_capture::{CoordinateSpace, DisplaySelector, Region};
+use yip_render::output::resolve_output_path;
 
 mod audio;
 pub(crate) mod encoder;
-#[cfg(target_os = "linux")]
-mod frames;
 #[cfg(target_os = "linux")]
 mod record;
 #[cfg(windows)]
@@ -181,7 +179,7 @@ pub fn run(mut rec: RecCli) -> Result<()> {
   // recordings are H.265 MP4, full stop; refuse lying extensions
   // before the picker and countdown burn the user's time. mirrors the
   // screenshot side's png-only check
-  if rec.output.as_os_str() != crate::output::STDOUT_SENTINEL
+  if rec.output.as_os_str() != yip_render::output::STDOUT_SENTINEL
     && let Some(ext) = rec.output.extension().and_then(|e| e.to_str())
     && !ext.eq_ignore_ascii_case("mp4")
   {

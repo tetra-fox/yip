@@ -317,7 +317,7 @@ fn encode_loop(
     (Ok(()), Ok(())) if aborted => {
       // stdout can't be unlinked; the trailer is written and the consumer
       // decides what to do with the bytes
-      if output.as_os_str() != crate::output::STDOUT_SENTINEL {
+      if output.as_os_str() != yip_render::output::STDOUT_SENTINEL {
         std::fs::remove_file(output)
           .with_context(|| format!("deleting {} after abort", output.display()))?;
       }

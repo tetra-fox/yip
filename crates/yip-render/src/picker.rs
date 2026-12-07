@@ -18,6 +18,10 @@ pub(crate) mod input;
 pub(crate) mod render;
 pub(crate) mod toplevels;
 
+/// hyprland IPC queries the recording panel uses to follow a window
+#[cfg(target_os = "linux")]
+pub use toplevels::hyprland::{client_rect, cursor_pos};
+
 // `cfg(target_os = "linux")` stands in for `cfg(wayland)`; Rust has no
 // Wayland cfg and X11 is out of scope
 #[cfg(target_os = "linux")]
@@ -31,7 +35,7 @@ pub(crate) mod windows;
 /// the selection rect in logical coords. with a `handle`, the pipeline
 /// tries `Capturer::capture_toplevel(handle)` first and falls back to
 /// stitching the rect on failure
-pub(crate) struct Picked {
+pub struct Picked {
   pub stitch: Stitch,
   pub corner_a: (f64, f64),
   pub corner_b: (f64, f64),
@@ -41,7 +45,7 @@ pub(crate) struct Picked {
 /// which sub-mode the picker opens in, from the `-i / -I / -D` flag.
 /// drag is the default region-pick; display starts in display-snap mode
 #[derive(Copy, Clone, Debug)]
-pub(crate) enum InitialMode {
+pub enum InitialMode {
   Region,
   Display,
 }
@@ -59,7 +63,7 @@ impl From<InitialMode> for PickerMode {
 /// through the dim. placements are built here from the output list so
 /// their geometry can't drift from what the screenshot path feeds the
 /// same machinery
-pub(crate) fn pick_for_recording(
+pub fn pick_for_recording(
   outputs: &[yip_capture::OutputInfo],
   toplevels: Vec<ToplevelInfo>,
   warmed: &Prewarmed,
@@ -93,7 +97,7 @@ pub(crate) fn pick_for_recording(
 /// `toplevels` is the capturer's snapshot of mapped wayland toplevels
 /// (empty without ext-foreign-toplevel-list-v1), used to attach an
 /// identifier to each window-mode rect and ignored in display mode
-pub(crate) fn pick(
+pub fn pick(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
   tooltip_space: CoordinateSpace,

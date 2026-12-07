@@ -123,7 +123,7 @@ pub fn serve() -> Result<()> {
   // caller sees, and mtpng's parallel fast level beats the image
   // crate's single-threaded encoder by an order of magnitude
   let mut png = Vec::new();
-  crate::png::write_png(&picture, crate::png::Compression::Fast, &mut png)?;
+  yip_render::png::write_png(&picture, yip_render::png::Compression::Fast, &mut png)?;
   drop(picture);
   let mut opts = Options::new();
   opts.foreground(true);

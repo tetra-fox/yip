@@ -15,7 +15,7 @@ use crate::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
 /// windowless wgpu state. the inner handles are cheap to clone (wgpu is
 /// Arc-backed); the daemon keeps one for the process lifetime so picker
 /// invocations skip the vulkan-loader + adapter-select walk
-pub(crate) struct Prewarmed {
+pub struct Prewarmed {
   pub(crate) instance: wgpu::Instance,
   pub(crate) adapter: wgpu::Adapter,
   pub(crate) device: wgpu::Device,
@@ -197,7 +197,7 @@ pub fn start_prewarm(needs_picker: bool) -> Prewarm {
 /// carries, from the wgpu device. lives here so the capture trait stays
 /// free of wgpu types. on non-linux backends nobody calls it, so the
 /// closure returns an empty list
-pub(crate) fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u64> + use<> {
+pub fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u64> + use<> {
   #[cfg(target_os = "linux")]
   {
     let device = warmed.device.clone();

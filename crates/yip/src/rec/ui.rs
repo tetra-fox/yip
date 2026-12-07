@@ -68,10 +68,10 @@ use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use crate::overlay::Host;
+use yip_render::overlay::Host;
 
-use super::frames::Crop;
 use super::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
+use yip_render::frames::Crop;
 
 pub enum UiMode {
   /// ring + control panel around a physical crop of the output

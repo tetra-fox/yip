@@ -12,8 +12,7 @@ workspace = true
 
 [dependencies]
 yip-capture.workspace = true
-raw-window-handle.workspace = true
-mtpng.workspace = true
+yip-render.workspace = true
 anyhow.workspace = true
 # EAGAIN for the encoder drain (all platforms) + unix signal/syscall glue (linux)
 libc.workspace = true
@@ -21,35 +20,25 @@ clap.workspace = true
 clap_complete.workspace = true
 clap_complete_nushell.workspace = true
 ffmpeg-the-third = { workspace = true, optional = true }
-wgpu.workspace = true
-bytemuck.workspace = true
-pollster.workspace = true
 rayon.workspace = true
 serde.workspace = true
 postcard.workspace = true
-jiff.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# hyprctl's JSON, for the picker's window list on hyprland
-serde_json.workspace = true
+wl-clipboard-rs.workspace = true
+# the recording panel's layer-shell surface
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+smithay-client-toolkit.workspace = true
 # desktop-audio capture for --audio, straight from the pipewire graph
 # (no pipewire-pulse hop), and kwin's screencast frames. wayland desktops
 # all run pipewire already, screenshare depends on it
 pipewire = { workspace = true, optional = true }
-wayland-client.workspace = true
-wayland-backend.workspace = true
-wayland-protocols.workspace = true
-wayland-protocols-wlr.workspace = true
-# kwin's zkde_screencast_unstable_v1, which hands recording a pipewire node on
-# compositors without ext-image-copy-capture
-wayland-protocols-plasma.workspace = true
-smithay-client-toolkit.workspace = true
+# the pipewire video stream's negotiated buffer formats
 drm-fourcc.workspace = true
-wl-clipboard-rs.workspace = true
-# kwin's ScreenShot2 interface, for stills on compositors without
-# ext-image-copy-capture
+# kwin's window geometry, for the recording panel to follow a window
 zbus.workspace = true
 
 # arboard covers the platforms where the OS stores clipboard contents. on
@@ -61,21 +50,9 @@ arboard.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
-    "Win32_UI_HiDpi",
-    # DXGI desktop duplication + d3d11 readback for the screenshot path. draws
-    # no on-screen capture border, unlike Windows.Graphics.Capture
-    "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Dxgi_Common",
-    # the picker overlay: a borderless topmost HWND per monitor + its message loop
-    "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
+    # global hotkeys
     "Win32_UI_Input_KeyboardAndMouse",
-    # window-mode: enumerate toplevels, their visible frame bounds + cloak state
-    "Win32_Graphics_Dwm",
-    # PrintWindow, for per-window capture (lives under Storage_Xps in the metadata)
-    "Win32_Storage_Xps",
     # daemon IPC: named-pipe transport (Pipes + FileSystem for the pipe/file
     # calls, System_IO for the OVERLAPPED param on ReadFile/WriteFile) and the
     # console-ctrl handler for graceful shutdown

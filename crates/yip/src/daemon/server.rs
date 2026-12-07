@@ -5,10 +5,10 @@ use std::thread;
 
 use anyhow::Result;
 
-use crate::gpu::{Prewarmed, start_prewarm};
-use crate::output::{Destination, output_summary, write_outputs};
 use yip_capture::Capturer;
 use yip_capture::Picture;
+use yip_render::gpu::{Prewarmed, start_prewarm};
+use yip_render::output::{Destination, output_summary, write_outputs};
 
 use super::transport;
 
@@ -99,7 +99,7 @@ impl DaemonApp {
 fn write_picture(
   picture: &Picture,
   dest: Option<&Destination>,
-  compression: crate::png::Compression,
+  compression: yip_render::png::Compression,
   clipboard: bool,
 ) -> Response {
   let mut stdout_bytes: Vec<u8> = Vec::new();

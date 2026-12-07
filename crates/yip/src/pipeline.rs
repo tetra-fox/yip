@@ -10,13 +10,13 @@
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::cli::Cli;
-use crate::gpu::{Prewarmed, dmabuf_modifier_query};
 use crate::plan::CapturePlan;
-use crate::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_png};
 use yip_capture::Region;
 use yip_capture::{
   Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, OutputSource,
 };
+use yip_render::gpu::{Prewarmed, dmabuf_modifier_query};
+use yip_render::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_png};
 
 /// where a request's pixels go, and the only thing that differs between the
 /// clipboard path (buffer rgba in memory) and the file/stdout path (stream
@@ -33,7 +33,7 @@ pub enum OutputSink<W: std::io::Write> {
   /// mtpng's workers compress the previous strip
   StreamPng {
     writer: W,
-    compression: crate::png::Compression,
+    compression: yip_render::png::Compression,
   },
 }
 
@@ -64,7 +64,7 @@ impl<W: std::io::Write> OutputSink<W> {
         mut writer,
         compression,
       } => {
-        crate::png::write_png(&picture, compression, &mut writer)?;
+        yip_render::png::write_png(&picture, compression, &mut writer)?;
         Ok(Produced::Streamed {
           width: picture.width,
           height: picture.height,
@@ -373,11 +373,11 @@ fn run_picker(
   capturer: &mut dyn Capturer,
   warmed: &Prewarmed,
   outputs: &[OutputInfo],
-  initial_mode: crate::picker::InitialMode,
+  initial_mode: yip_render::picker::InitialMode,
 ) -> Result<Option<PickerCapture>> {
   let captures = capture_for_stitch(cli, capturer, warmed, outputs)?;
   let toplevels = capturer.enumerate_toplevels();
-  let Some(picked) = crate::picker::pick(
+  let Some(picked) = yip_render::picker::pick(
     captures,
     warmed,
     cli.picker_space,

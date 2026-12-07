@@ -211,7 +211,7 @@ pub fn open(
 
   let c = select(choice, width, height, fps)?;
 
-  let stdout_sentinel = path.as_os_str() == crate::output::STDOUT_SENTINEL;
+  let stdout_sentinel = path.as_os_str() == yip_render::output::STDOUT_SENTINEL;
   let mut octx = if stdout_sentinel {
     ff::format::output_as("pipe:1", "mp4").context("opening stdout as mp4")?
   } else {

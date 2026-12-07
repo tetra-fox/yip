@@ -97,8 +97,7 @@ impl WindowSource for HyprlandSource {
 /// global logical coords. recording's window-follow panel polls this;
 /// no portable protocol reports toplevel geometry, so non-hyprland
 /// compositors keep a stationary panel
-#[cfg(feature = "rec")]
-pub(crate) fn client_rect(address: &str) -> Result<(f64, f64, f64, f64)> {
+pub fn client_rect(address: &str) -> Result<(f64, f64, f64, f64)> {
   #[derive(Deserialize)]
   struct Client {
     address: String,
@@ -120,8 +119,7 @@ pub(crate) fn client_rect(address: &str) -> Result<(f64, f64, f64, f64)> {
 /// current cursor position in compositor logical pixels via
 /// `j/cursorpos`. no portable protocol exposes the pointer without a
 /// surface, so recording's --fullscreen asks hyprland's IPC
-#[cfg(feature = "rec")]
-pub(crate) fn cursor_pos() -> Result<(f64, f64)> {
+pub fn cursor_pos() -> Result<(f64, f64)> {
   #[derive(Deserialize)]
   struct Pos {
     x: f64,

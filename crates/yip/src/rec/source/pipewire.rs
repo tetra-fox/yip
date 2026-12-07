@@ -39,10 +39,10 @@ use spa::pod::{ChoiceValue, Object, Pod, PodPropFlags, Property, PropertyFlags, 
 use spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, SpaTypes};
 
 use super::FrameSource;
-use crate::gpu::Prewarmed;
-use crate::rec::frames::FrameConverter;
 use yip_capture::ModifierQuery;
 use yip_capture::{DmabufHandle, FOURCC_PREFERENCE};
+use yip_render::frames::FrameConverter;
+use yip_render::gpu::Prewarmed;
 
 /// SPA's name for each DRM fourcc. SPA names bytes in memory order, DRM names
 /// little-endian words
@@ -113,7 +113,7 @@ impl<'w> PipewireFrameSource<'w> {
   /// imports, with at most `fps` frames a second. returns once the producer
   /// has fixated one, with the stream paused
   pub fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
-    let formats = format_pods(&crate::gpu::dmabuf_modifier_query(warmed), fps)?;
+    let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None).context("pipewire main loop")?;
     let context = pw::context::ContextRc::new(&mainloop, None).context("pipewire context")?;

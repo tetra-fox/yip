@@ -9,7 +9,6 @@ mod compositor;
 // on windows
 #[cfg(any(unix, windows))]
 mod daemon;
-mod gpu;
 // global hotkeys are registered by the daemon; the module has a backend only
 // where the OS allows a client to grab keys (windows), none on wayland. the
 // bindings are read only by a backend, so they go unread where there is none
@@ -17,22 +16,16 @@ mod gpu;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hotkey;
 mod log;
-mod output;
-#[cfg(target_os = "linux")]
-mod overlay;
-mod picker;
 mod pipeline;
 mod plan;
-mod png;
 mod prof;
 #[cfg(feature = "rec")]
 mod rec;
-mod stitch;
 
 use yip_capture::NAME;
 
 use cli::{Cli, CompletionShell};
-use output::{output_summary, write_outputs};
+use yip_render::output::{output_summary, write_outputs};
 
 /// the whole grammar: bare `yip [flags]` screenshots, everything else
 /// is a subcommand. screenshot flags and subcommands are mutually
@@ -197,7 +190,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   // expand strftime (`snap-%Y%m%d-%H%M%S.png`) and resolve to absolute
   // so the daemon (different cwd) finds the file
   if let Some(p) = cli.output_file_path() {
-    cli.output = Some(output::resolve_output_path(p)?);
+    cli.output = Some(yip_render::output::resolve_output_path(p)?);
   }
   // forward to a running daemon if one is up, else fall through to
   // in-process capture
@@ -244,13 +237,13 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   // hanging the process indefinitely. see [[nvidia-prewarm-hang]]
   let prewarm = plan
     .needs_wgpu()
-    .then(|| gpu::start_prewarm(plan.needs_picker()));
+    .then(|| yip_render::gpu::start_prewarm(plan.needs_picker()));
   // prewarm runs on its own thread; overlap the capture with it. no-op on
   // wayland (its capture needs the warmed gpu), a background DDA grab on windows
   if prewarm.is_some() {
     capturer.start_background_capture(&outputs, cli.include_cursor);
   }
-  let warmed = prewarm.map(gpu::Prewarm::wait).transpose()?;
+  let warmed = prewarm.map(yip_render::gpu::Prewarm::wait).transpose()?;
   #[cfg(yip_prof)]
   let t_prewarm = std::time::Instant::now();
   let dest = cli.destination();

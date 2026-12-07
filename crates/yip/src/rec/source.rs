@@ -38,10 +38,10 @@ pub use wayland::WaylandFrameSource;
 #[cfg(target_os = "linux")]
 mod wayland {
   use super::{FrameSource, Instant, Result};
-  use crate::gpu::Prewarmed;
-  use crate::rec::frames::FrameConverter;
   use yip_capture::DmabufHandle;
   use yip_capture::stream::{OutputStream, STREAM_BUFFERS, WaitOutcome};
+  use yip_render::frames::FrameConverter;
+  use yip_render::gpu::Prewarmed;
 
   /// the wayland pair: a continuous dmabuf stream and the gpu
   /// converter reading it. arming the other buffer before converting

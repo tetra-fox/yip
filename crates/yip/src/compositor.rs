@@ -47,7 +47,7 @@ struct Hyprland;
 
 impl CompositorInfo for Hyprland {
   fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
-    let (x, y) = crate::picker::toplevels::cursor_pos()?;
+    let (x, y) = yip_render::picker::cursor_pos()?;
     outputs
       .iter()
       .find(|o| {
@@ -61,7 +61,7 @@ impl CompositorInfo for Hyprland {
 
   fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)> {
     match handle {
-      WindowHandle::Hyprland { address, .. } => crate::picker::toplevels::client_rect(address),
+      WindowHandle::Hyprland { address, .. } => yip_render::picker::client_rect(address),
       WindowHandle::Kwin { .. } => bail!("a KWin window has no hyprland address"),
     }
   }

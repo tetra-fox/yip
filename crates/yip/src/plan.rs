@@ -15,9 +15,9 @@
 use anyhow::{Context, Result, bail};
 
 use crate::cli::Cli;
-use crate::picker::InitialMode;
 use yip_capture::{CoordinateSpace, Region};
 use yip_capture::{OutputCapture, OutputInfo};
+use yip_render::picker::InitialMode;
 
 /// the capture path a request resolves to, chosen from the cli flags and
 /// the live output set. one variant per distinct pipeline; the orchestrator

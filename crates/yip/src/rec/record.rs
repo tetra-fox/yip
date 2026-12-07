@@ -8,15 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 
-use crate::gpu;
 use yip_capture::stream::Screencast;
 use yip_capture::stream::WaylandCapturer;
 use yip_capture::stream::{Feed, OutputStream};
 use yip_capture::{Capturer, OutputCapture, OutputInfo, WindowHandle};
+use yip_render::gpu;
 
-use super::frames::{Crop, FrameConverter};
 use super::source::{FrameSource, PipewireFrameSource, WaylandFrameSource};
 use super::{RecCli, RecTarget, audio, encoder, session, ui};
+use yip_render::frames::{Crop, FrameConverter};
 
 /// set from the signal handler; a plain atomic store is
 /// async-signal-safe. ctrl-c during recording finalizes and saves,
@@ -254,7 +254,8 @@ fn pick_recording_area(
   warmed: &gpu::Prewarmed,
   space: yip_capture::CoordinateSpace,
 ) -> Result<Option<PickedArea>> {
-  let Some(picked) = crate::picker::pick_for_recording(outputs, toplevels, warmed, space)? else {
+  let Some(picked) = yip_render::picker::pick_for_recording(outputs, toplevels, warmed, space)?
+  else {
     return Ok(None);
   };
   let (a, b) = (picked.corner_a, picked.corner_b);

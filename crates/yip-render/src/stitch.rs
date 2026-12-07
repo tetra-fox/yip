@@ -29,7 +29,7 @@ pub(crate) const STITCH_SHADER: &str = include_str!("shaders/stitch.wgsl");
 /// borrowed view of the fields [`gpu_stitch`] needs. [`Stitch`] produces
 /// one via `stitch_ctx()` so the stitch + readback code is shared by all
 /// three entry paths
-pub(crate) struct StitchCtx<'a> {
+pub struct StitchCtx<'a> {
   pub(crate) device: &'a wgpu::Device,
   pub(crate) queue: &'a wgpu::Queue,
   pub(crate) placements: &'a [OutputCapture],
@@ -44,7 +44,7 @@ pub(crate) struct StitchCtx<'a> {
 /// [`create_stitch`] for the full-desktop/explicit-region paths, or moved
 /// out of a [`crate::picker::render::PickerState`] via `into_stitch_assets`
 /// after the picker UI drops
-pub(crate) struct Stitch {
+pub struct Stitch {
   pub(crate) device: wgpu::Device,
   pub(crate) queue: wgpu::Queue,
   pub(crate) placements: Vec<OutputCapture>,
@@ -56,10 +56,10 @@ pub(crate) struct Stitch {
 }
 
 impl Stitch {
-  pub(crate) fn placements(&self) -> &[OutputCapture] {
+  pub fn placements(&self) -> &[OutputCapture] {
     &self.placements
   }
-  pub(crate) fn stitch_ctx(&self) -> StitchCtx<'_> {
+  pub fn stitch_ctx(&self) -> StitchCtx<'_> {
     StitchCtx {
       device: &self.device,
       queue: &self.queue,
@@ -193,7 +193,7 @@ pub(crate) fn build_stitch_resources(
 /// pipeline/sampler/BGL. used by the full-desktop and explicit-region
 /// paths; the picker uses `create_picker_state`, which adds its own
 /// pipeline + windows
-pub(crate) fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Stitch> {
+pub fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Stitch> {
   let device = warmed.device.clone();
   let queue = warmed.queue.clone();
   let StitchResources {
@@ -515,7 +515,7 @@ pub(crate) fn intended_output(
 /// outputs larger than the GPU's `max_texture_dimension_2d` split into
 /// tiles rendered sequentially, each readback writing into its slot in the
 /// final RGBA buffer. the common case is a single tile
-pub(crate) fn gpu_stitch(
+pub fn gpu_stitch(
   ctx: &StitchCtx<'_>,
   corner_a: (f64, f64),
   corner_b: (f64, f64),
@@ -553,7 +553,7 @@ pub(crate) fn gpu_stitch(
 ///
 /// returns the dimensions written, or `None` for a sub-pixel or
 /// no-intersect rect (same conditions as gpu_stitch)
-pub(crate) fn gpu_stitch_to_png<W: Write>(
+pub fn gpu_stitch_to_png<W: Write>(
   ctx: &StitchCtx<'_>,
   corner_a: (f64, f64),
   corner_b: (f64, f64),

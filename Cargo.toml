@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 yip-capture = { path = "crates/yip-capture" }
+yip-render = { path = "crates/yip-render" }
 
 raw-window-handle = "0.6"
 mtpng = { version = "0.4", default-features = false, features = ["zlib-rs", "crc32fast"] }

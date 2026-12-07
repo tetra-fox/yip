@@ -7,15 +7,12 @@ use anyhow::Result;
 use yip_capture::WindowHandle;
 
 #[cfg(target_os = "linux")]
-mod hyprland;
+pub(super) mod hyprland;
 #[cfg(target_os = "linux")]
 mod kwin;
 
 #[cfg(target_os = "windows")]
 mod windows;
-
-#[cfg(all(target_os = "linux", feature = "rec"))]
-pub(crate) use hyprland::{client_rect, cursor_pos};
 
 /// one window's footprint in compositor VD (logical) pixels
 #[derive(Clone, Debug)]
