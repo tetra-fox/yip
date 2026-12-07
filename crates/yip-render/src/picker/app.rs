@@ -24,20 +24,18 @@ const WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX: f64 = 4.0;
 /// explicit `-r`/`-R` regions this small are served, only drags reject
 const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
 
-/// result of one picker input tick. `Selected` carries the chosen rect
-/// (plus the window handle resolved in window-mode), not a Picture:
-/// gpu_stitch runs in the backend's teardown path so the wayland overlay
-/// is dismissed before the stitch starts
+/// result of one picker input tick
+///
+/// `Selected` carries the chosen rect and the window handle resolved in
+/// window mode. the caller stitches after the backend has dismissed the
+/// overlay
 pub(crate) enum PickerOutcome {
   Continue,
   Cancelled,
   Selected {
     corner_a: (f64, f64),
     corner_b: (f64, f64),
-    /// the selected window's handle, when the picker resolved one.
-    /// caller hands it to `Capturer::capture_toplevel`, and on any
-    /// failure it falls back to cropping the desktop capture at
-    /// (corner_a, corner_b)
+    /// the selected window's handle, when the picker resolved one
     handle: Option<yip_capture::WindowHandle>,
   },
   Error(anyhow::Error),
@@ -144,9 +142,6 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
           if let Err(e) = ensure_alloc_fits(w, h) {
             return PickerOutcome::Error(e);
           }
-          // pass corners back so the backend runs gpu_stitch after
-          // dismissing the overlay; stitching here would block the
-          // event loop with the overlay still on-screen
           PickerOutcome::Selected {
             corner_a: a,
             corner_b: b,

@@ -35,11 +35,12 @@ pub(crate) mod windows;
 /// the overlay closes
 pub const MIN_RECORD_SIDE_PX: u32 = 16;
 
-/// what the picker hands back to the pipeline on a successful selection.
-/// `stitch` is the assembled desktop capture; `corner_a`/`corner_b` are
-/// the selection rect in logical coords. with a `handle`, the pipeline
-/// tries `Capturer::capture_toplevel(handle)` first and falls back to
-/// stitching the rect on failure
+/// what the picker hands back to the pipeline on a successful selection
+///
+/// `stitch` holds the uploaded monitor captures that gpu_stitch crops from.
+/// `corner_a` and `corner_b` are the selection rect in logical coords. with a
+/// `handle`, the pipeline tries `Capturer::capture_toplevel(handle)` first and
+/// falls back to stitching the rect on failure
 pub struct Picked {
   pub stitch: Stitch,
   pub corner_a: (f64, f64),
@@ -96,10 +97,11 @@ pub fn pick_for_recording(
   )
 }
 
-/// interactive picker. returns the user's selection (rect plus assembled
-/// stitch) on press-release, `Ok(None)` on cancel. `tooltip_space` sets
-/// the cursor/size readout's space (logical or physical max-scale).
-/// `toplevels` is the capturer's snapshot of mapped wayland toplevels
+/// runs the interactive picker over `captures`
+///
+/// returns the selected rect and the stitch resources on release, `Ok(None)`
+/// on cancel. `tooltip_space` sets the cursor/size readout's space (logical
+/// or physical max-scale). `toplevels` is the capturer's snapshot of mapped wayland toplevels
 /// (empty without ext-foreign-toplevel-list-v1), used to attach an
 /// identifier to each window-mode rect and ignored in display mode
 pub fn pick(
