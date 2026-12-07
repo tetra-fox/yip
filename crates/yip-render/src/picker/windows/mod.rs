@@ -39,7 +39,7 @@ use windows::core::w;
 use crate::gpu::Prewarmed;
 use crate::picker::Picked;
 use crate::picker::app::{
-  PickerOutcome, handle_picker_input, mark_window_dirty, tick_tween, update_uniforms_and_redraw,
+  PickerOutcome, handle_picker_input, invalidate, mark_window_dirty, refresh_uniforms, tick_tween,
 };
 use crate::picker::geom::Modifiers;
 use crate::picker::input::{PickerButton, PickerInput, PickerKey, WheelSteps};
@@ -198,7 +198,8 @@ pub(crate) fn run(
   // the overlays are still hidden, so the first thing each window presents is
   // the frozen desktop (== the live desktop), not an empty swapchain
   picker.fade_start = Some(std::time::Instant::now());
-  update_uniforms_and_redraw(&mut picker);
+  invalidate(&mut picker);
+  refresh_uniforms(&mut picker, |_| true);
   // the reveal below renders every window itself. a frame it can't present
   // goes back on the queue for the event loop
   picker.dirty.clear();
@@ -332,7 +333,12 @@ fn drain_events(picker: &mut PickerState, wheel: &mut WheelSteps) -> Option<Pick
   None
 }
 
+/// renders the windows the last loop turn changed
+///
+/// the loop drains every queued message first, so a burst of input costs one
+/// refresh of the uniforms
 fn pump_dirty(picker: &mut PickerState) -> Result<()> {
+  refresh_uniforms(picker, |_| true);
   let dirty = std::mem::take(&mut picker.dirty);
   for idx in dirty {
     render_window(picker, idx)?;

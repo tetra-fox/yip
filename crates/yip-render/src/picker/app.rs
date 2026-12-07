@@ -83,7 +83,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       // inside the bounds. a press in the recording inset lands on its edge
       let (min_x, min_y, max_x, max_y) = state.drag_bounds();
       state.drag_start = Some((vd.0.clamp(min_x, max_x), vd.1.clamp(min_y, max_y)));
-      update_uniforms_and_redraw(state);
+      invalidate(state);
       PickerOutcome::Continue
     }
     PickerInput::PointerButton {
@@ -111,7 +111,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
         Some((a, b)) => {
           if (a.0 - b.0).abs() < MIN_DRAG_LOGICAL_PX || (a.1 - b.1).abs() < MIN_DRAG_LOGICAL_PX {
             state.drag_start = None;
-            update_uniforms_and_redraw(state);
+            invalidate(state);
             return PickerOutcome::Continue;
           }
           // encoder minimum: treat a drag below it like a misclick,
@@ -122,13 +122,13 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             let min = f64::from(super::MIN_RECORD_SIDE_PX);
             if w < min || h < min {
               state.drag_start = None;
-              update_uniforms_and_redraw(state);
+              invalidate(state);
               return PickerOutcome::Continue;
             }
           }
           let Some(out) = intended_output(&state.placements, a, b) else {
             state.drag_start = None;
-            update_uniforms_and_redraw(state);
+            invalidate(state);
             return PickerOutcome::Continue;
           };
           // size-check up front so the failure path skips wgpu
@@ -185,7 +185,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       }
       // always redraw on motion: the tooltip follows the cursor and,
       // in window mode, the highlighted rect snaps under it
-      update_uniforms_and_redraw(state);
+      invalidate(state);
       PickerOutcome::Continue
     }
     PickerInput::PointerScroll { delta_steps } => {
@@ -201,7 +201,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
         (cur + step).clamp(MIN_MAGNIFIER_VIEWPORT as i32, MAX_MAGNIFIER_VIEWPORT as i32) as u32;
       if new_v != state.magnifier_viewport_pixels {
         state.magnifier_viewport_pixels = new_v;
-        update_uniforms_and_redraw(state);
+        invalidate(state);
       }
       PickerOutcome::Continue
     }
@@ -211,7 +211,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       if mods != state.modifiers {
         state.modifiers = mods;
         if state.drag_start.is_some() {
-          update_uniforms_and_redraw(state);
+          invalidate(state);
         }
       }
       PickerOutcome::Continue
@@ -279,25 +279,51 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
 /// advances the running animations by one frame
 ///
 /// the wayland backend calls it from its frame callback, the windows backend
-/// once per loop turn. forces at least one window dirty so a wayland commit
-/// attaches a buffer and the frame-callback chain keeps firing. without it a
-/// sub-pixel tick that changes no uniforms would stall the animation
+/// once per loop turn. also queues window 0, so a wayland commit attaches a
+/// buffer and the frame-callback chain keeps firing. without it a sub-pixel
+/// tick that changes no uniforms would stall the animation
 pub(crate) fn tick_tween(state: &mut PickerState) {
   if !state.animating() {
     return;
   }
-  update_uniforms_and_redraw(state);
-  if state.dirty.is_empty() && !state.windows.is_empty() {
+  invalidate(state);
+  if !state.windows.is_empty() {
     mark_window_dirty(&mut state.dirty, 0);
   }
 }
 
-pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
+/// marks every window's uniforms for recomputing at the next render
+///
+/// input only changes picker state. the uniforms and the tooltip they carry
+/// are derived once per rendered frame, however many events came before it
+pub(crate) fn invalidate(state: &mut PickerState) {
+  for win in &mut state.windows {
+    win.stale = true;
+  }
+}
+
+/// recomputes the stale windows' uniforms and marks the changed ones dirty
+///
+/// the backends call it right before rendering. `ready` says whether a window
+/// can take a frame now. one that can't stays stale for a later call
+pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) -> bool) {
+  if !state
+    .windows
+    .iter()
+    .enumerate()
+    .any(|(i, w)| w.stale && ready(i))
+  {
+    return;
+  }
   let corners = animated_corners(state);
   let cursor_vd = state.cursor_vd;
   let magnifier_viewport = state.magnifier_viewport_pixels;
   let fade = state.fade_value();
   for (i, win) in state.windows.iter_mut().enumerate() {
+    if !win.stale || !ready(i) {
+      continue;
+    }
+    win.stale = false;
     let pixel_size = surface_pixel_size(&win.config);
     let placement = &state.placements[win.placement_index];
     let sel = corners.and_then(|(a, b)| local_uv_for_selection(a, b, placement));
@@ -356,8 +382,6 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
     state
       .queue
       .write_buffer(&win.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
-    // dedup so a high-rate mouse drag batched into one dispatch cycle
-    // doesn't render this window once per event
     mark_window_dirty(&mut state.dirty, i);
   }
 }
@@ -517,14 +541,14 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
         PickerMode::Window => {
           state.mode = PickerMode::Drag;
           state.drag_start = None;
-          update_uniforms_and_redraw(state);
+          invalidate(state);
           PickerOutcome::Continue
         }
         // display mode opens on its own, so there's no mode to back out to
         PickerMode::Display => PickerOutcome::Cancelled,
         PickerMode::Drag if state.drag_start.is_some() => {
           state.drag_start = None;
-          update_uniforms_and_redraw(state);
+          invalidate(state);
           PickerOutcome::Continue
         }
         PickerMode::Drag => PickerOutcome::Cancelled,
@@ -532,7 +556,7 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
     }
     PickerKey::Tab => {
       state.hud_visible = !state.hud_visible;
-      update_uniforms_and_redraw(state);
+      invalidate(state);
       PickerOutcome::Continue
     }
     PickerKey::Space => {
@@ -557,7 +581,7 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
         }
         PickerMode::Display => return PickerOutcome::Continue,
       }
-      update_uniforms_and_redraw(state);
+      invalidate(state);
       PickerOutcome::Continue
     }
     PickerKey::ArrowUp | PickerKey::ArrowDown | PickerKey::ArrowLeft | PickerKey::ArrowRight => {
@@ -616,7 +640,7 @@ fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
   if let Some(warp) = state.cursor_warp.as_ref() {
     warp.warp_relative(delta.0, delta.1);
   }
-  update_uniforms_and_redraw(state);
+  invalidate(state);
 }
 
 fn translate_anchor(state: &mut PickerState, delta: (f64, f64)) {

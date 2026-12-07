@@ -71,7 +71,9 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 use crate::gpu::Prewarmed;
 use yip_capture::OutputCapture;
 
-use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
+use super::app::{
+  PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty, refresh_uniforms,
+};
 use super::geom::Modifiers;
 use super::input::{PickerButton, PickerInput, PickerKey, WheelSteps};
 use super::render::{
@@ -109,6 +111,11 @@ struct Window {
   ///
   /// used to skip no-op Configure / PreferredScale repeats from Hyprland
   last_applied: (u32, u32, u32),
+  /// a presented frame waits on its frame callback
+  ///
+  /// the window renders again only after the compositor has painted the
+  /// last one, so input faster than the display costs one frame per paint
+  frame_pending: bool,
 }
 
 impl Window {
@@ -368,6 +375,7 @@ pub(crate) fn run(
       configured: false,
       scaling,
       last_applied: (0, 0, 0),
+      frame_pending: false,
     });
   }
 
@@ -802,29 +810,41 @@ fn copy_mag_buffer(state: &mut AppState) {
   }
 }
 
+/// renders the dirty windows whose last frame the compositor has painted
+///
+/// runs after each dispatch batch. a window still waiting on its frame
+/// callback keeps its changes for the callback's batch
 fn pump_dirty(state: &mut AppState) {
-  let Some(picker) = state.picker.as_mut() else {
+  let AppState {
+    picker: Some(picker),
+    windows,
+    qh,
+    outcome,
+    ..
+  } = state
+  else {
     return;
   };
-  // while a tween is in flight, attach a wl_surface.frame callback to
-  // the next commit so the compositor wakes us for the next animation
-  // step, vsync-aligned to the monitor's refresh rate. one callback
-  // total: it just needs some surface about to commit a buffer
-  let want_frame_callback = picker.tween_active();
+  refresh_uniforms(picker, |idx| !windows[idx].frame_pending);
   let dirty = std::mem::take(&mut picker.dirty);
-  let mut frame_callback_registered = false;
   for idx in dirty {
-    if want_frame_callback && !frame_callback_registered {
-      let surface = state.windows[idx].layer.wl_surface().clone();
-      // user_data = surface clone so CompositorHandler::frame knows
-      // which window. render_window's present() commits this surface
-      // right after, so the frame request lands on that commit
-      surface.frame(&state.qh, surface.clone());
-      frame_callback_registered = true;
+    let window = &mut windows[idx];
+    if window.frame_pending {
+      mark_window_dirty(&mut picker.dirty, idx);
+      continue;
     }
-    if let Err(e) = render_window(picker, idx) {
-      state.outcome = Some(PickerOutcome::Error(e));
-      return;
+    // the callback paces this window, and a running tween advances on it.
+    // user_data = surface clone so CompositorHandler::frame knows which
+    // window. render_window's present() commits this surface right after,
+    // so the frame request lands on that commit
+    let surface = window.layer.wl_surface().clone();
+    surface.frame(qh, surface.clone());
+    match render_window(picker, idx) {
+      Ok(presented) => window.frame_pending = presented,
+      Err(e) => {
+        *outcome = Some(PickerOutcome::Error(e));
+        return;
+      }
     }
   }
 }
@@ -878,6 +898,8 @@ fn apply_scaling_change(state: &mut AppState, idx: usize) {
       cfg.height = phys_h;
       reconfigure_surface(picker, idx);
     }
+    // pixel_size follows the surface size
+    picker.windows[idx].stale = true;
     mark_window_dirty(&mut picker.dirty, idx);
   }
 }
@@ -907,11 +929,14 @@ impl CompositorHandler for AppState {
     _: wayland_client::protocol::wl_output::Transform,
   ) {
   }
-  fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
-    // a frame callback from pump_dirty (tween) or arm_mag_frame
-    // (magnifier) resolved. tick_tween writes uniforms and marks windows
-    // dirty, and pump_dirty renders and asks for the next callback while
-    // tween_active holds
+  fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
+    // a frame callback from pump_dirty or arm_mag_frame (magnifier)
+    // resolved. the window may render again, tick_tween marks windows
+    // stale and dirty, and pump_dirty after this batch renders them and
+    // asks for the next callback
+    if let Some(&idx) = self.surface_to_window.get(&surface.id()) {
+      self.windows[idx].frame_pending = false;
+    }
     self.mag_frame_armed = false;
     if let Some(picker) = self.picker.as_mut() {
       super::app::tick_tween(picker);

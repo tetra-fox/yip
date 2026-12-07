@@ -178,14 +178,13 @@ pub(crate) struct PickerState {
   pub(super) fade_start: Option<Instant>,
   /// windows pending redraw
   ///
-  /// pushed from the input handler, drained between dispatches
+  /// pushed when a window's uniforms change or its surface needs a repaint,
+  /// drained by the backend's render step
   pub(crate) dirty: Vec<usize>,
 }
 
 impl PickerState {
   /// true while the rect tween is mid-flight
-  ///
-  /// the wayland backend polls this to schedule the next frame
   pub(crate) const fn tween_active(&self) -> bool {
     self.tween.is_some()
   }
@@ -382,6 +381,8 @@ pub(crate) struct WindowState {
   pub(super) uniform_buffer: wgpu::Buffer,
   pub(super) placement_index: usize,
   pub(super) last_uniforms: Option<Uniforms>,
+  /// the picker state changed since `last_uniforms` was computed
+  pub(super) stale: bool,
   pub(super) tooltip: TooltipTexture,
 }
 
@@ -910,6 +911,7 @@ pub(crate) fn create_picker_state(
       uniform_buffer,
       placement_index,
       last_uniforms: Some(uniforms),
+      stale: false,
       // grows on the first tooltip drawn on this window
       tooltip: TooltipTexture::new(&device, &tooltip_layout, (1, 1)),
     });
@@ -1009,15 +1011,15 @@ pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
   win.surface.configure(&state.device, &win.config);
 }
 
-/// draws and presents one window
+/// draws and presents one window, returning whether it presented
 ///
 /// a frame the surface can't take right now goes back on the dirty queue:
-/// its uniforms are already written and the dedupe in
-/// `update_uniforms_and_redraw` won't queue it again
-pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
+/// its uniforms are already written and the dedupe in `refresh_uniforms`
+/// won't queue it again
+pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<bool> {
   let Some(surface_texture) = acquire_texture(&state.windows[idx], &state.device)? else {
     mark_window_dirty(&mut state.dirty, idx);
-    return Ok(());
+    return Ok(false);
   };
   let win = &state.windows[idx];
   let view = surface_texture
@@ -1052,7 +1054,7 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
 
   state.queue.submit(std::iter::once(encoder.finish()));
   state.queue.present(surface_texture);
-  Ok(())
+  Ok(true)
 }
 
 #[cfg(test)]
