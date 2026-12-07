@@ -78,7 +78,7 @@ impl Capturer for WindowsCapturer {
   }
 
   fn capture_outputs(&mut self, request: OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
-    // windows produces only shm (cpu rgba); a GpuPreferred request takes
+    // windows produces only shm (cpu rgba). a GpuPreferred request takes
     // the same path and downstream uploads it
     let request_ids: Vec<u64> = request.outputs.iter().map(|o| o.id).collect();
     if let Some(p) = self.pending.take() {
@@ -102,7 +102,7 @@ impl Capturer for WindowsCapturer {
 
   fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo> {
     // window geometry for the picker comes from picker::toplevels::windows
-    // (EnumWindows); this capturer-side list is only used by wayland's
+    // (EnumWindows). this capturer-side list is only used by wayland's
     // identifier matching, so it stays empty
     Vec::new()
   }
@@ -113,8 +113,6 @@ impl Capturer for WindowsCapturer {
     _delivery: OutputDelivery<'_>,
     _include_cursor: bool,
   ) -> Result<OutputCapture> {
-    // PrintWindow grabs the window's own pixels; on failure the caller
-    // falls back to cropping the desktop capture at the window rect
     let WindowHandle::Win32 { hwnd } = *handle;
     let frame = window::capture_window(HWND(hwnd as *mut std::ffi::c_void))?;
     Ok(OutputCapture::from_toplevel_frame(frame))
