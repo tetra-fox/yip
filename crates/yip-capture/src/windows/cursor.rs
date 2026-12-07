@@ -38,18 +38,18 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   // cursor position in this monitor's capture-buffer pixels
   let rel_x = ci.ptScreenPos.x - info.logical_x;
   let rel_y = ci.ptScreenPos.y - info.logical_y;
-  // reject cursors well outside this monitor; a cursor straddling the edge
+  // reject cursors well outside this monitor. a cursor straddling the edge
   // still draws its visible part, so keep a cursor-sized margin
   const MARGIN: i32 = 128;
   if rel_x < -MARGIN || rel_y < -MARGIN || rel_x >= w + MARGIN || rel_y >= h + MARGIN {
     return;
   }
 
-  // DrawIconEx positions the icon's top-left; the cursor's hotspot is what
-  // sits at the reported position, so offset back by it. GetIconInfo also
+  // DrawIconEx positions the icon's top-left, and the cursor's hotspot sits
+  // at the reported position, so offset back by it. GetIconInfo also
   // allocates the mask/color bitmaps, freed right after
   let mut ii = ICONINFO::default();
-  // SAFETY: hCursor is live; ii is a valid out-param
+  // SAFETY: hCursor is live and ii is a valid out-param
   if let Err(e) = unsafe { GetIconInfo(HICON(ci.hCursor.0), &mut ii) } {
     tracing::warn!("GetIconInfo failed, the screenshot has no cursor: {e}");
     return;
@@ -88,7 +88,7 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
     ..Default::default()
   };
   let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-  // SAFETY: bmi describes a valid top-down 32bpp DIB; bits receives the
+  // SAFETY: bmi describes a valid top-down 32bpp DIB, and bits receives the
   // pixel pointer owned by the returned bitmap
   let hbmp = match unsafe { CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) } {
     Ok(h) if !bits.is_null() => Some(h),
@@ -107,7 +107,7 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
     let _ = unsafe { DeleteDC(dc) };
     return;
   };
-  // SAFETY: hbmp is a valid bitmap selected into our dc
+  // SAFETY: hbmp and dc are live handles created above
   let old = unsafe { SelectObject(dc, HGDIOBJ(hbmp.0)) };
 
   let dib_len = (w * h * 4) as usize;
@@ -126,8 +126,8 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
     d[1] = s[1];
     d[2] = s[0];
   }
-  // SAFETY: dc has the DIB selected; hCursor is a live cursor. 0 sizes draw
-  // the cursor at its native dimensions
+  // SAFETY: dc has the DIB selected and hCursor is a live cursor. 0 sizes
+  // draw the cursor at its native dimensions
   let drawn = unsafe {
     DrawIconEx(
       dc,
