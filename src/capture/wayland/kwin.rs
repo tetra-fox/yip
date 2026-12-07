@@ -249,7 +249,8 @@ impl RawFrame {
   }
 }
 
-fn field<'a, T>(results: &'a HashMap<String, OwnedVariant>, key: &str) -> Result<T>
+/// one entry of a KWin `a{sv}` reply as `T`
+pub(crate) fn field<'a, T>(results: &'a HashMap<String, OwnedVariant>, key: &str) -> Result<T>
 where
   T: TryFrom<&'a OwnedVariant, Error = zbus::Error>,
 {

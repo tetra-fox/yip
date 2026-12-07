@@ -76,11 +76,10 @@ use super::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
 pub enum UiMode {
   /// ring + control panel around a physical crop of the output
   Region { crop: Crop },
-  /// control panel near a window, no ring (the window moves; a ring
-  /// can't honestly follow between our 10hz polls). with a hyprland
-  /// address the panel follows the window's geometry; without one
-  /// (other compositors expose no toplevel geometry) it stays where
-  /// the window was picked
+  /// ring + control panel around a window, allowed to overlap it. on
+  /// hyprland and KWin both follow the window's geometry. elsewhere (no
+  /// compositor ipc for toplevel geometry) they stay where the window was
+  /// picked
   Window {
     /// local to the primary output at pick time
     rect: Rect,
@@ -457,10 +456,10 @@ fn button_rects(panel: Option<&Rect>, scale: f64) -> (Rect, Rect) {
   )
 }
 
-/// follow the recorded window: poll its geometry (hyprland ipc; the
-/// only compositor that exposes it) and glide the panel along. a
-/// failed poll keeps the last known spot, so a closed window or a
-/// non-hyprland compositor degrades to the stationary panel
+/// follow the recorded window: poll its geometry (hyprland ipc or KWin's
+/// D-Bus) and glide the panel along. a failed poll keeps the last known
+/// spot, so a closed window or a compositor without that ipc degrades to
+/// the stationary panel
 fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   let UiMode::Window { handle, .. } = &state.spec.mode else {
     return;

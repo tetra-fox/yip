@@ -6,11 +6,14 @@
 //! window was picked).
 //!
 //! today: hyprland, found by its env var, and KWin, found by its D-Bus
-//! service. sway's i3 ipc tree is the obvious next impl for window
+//! service. both answer window geometry. sway's i3 ipc tree is the obvious next impl for window
 //! geometry; the windows port answers both from win32 in its own backend
 //! rather than through this detection
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, bail};
+use zbus::OwnedVariant;
 
 use crate::capture::{OutputInfo, WindowHandle};
 
@@ -98,7 +101,27 @@ impl CompositorInfo for Kwin {
       .with_context(|| format!("KWin's active output {name:?} is not among the monitors"))
   }
 
-  fn window_rect(&self, _: &WindowHandle) -> Result<(f64, f64, f64, f64)> {
-    bail!("KWin doesn't report window geometry to yip")
+  fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)> {
+    let WindowHandle::Kwin { uuid } = handle else {
+      bail!("a hyprland window has no KWin uuid");
+    };
+    let reply = zbus::block_on(self.conn.call_method(
+      Some(KWIN_SERVICE),
+      "/KWin",
+      Some(KWIN_SERVICE),
+      "getWindowInfo",
+      &(uuid.as_str(),),
+    ))
+    .context("asking KWin for the window's geometry")?;
+    let info: HashMap<String, OwnedVariant> = reply
+      .body()
+      .deserialize()
+      .context("decoding KWin's window info")?;
+    // KWin answers a window it no longer has with an empty map
+    if info.is_empty() {
+      bail!("KWin has no window {uuid}");
+    }
+    let field = |key| crate::capture::wayland::kwin::field::<f64>(&info, key);
+    Ok((field("x")?, field("y")?, field("width")?, field("height")?))
   }
 }

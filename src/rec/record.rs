@@ -391,8 +391,8 @@ pub fn record(rec: &RecCli) -> Result<()> {
         w: ew,
         h: eh,
       });
-      // panel near the window's rect at pick time; no ring, the
-      // window can move out from under one
+      // chrome around the window's rect at pick time, following it where
+      // the compositor reports window geometry
       (
         video,
         crop,
