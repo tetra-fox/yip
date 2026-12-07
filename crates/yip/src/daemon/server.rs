@@ -301,6 +301,10 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
 fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Result<()> {
   let msg = match read_request(&mut stream) {
     Ok(Incoming::Message(m)) => m,
+    Ok(Incoming::Hangup) => {
+      tracing::trace!("client hung up without a request");
+      return Ok(());
+    }
     Ok(Incoming::OtherBuild(v)) => {
       tracing::debug!(client_version = %v, "refused a request from another build");
       return write_response(&mut stream, &Response::err(other_build_message(&v)));

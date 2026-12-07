@@ -76,6 +76,10 @@ pub(crate) enum Incoming {
   ///
   /// this daemon won't decode it
   OtherBuild(String),
+  /// a client that closed before sending anything
+  ///
+  /// `yip daemon status` connects only to see whether the daemon answers
+  Hangup,
 }
 
 /// daemon reply: exit code, stderr text and raw stdout bytes
@@ -112,7 +116,9 @@ pub(crate) fn write_request<W: Write>(stream: &mut W, msg: &ClientMessage) -> Re
 /// a Shutdown is accepted from any build, everything else only from one
 /// with this [`LAYOUT`]
 pub(crate) fn read_request<R: Read>(stream: &mut R) -> Result<Incoming> {
-  let frame = read_frame(stream)?;
+  let Some(frame) = read_frame(stream)? else {
+    return Ok(Incoming::Hangup);
+  };
   let ((version, layout), body): ((&str, [u8; 8]), &[u8]) =
     postcard::take_from_bytes(&frame).context("decoding the request header")?;
   let msg = postcard::from_bytes::<ClientMessage>(body);
@@ -139,9 +145,13 @@ fn write_msg<W: Write, T: Serialize>(stream: &mut W, value: &T) -> Result<()> {
   Ok(())
 }
 
-fn read_frame<R: Read>(stream: &mut R) -> Result<Vec<u8>> {
+/// reads one length-prefixed frame, `None` on a close before its first byte
+fn read_frame<R: Read>(stream: &mut R) -> Result<Option<Vec<u8>>> {
   let mut len_buf = [0u8; 4];
-  stream.read_exact(&mut len_buf)?;
+  if stream.read(&mut len_buf[..1])? == 0 {
+    return Ok(None);
+  }
+  stream.read_exact(&mut len_buf[1..])?;
   let len = u32::from_le_bytes(len_buf) as usize;
   // request messages are small. cap to stop a hostile client forcing a
   // giant alloc
@@ -150,7 +160,7 @@ fn read_frame<R: Read>(stream: &mut R) -> Result<Vec<u8>> {
   }
   let mut buf = vec![0u8; len];
   stream.read_exact(&mut buf)?;
-  Ok(buf)
+  Ok(Some(buf))
 }
 
 /// writes a [`Response`] in the streaming wire format
@@ -316,6 +326,16 @@ mod tests {
       "stdout streams to sink, not the struct"
     );
     assert_eq!(stdout_sink, png_bytes);
+  }
+
+  #[test]
+  fn close_before_any_byte_is_a_hangup_not_an_error() {
+    assert!(matches!(
+      read_request(&mut Cursor::new(Vec::new())),
+      Ok(Incoming::Hangup)
+    ));
+    // a header cut short is still a broken request
+    assert!(read_request(&mut Cursor::new(vec![1u8, 0])).is_err());
   }
 
   #[test]
