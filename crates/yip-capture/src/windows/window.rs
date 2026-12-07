@@ -55,7 +55,8 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
   let hbmp = match created {
     Ok(h) if !bits.is_null() => h,
     _ => {
-      // SAFETY: mem_dc is a valid DC we created
+      // SAFETY: mem_dc is a valid DC we created. DeleteDC only fails on a
+      // handle that isn't a live DC, which this is
       let _ = unsafe { DeleteDC(mem_dc) };
       bail!("CreateDIBSection failed");
     }
@@ -77,7 +78,8 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
     Err(anyhow::anyhow!("PrintWindow returned false"))
   };
 
-  // SAFETY: restore the DC and free the objects we created
+  // SAFETY: restore the DC and free the objects we created. both deletes
+  // only fail on a handle that isn't a live GDI object, which these are
   unsafe {
     SelectObject(mem_dc, old);
     let _ = DeleteObject(HGDIOBJ(hbmp.0));

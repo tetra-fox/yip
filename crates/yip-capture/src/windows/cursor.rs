@@ -26,10 +26,11 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
     ..Default::default()
   };
   // SAFETY: ci is a valid out-param with cbSize set
-  if unsafe { GetCursorInfo(&mut ci) }.is_err()
-    || ci.flags.0 & CURSOR_SHOWING.0 == 0
-    || ci.hCursor.is_invalid()
-  {
+  if let Err(e) = unsafe { GetCursorInfo(&mut ci) } {
+    tracing::warn!("GetCursorInfo failed, the screenshot has no cursor: {e}");
+    return;
+  }
+  if ci.flags.0 & CURSOR_SHOWING.0 == 0 || ci.hCursor.is_invalid() {
     return;
   }
 
@@ -49,13 +50,15 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   // allocates the mask/color bitmaps, freed right after
   let mut ii = ICONINFO::default();
   // SAFETY: hCursor is live; ii is a valid out-param
-  if unsafe { GetIconInfo(HICON(ci.hCursor.0), &mut ii) }.is_err() {
+  if let Err(e) = unsafe { GetIconInfo(HICON(ci.hCursor.0), &mut ii) } {
+    tracing::warn!("GetIconInfo failed, the screenshot has no cursor: {e}");
     return;
   }
   let draw_x = rel_x - ii.xHotspot as i32;
   let draw_y = rel_y - ii.yHotspot as i32;
   // SAFETY: these bitmaps came from GetIconInfo and are ours to free. a
-  // monochrome cursor has no color bitmap
+  // monochrome cursor has no color bitmap. DeleteObject only fails on a
+  // handle that isn't a live GDI object, which these are
   unsafe {
     let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
     if !ii.hbmColor.is_invalid() {
@@ -68,6 +71,7 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   // SAFETY: None yields a screen-compatible memory DC
   let dc = unsafe { CreateCompatibleDC(None) };
   if dc.0.is_null() {
+    tracing::warn!("CreateCompatibleDC failed, the screenshot has no cursor");
     return;
   }
   let bmi = BITMAPINFO {
@@ -87,12 +91,21 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   // SAFETY: bmi describes a valid top-down 32bpp DIB; bits receives the
   // pixel pointer owned by the returned bitmap
   let hbmp = match unsafe { CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) } {
-    Ok(h) if !bits.is_null() => h,
-    _ => {
-      // SAFETY: dc is a DC we created
-      let _ = unsafe { DeleteDC(dc) };
-      return;
+    Ok(h) if !bits.is_null() => Some(h),
+    Ok(_) => {
+      tracing::warn!("CreateDIBSection gave no pixel memory, the screenshot has no cursor");
+      None
     }
+    Err(e) => {
+      tracing::warn!("CreateDIBSection failed, the screenshot has no cursor: {e}");
+      None
+    }
+  };
+  let Some(hbmp) = hbmp else {
+    // SAFETY: dc is a DC we created. DeleteDC only fails on a handle that
+    // isn't a live DC, which this is
+    let _ = unsafe { DeleteDC(dc) };
+    return;
   };
   // SAFETY: hbmp is a valid bitmap selected into our dc
   let old = unsafe { SelectObject(dc, HGDIOBJ(hbmp.0)) };
@@ -108,7 +121,7 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   }
   // SAFETY: dc has the DIB selected; hCursor is a live cursor. 0 sizes draw
   // the cursor at its native dimensions
-  let _ = unsafe {
+  let drawn = unsafe {
     DrawIconEx(
       dc,
       draw_x,
@@ -121,6 +134,9 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
       DI_NORMAL,
     )
   };
+  if let Err(e) = drawn {
+    tracing::warn!("DrawIconEx failed, the screenshot has no cursor: {e}");
+  }
   // read the composited pixels back, reordering BGRA to our RGBA. the
   // reserved byte comes back zeroed wherever DrawIconEx blitted, and every
   // capture is opaque anyway
@@ -131,7 +147,8 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
     d[3] = 0xff;
   }
 
-  // SAFETY: restore the DC and free what we created
+  // SAFETY: restore the DC and free what we created. both deletes only
+  // fail on a handle that isn't a live GDI object, which these are
   unsafe {
     SelectObject(dc, old);
     let _ = DeleteObject(HGDIOBJ(hbmp.0));
