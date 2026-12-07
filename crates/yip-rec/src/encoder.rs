@@ -67,7 +67,7 @@ fn init_ffmpeg() {
   });
 }
 
-/// open a codec standalone and encode one black frame, without touching
+/// open a codec standalone and encode one zeroed frame, without touching
 /// the real muxer. "codec is listed" alone is insufficient (nvenc on a
 /// box without an nvidia gpu lists but fails), and a probe frame catches codecs
 /// that open but reject the first encode
@@ -86,6 +86,10 @@ fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
     .open_with(codec_options(c.codec))
     .with_context(|| format!("{} failed to open", c.codec))?;
   let mut frame = ff::frame::Video::new(c.pix_fmt, width, height);
+  // av_frame_get_buffer leaves the planes uninitialized
+  for plane in 0..frame.planes() {
+    frame.data_mut(plane).fill(0);
+  }
   frame.set_pts(Some(0));
   opened
     .send_frame(&frame)
