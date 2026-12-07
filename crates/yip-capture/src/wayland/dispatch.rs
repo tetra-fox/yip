@@ -1,7 +1,7 @@
 //! Wayland `Dispatch` event handlers for [`super::State`]. each handler
 //! folds one protocol's events into the matching `State` field (output
-//! layout, capture-session progress, toplevel list, hyprland frame state).
-//! the capture drivers in `shm.rs` / `dmabuf.rs` / `toplevel.rs` then read
+//! layout, capture-session progress, toplevel list, hyprland frame state,
+//! KWin screencast replies). the capture drivers and recording feeds read
 //! those fields between blocking dispatches
 
 use wayland_client::{
