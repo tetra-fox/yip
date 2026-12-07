@@ -67,12 +67,10 @@ fn resolve_monitor(target: &RecTarget, outputs: &[OutputInfo]) -> Result<OutputI
     RecTarget::Display(sel) => Ok(outputs[sel.resolve(outputs)?].clone()),
     RecTarget::CursorMonitor => monitor_under_cursor(outputs),
     RecTarget::Region(_) | RecTarget::RegionPhysical(_) => bail!(
-      "region recording (-r/-R) is not implemented on windows yet; \
-             record a whole display with -d"
+      "region recording (-r/-R) is not implemented on windows yet. record a whole display with -d"
     ),
     RecTarget::Picker(_) => bail!(
-      "the interactive recording picker is not implemented on windows yet; \
-             pick a display with -d"
+      "the interactive recording picker is not implemented on windows yet. pick a display with -d"
     ),
   }
 }
@@ -90,7 +88,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let mut stream = DuplicationStream::new(output.id)?;
   let (width, height) = stream.dimensions();
   if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-    bail!("monitor is {width}x{height}; H.265 4:2:0 needs even dimensions");
+    bail!("monitor is {width}x{height}, and H.265 4:2:0 needs even dimensions");
   }
 
   let fps = rec.fps.unwrap_or_else(|| stream.refresh_hz());
