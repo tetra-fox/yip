@@ -30,7 +30,7 @@ pub(super) struct MagCapture {
   /// shm params from the Buffer event
   ///
   /// the buffer itself is created on BufferDone (or immediately pre-v3).
-  /// still `None` then means the output offered no format we decode
+  /// still `None` then means the output offered no decodable format
   shm_params: Option<(u32, u32, u32, wl_shm::Format)>,
   buffer: Option<smithay_client_toolkit::shm::slot::Buffer>,
   y_invert: bool,
@@ -42,8 +42,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(150);
 /// starts the timer that keeps the magnifier tracking changing content
 ///
 /// frame callbacks give paint-speed updates only when the compositor fires
-/// them for our surface, and small damage elsewhere on the output may not
-/// wake us. unchanged captures are skipped by a byte compare, so an idle
+/// them for the picker's surface, and small damage elsewhere on the output
+/// may fire none. unchanged captures are skipped by a byte compare, so an idle
 /// poll costs one small region copy
 pub(super) fn start_poll_timer(handle: &LoopHandle<'static, AppState>) -> Result<()> {
   handle

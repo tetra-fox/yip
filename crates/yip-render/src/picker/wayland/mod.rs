@@ -100,8 +100,8 @@ struct Window {
   frame_pending: bool,
   /// whether the live magnifier gave up on this window's output
   ///
-  /// set when its captures can never succeed: the output offers no shm
-  /// format we decode, or the shared shm pool can't hold a capture
+  /// set when its captures can never succeed: the output offers no
+  /// decodable shm format, or the shared shm pool can't be created
   mag_off: bool,
 }
 
