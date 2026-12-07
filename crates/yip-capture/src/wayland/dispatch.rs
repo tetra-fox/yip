@@ -117,7 +117,7 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
         height,
         refresh: _,
       } => {
-        // wl_output fires Mode once per supported mode; only the
+        // wl_output fires Mode once per supported mode. only the
         // Current one gives the panel's pixel dimensions. v4 still
         // emits these even though logical layout moved to xdg-output
         if let WEnum::Value(f) = flags
@@ -141,7 +141,7 @@ delegate_noop!(State: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
 delegate_noop!(State: ignore HyprlandToplevelExportManagerV1);
 delegate_noop!(State: ignore ZxdgOutputManagerV1);
 delegate_noop!(State: ignore ZkdeScreencastUnstableV1);
-// linux-dmabuf-v1's per-device Format/Modifier events are ignored; we
+// linux-dmabuf-v1's per-device Format/Modifier events are ignored. we
 // use the per-session DmabufFormat events instead
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);
 
@@ -218,7 +218,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
         s.formats.push(f);
       }
       ext_image_copy_capture_session_v1::Event::DmabufDevice { device } => {
-        // device is a packed dev_t; accept only the 8-byte form
+        // device is a packed dev_t. accept only the 8-byte form
         if let Ok(arr) = <[u8; 8]>::try_from(device.as_slice()) {
           let dev = u64::from_ne_bytes(arr);
           s.dmabuf_device = Some(dev);
