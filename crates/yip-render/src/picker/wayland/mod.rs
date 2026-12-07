@@ -1,9 +1,11 @@
-//! wayland picker backend. a `wlr-layer-shell` OVERLAY surface per output
-//! keeps tiling compositors from laying it out. built on sctk, with
-//! `wp_fractional_scale_v1`, `wp_viewporter`, wlr-virtual-pointer and
-//! wlr-screencopy bound by hand since sctk has no modules for them. each
-//! `run` opens a `wl_display` connection separate from the daemon's
-//! capture connection, for clean teardown
+//! wayland picker backend
+//!
+//! a `wlr-layer-shell` OVERLAY surface per output keeps tiling compositors
+//! from laying it out. built on sctk, with `wp_fractional_scale_v1`,
+//! `wp_viewporter`, wlr-virtual-pointer and wlr-screencopy bound by hand
+//! since sctk has no modules for them. each `run` opens a `wl_display`
+//! connection separate from the daemon's capture connection, for clean
+//! teardown
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -78,13 +80,16 @@ use super::render::{
 };
 use yip_capture::ToplevelInfo;
 
+/// how a window maps its logical size to buffer pixels
+///
 /// fractional when wp_viewporter and wp_fractional_scale_v1 are bound.
 /// `Integer` otherwise
 enum Scaling {
   Fractional {
     viewport: WpViewport,
     _fractional: WpFractionalScaleV1,
-    /// `scale * 120` (the protocol's fixed-denominator encoding).
+    /// preferred scale times 120, the protocol's fixed-denominator encoding
+    ///
     /// `None` until the compositor sends `preferred_scale`
     scale_120: Option<u32>,
   },
@@ -100,8 +105,9 @@ struct Window {
   logical_h: u32,
   configured: bool,
   scaling: Scaling,
-  /// last-applied `(logical_w, logical_h, scale_120_or_0)`, used to skip
-  /// no-op Configure / PreferredScale repeats from Hyprland
+  /// last-applied `(logical_w, logical_h, scale_120_or_0)`
+  ///
+  /// used to skip no-op Configure / PreferredScale repeats from Hyprland
   last_applied: (u32, u32, u32),
 }
 
@@ -134,35 +140,44 @@ struct AppState {
 
   viewporter: Option<WpViewporter>,
   fractional_mgr: Option<WpFractionalScaleManagerV1>,
-  /// wlr-virtual-pointer-v1 for arrow-key nudges that warp the OS cursor
-  /// with sub-pixel precision (the protocol's `motion` takes wl_fixed
-  /// deltas). the manager is bound at startup. the per-seat pointer is
-  /// created when the keyboard capability fires (first seat wins)
+  /// wlr-virtual-pointer-v1 manager for arrow-key cursor nudges
+  ///
+  /// the nudges warp the OS cursor with sub-pixel precision (the protocol's
+  /// `motion` takes wl_fixed deltas). the manager is bound at startup. the
+  /// per-seat pointer is created when the keyboard capability fires (first
+  /// seat wins)
   virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
   virtual_pointer: Option<ZwlrVirtualPointerV1>,
-  /// wlr-screencopy for the live magnifier's region reads. `None`
-  /// (protocol absent) means the live picker has no magnifier
+  /// wlr-screencopy manager for the live magnifier's region reads
+  ///
+  /// `None` (protocol absent) means the live picker has no magnifier
   screencopy_mgr: Option<ZwlrScreencopyManagerV1>,
   /// shm pool for screencopy region buffers, created on first use
   mag_pool: Option<smithay_client_toolkit::shm::slot::SlotPool>,
-  /// the in-flight magnifier capture. one at a time, the next is
-  /// requested after Ready/Failed
+  /// the in-flight magnifier capture, at most one at a time
+  ///
+  /// the next is requested after Ready/Failed
   mag_capture: Option<MagCapture>,
-  /// completion time of the last capture, an anti-spin backstop under
-  /// pointer-event storms (pacing comes from frame callbacks)
+  /// completion time of the last magnifier capture
+  ///
+  /// an anti-spin backstop under pointer-event storms (pacing comes from
+  /// frame callbacks)
   mag_last: Option<std::time::Instant>,
-  /// a frame callback is armed to trigger the next capture on the
-  /// compositor's next paint
+  /// whether a frame callback is armed to trigger the next capture
+  ///
+  /// the callback fires on the compositor's next paint
   mag_frame_armed: bool,
-  /// last uploaded region (window, origin, bytes): an unchanged
-  /// capture skips the upload and redraw, so a static screen doesn't
-  /// feed a redraw-paint-capture loop
+  /// last uploaded region as (window, origin, bytes)
+  ///
+  /// an unchanged capture skips the upload and redraw, so a static screen
+  /// doesn't feed a redraw-paint-capture loop
   mag_prev: Option<(usize, (u32, u32), Vec<u8>)>,
 
   loop_signal: LoopSignal,
-  /// required by `get_keyboard_with_repeat` (installs a calloop repeat
-  /// timer)
+  /// calloop handle `get_keyboard_with_repeat` needs for its repeat timer
   loop_handle: LoopHandle<'static, Self>,
+  /// queue handle kept for post-dispatch frame callbacks
+  ///
   /// stashed so post-dispatch code (`pump_dirty`) can register
   /// `wl_surface.frame` callbacks without re-deriving the handle
   qh: QueueHandle<Self>,
@@ -178,8 +193,9 @@ struct AppState {
   surface_to_window: HashMap<ObjectId, usize>,
 
   picker: Option<PickerState>,
-  /// what the event loop returns. LoopSignal::stop fires on the
-  /// None->Some transition
+  /// what the event loop returns
+  ///
+  /// LoopSignal::stop fires on the None->Some transition
   outcome: Option<PickerOutcome>,
 }
 
@@ -484,28 +500,30 @@ fn finish(
   }
 }
 
-/// one in-flight live-magnifier region capture: requested around the
-/// cursor, uploaded into the placement's texture at its own physical
-/// coordinates when Ready so the magnifier's absolute-texel sampling
-/// works unchanged
+/// one in-flight live-magnifier region capture
+///
+/// requested around the cursor, uploaded into the placement's texture at
+/// its own physical coordinates when Ready so the magnifier's
+/// absolute-texel sampling works unchanged
 struct MagCapture {
   frame: ZwlrScreencopyFrameV1,
   window_idx: usize,
   /// physical texel origin the captured region uploads to
   phys_origin: (u32, u32),
-  /// shm params from the Buffer event. the buffer itself is created
-  /// on BufferDone (or immediately pre-v3)
+  /// shm params from the Buffer event
+  ///
+  /// the buffer itself is created on BufferDone (or immediately pre-v3)
   shm_params: Option<(u32, u32, u32, wl_shm::Format)>,
   buffer: Option<smithay_client_toolkit::shm::slot::Buffer>,
   y_invert: bool,
 }
 
-/// requests the next magnifier region capture when none is in flight and
-/// the magnifier is showing
+/// requests the next magnifier region capture
 ///
-/// runs after every dispatch batch, on each frame callback and on the
-/// 150 ms timer. the Ready and Failed handlers clear the in-flight slot,
-/// so captures pace themselves at about the compositor's rate
+/// does nothing while one is in flight or the magnifier is hidden. runs
+/// after every dispatch batch, on each frame callback and on the 150 ms
+/// timer. the Ready and Failed handlers clear the in-flight slot, so
+/// captures pace themselves at about the compositor's rate
 fn request_mag_capture(state: &mut AppState) {
   if state.mag_capture.is_some() || state.outcome.is_some() {
     return;
@@ -583,8 +601,10 @@ fn request_mag_capture(state: &mut AppState) {
   });
 }
 
-/// Ready: reorder the shm bytes to rgba and write them into the
-/// placement texture at the region's own physical origin
+/// writes a Ready capture into the placement texture
+///
+/// reorders the shm bytes to rgba and writes them at the region's own
+/// physical origin
 fn finish_mag_capture(state: &mut AppState) {
   let Some(cap) = state.mag_capture.take() else {
     return;
@@ -675,8 +695,10 @@ fn finish_mag_capture(state: &mut AppState) {
   state.mag_prev = Some((key.0, key.1, rgba));
 }
 
-/// arm one frame callback (with the empty commit that latches it) so
-/// the compositor's next paint triggers the next magnifier capture
+/// arms one frame callback that triggers the next magnifier capture
+///
+/// with the empty commit that latches it, so the compositor's next paint
+/// triggers the capture
 fn arm_mag_frame(state: &mut AppState, window_idx: usize) {
   if state.mag_frame_armed || state.outcome.is_some() {
     return;
@@ -834,8 +856,10 @@ fn route_input(state: &mut AppState, input: PickerInput) {
   }
 }
 
-/// re-evaluate a window's physical buffer dims after a Configure or
-/// PreferredScale event. no-op when nothing changed
+/// re-evaluates a window's physical buffer dims after a resize or rescale
+///
+/// runs after a Configure or PreferredScale event. no-op when nothing
+/// changed
 fn apply_scaling_change(state: &mut AppState, idx: usize) {
   // PreferredScale can arrive before the first Configure (Hyprland
   // does). logical_w/h are still 0 then and wp_viewport.set_destination
@@ -1160,8 +1184,9 @@ impl PointerHandler for AppState {
   }
 }
 
-/// surface-local logical coords -> VD coords by adding the output's
-/// logical_origin
+/// sends a pointer move, converting surface-local coords to VD coords
+///
+/// adds the output's logical_origin to the surface-local logical coords
 fn send_pointer_moved(state: &mut AppState, window: usize, surface_x: f64, surface_y: f64) {
   let Some(picker) = state.picker.as_ref() else {
     return;
@@ -1258,10 +1283,11 @@ delegate_noop!(AppState: WpFractionalScaleManagerV1);
 delegate_noop!(AppState: ZwlrVirtualPointerManagerV1);
 delegate_noop!(AppState: ZwlrVirtualPointerV1);
 
-/// [`OsCursorWarp`] impl driving the OS pointer via
-/// wlr-virtual-pointer-v1's `motion`. f64 deltas land as wl_fixed_t
-/// (24.8) on the wire, so sub-pixel arrow nudges on HiDPI hit exact pixel
-/// positions and the compositor's Motion echo matches `cursor_vd`
+/// [`OsCursorWarp`] backed by wlr-virtual-pointer-v1's `motion`
+///
+/// f64 deltas land as wl_fixed_t (24.8) on the wire, so sub-pixel arrow
+/// nudges on HiDPI hit exact pixels and the compositor's Motion echo
+/// matches `cursor_vd`
 struct WaylandWarp {
   vp: ZwlrVirtualPointerV1,
 }
