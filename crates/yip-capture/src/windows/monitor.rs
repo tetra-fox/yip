@@ -137,7 +137,7 @@ fn native_mode(device: &[u16; 32]) -> Option<(u32, u32)> {
   ok.as_bool().then_some((dm.dmPelsWidth, dm.dmPelsHeight))
 }
 
-/// effective dpi for the monitor, or the 96-dpi baseline if the query fails
+/// returns the monitor's effective dpi, or the 96-dpi baseline on failure
 fn effective_dpi(hmon: HMONITOR) -> u32 {
   let mut dpi_x = 0u32;
   let mut dpi_y = 0u32;
@@ -147,7 +147,7 @@ fn effective_dpi(hmon: HMONITOR) -> u32 {
   if r.is_ok() && dpi_x != 0 { dpi_x } else { 96 }
 }
 
-/// decode a null-terminated fixed wide buffer (szDevice) to a String
+/// decodes a null-terminated fixed wide buffer (szDevice) to a String
 fn wide_to_string(buf: &[u16]) -> String {
   let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
   String::from_utf16_lossy(&buf[..len])

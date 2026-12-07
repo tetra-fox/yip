@@ -352,12 +352,12 @@ impl DuplicationStream {
     })
   }
 
-  /// the recorded size in physical pixels, in the desktop's orientation
+  /// returns the recorded size in physical pixels, in the desktop's orientation
   pub const fn dimensions(&self) -> (u32, u32) {
     (self.width, self.height)
   }
 
-  /// the display's current refresh rate in Hz, the default recording fps
+  /// returns the display's refresh rate in Hz, the default recording fps
   pub const fn refresh_hz(&self) -> u32 {
     self.refresh_hz
   }
