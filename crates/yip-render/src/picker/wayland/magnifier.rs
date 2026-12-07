@@ -10,6 +10,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 use yip_capture::Rect;
 
 use super::AppState;
+use crate::picker::app::mark_window_dirty;
 
 /// one in-flight live-magnifier region capture
 ///
@@ -196,9 +197,7 @@ fn finish_mag_capture(state: &mut AppState) {
       depth_or_array_layers: 1,
     },
   );
-  if !picker.dirty.contains(&cap.window_idx) {
-    picker.dirty.push(cap.window_idx);
-  }
+  mark_window_dirty(&mut picker.dirty, cap.window_idx);
   state.mag_prev = Some((key.0, key.1, rgba));
 }
 
@@ -206,7 +205,7 @@ fn finish_mag_capture(state: &mut AppState) {
 ///
 /// with the empty commit that latches it, so the compositor's next paint
 /// triggers the capture
-pub(super) fn arm_mag_frame(state: &mut AppState, window_idx: usize) {
+fn arm_mag_frame(state: &mut AppState, window_idx: usize) {
   if state.mag_frame_window.is_some() || state.outcome.is_some() {
     return;
   }
