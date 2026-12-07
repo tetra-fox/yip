@@ -1,8 +1,10 @@
-//! the windows recording front: resolve the target monitor, build the
-//! continuous DDA frame source, install a console ctrl handler so Ctrl-C
-//! finalizes instead of killing the process mid-file, then hand off to the
-//! platform-neutral loop in [`super::session`]. the loop and the finalize
-//! policy are the same code the wayland front uses
+//! the windows recording front
+//!
+//! resolves the target monitor, builds the continuous DDA frame source,
+//! installs a console ctrl handler so Ctrl-C finalizes instead of killing the
+//! process mid-file, then hands off to the platform-neutral loop in
+//! [`super::session`]. the loop and the finalize policy are the same code the
+//! wayland front uses
 //!
 //! scope: the non-interactive whole-monitor targets (-d, and --fullscreen =
 //! the monitor under the cursor). region crops, the interactive picker,
@@ -21,12 +23,16 @@ use yip_capture::stream::DuplicationStream;
 
 use super::{RecCli, RecTarget, encoder, session};
 
-/// set by the console ctrl handler. the recording loop polls it and
-/// finalizes. mirrors the linux front's signal-set STOP
+/// set by the console ctrl handler to finalize the recording
+///
+/// the recording loop polls it and finalizes. mirrors the linux front's
+/// signal-set STOP
 static STOP: AtomicBool = AtomicBool::new(false);
 
-/// console control handler. for Ctrl-C and Ctrl-Break, returning TRUE skips
-/// the default handler, which would terminate the process before
+/// stops the recording on Ctrl-C and Ctrl-Break
+///
+/// the console control handler. for those two, returning TRUE skips the
+/// default handler, which would terminate the process before
 /// [`session::run_recording`] writes the mp4 trailer. a console close still
 /// ends the process once this returns
 unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core::BOOL {
@@ -60,8 +66,9 @@ fn monitor_under_cursor(outputs: &[OutputInfo]) -> Result<OutputInfo> {
     .context("the monitor under the cursor is not among the enumerated outputs")
 }
 
-/// map the resolved target to a single monitor. region and picker targets
-/// are not implemented on windows yet
+/// maps the resolved target to a single monitor
+///
+/// region and picker targets are not implemented on windows yet
 fn resolve_monitor(target: &RecTarget, outputs: &[OutputInfo]) -> Result<OutputInfo> {
   match target {
     RecTarget::Display(sel) => Ok(outputs[sel.resolve(outputs)?].clone()),
