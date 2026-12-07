@@ -82,15 +82,15 @@ use yip_render::frames::Crop;
 pub(crate) enum UiMode {
   /// ring + control panel around a physical crop of the output
   Region { crop: Crop },
-  /// ring + control panel around a window, allowed to overlap it. on
-  /// hyprland and KWin both follow the window's geometry. elsewhere (no
+  /// ring + control panel around a window, allowed to overlap it
+  ///
+  /// on Hyprland and KWin both follow the window's geometry. elsewhere (no
   /// compositor ipc for toplevel geometry) they stay where the window was
   /// picked
   Window {
     /// local to the primary output at pick time
     rect: Rect,
-    /// the picked window's handle, for the compositor's geometry
-    /// lookup while following
+    /// the picked window's handle, for geometry lookups while following
     handle: yip_capture::WindowHandle,
   },
   /// transient centered countdown, no chrome while recording
@@ -98,29 +98,35 @@ pub(crate) enum UiMode {
 }
 
 pub(crate) struct UiSpec {
-  /// every monitor; the window-follow panel re-homes its surface when
-  /// the window's center crosses to another one
+  /// every monitor
+  ///
+  /// the window-follow chrome re-homes its surface when the window's center
+  /// crosses to another one
   pub outputs: Vec<OutputInfo>,
-  /// index into `outputs`: where the chrome starts (the recorded
-  /// output, or the picked window's output)
+  /// index into `outputs` of the output the chrome starts on
+  ///
+  /// the recorded output, or the picked window's output
   pub primary: usize,
   pub mode: UiMode,
+  /// countdown length in seconds
   pub countdown: u32,
 }
 
 pub(crate) struct UiHandle {
   pub control: Arc<UiControl>,
   thread: Option<std::thread::JoinHandle<()>>,
-  /// the chrome is the fullscreen countdown overlay, which sits inside the
-  /// recorded area
+  /// whether the chrome is the fullscreen countdown overlay
+  ///
+  /// the overlay sits inside the recorded area
   overlay: bool,
 }
 
 impl UiHandle {
-  /// enter the recording phase. with the fullscreen countdown overlay this
-  /// waits for the ui thread to exit, which it does once the compositor has
-  /// processed the overlay's destroy, so no frame composited after this
-  /// returns shows it
+  /// enters the recording phase
+  ///
+  /// with the fullscreen countdown overlay this waits for the ui thread to
+  /// exit, which it does once the compositor has processed the overlay's
+  /// destroy. no frame composited after this returns shows the overlay
   pub(crate) fn begin_recording(&mut self) {
     self.control.phase.store(PHASE_RECORDING, Ordering::Release);
     if self.overlay {
@@ -128,8 +134,9 @@ impl UiHandle {
     }
   }
 
-  /// signal the thread to tear down and wait for it. also runs on
-  /// drop; this exists for eager teardown at a known point
+  /// signals the thread to tear down and waits for it
+  ///
+  /// drop does the same. this exists for eager teardown at a known point
   pub(crate) fn shutdown(mut self) {
     self.finish();
   }
