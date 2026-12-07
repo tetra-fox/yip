@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use raw_window_handle::{
   RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
@@ -214,7 +214,7 @@ pub(crate) fn run(
   let conn = Connection::connect_to_env().context("connecting to wayland for picker")?;
   let display_ptr = conn.backend().display_ptr() as *mut c_void;
 
-  let (globals, event_queue) =
+  let (globals, mut event_queue) =
     registry_queue_init::<AppState>(&conn).context("registry init for picker")?;
   let qh: QueueHandle<AppState> = event_queue.handle();
   let host = crate::overlay::Host::detect(&globals);
@@ -269,6 +269,16 @@ pub(crate) fn run(
     outcome: None,
   };
 
+  // the server answers the output and seat binds above with each output's
+  // info and each seat's capabilities, so one roundtrip delivers them all.
+  // a seat that gains a keyboard later is not waited for
+  event_queue
+    .roundtrip(&mut state)
+    .context("wayland roundtrip for outputs and seats")?;
+  if state.keyboard.is_none() {
+    bail!("no keyboard on the wayland seat (the picker needs one to cancel with Escape)");
+  }
+
   let mut event_loop = event_loop;
   WaylandSource::new(conn.clone(), event_queue)
     .insert(state.loop_handle.clone())
@@ -296,11 +306,6 @@ pub(crate) fn run(
       .map_err(|e| anyhow!("inserting magnifier timer into calloop: {e}"))?;
   }
 
-  // roundtrip until OutputState has outputs and SeatState has fired
-  // new_capability for the keyboard
-  drain_until(&mut event_loop, &mut state, |s| {
-    !s.output.outputs().any(|_| true) || s.keyboard.is_none()
-  })?;
   for (i, capture) in captures.iter().enumerate() {
     let cap_name = capture
       .name
@@ -949,7 +954,7 @@ impl SeatHandler for AppState {
         // initial press, the timer the repeats; both route the same
         // PickerInput::KeyPressed
         let loop_handle = self.loop_handle.clone();
-        if let Ok(k) = self.seat.get_keyboard_with_repeat(
+        match self.seat.get_keyboard_with_repeat(
           qh,
           &seat,
           None,
@@ -960,7 +965,8 @@ impl SeatHandler for AppState {
             }
           }),
         ) {
-          self.keyboard = Some(k);
+          Ok(k) => self.keyboard = Some(k),
+          Err(e) => tracing::warn!("keyboard init failed: {e}"),
         }
         // same seat gets the virtual pointer for arrow-key nudges.
         // without wlr-virtual-pointer-v1 (KDE/GNOME) we skip it; the
