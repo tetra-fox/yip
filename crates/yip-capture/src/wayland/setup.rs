@@ -123,7 +123,7 @@ fn bind_output_path(
   let screencast: Option<ZkdeScreencastUnstableV1> = globals.bind(qh, 1..=4, ()).ok();
   tracing::info!(
     screencast = screencast.is_some(),
-    "capturing over KWin ScreenShot2, no ext-image-copy-capture-v1",
+    "no ext-image-copy-capture-v1, KWin path: stills over ScreenShot2, recording over its screencast",
   );
   Ok(OutputPath::Kwin { stills, screencast })
 }
