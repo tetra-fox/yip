@@ -51,7 +51,7 @@ mod hyprland;
 pub(crate) mod kwin;
 pub(crate) mod screencast;
 mod setup;
-mod shm;
+pub(crate) mod shm;
 pub(crate) mod stream;
 mod toplevel;
 

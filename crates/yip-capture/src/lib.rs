@@ -37,6 +37,12 @@ pub mod stream {
   pub use crate::windows::DuplicationStream;
 }
 
+/// shm row decoding, shared with the picker's magnifier
+#[cfg(target_os = "linux")]
+pub mod shm {
+  pub use crate::wayland::shm::{decode_rows, decodes};
+}
+
 /// KWin D-Bus helpers: the session bus connection and result-field lookup
 #[cfg(target_os = "linux")]
 pub mod kwin {

@@ -614,7 +614,7 @@ fn finish_mag_capture(state: &mut AppState) {
   // the next capture waits for the compositor's next paint. the 150 ms
   // timer covers paints that fire no frame callback
   arm_mag_frame(state, cap.window_idx);
-  let (Some((w, h, stride, _format)), Some(buffer), Some(pool), Some(picker)) = (
+  let (Some((w, h, stride, format)), Some(buffer), Some(pool), Some(picker)) = (
     cap.shm_params,
     cap.buffer,
     state.mag_pool.as_mut(),
@@ -625,24 +625,8 @@ fn finish_mag_capture(state: &mut AppState) {
   let Some(canvas) = buffer.canvas(pool) else {
     return;
   };
-  // xrgb8888/argb8888 little-endian bytes are [b, g, r, a]
-  let mut rgba = vec![0u8; (w * h * 4) as usize];
-  for row in 0..h {
-    let src_row = if cap.y_invert { h - 1 - row } else { row };
-    let src = &canvas[(src_row * stride) as usize..][..(w * 4) as usize];
-    let dst = &mut rgba[(row * w * 4) as usize..][..(w * 4) as usize];
-    for (s, d) in src
-      .as_chunks::<4>()
-      .0
-      .iter()
-      .zip(dst.as_chunks_mut::<4>().0)
-    {
-      d[0] = s[2];
-      d[1] = s[1];
-      d[2] = s[0];
-      d[3] = 255;
-    }
-  }
+  let rgba = yip_capture::shm::decode_rows(canvas, w, h, stride, format, cap.y_invert)
+    .expect("the buffer event admits only decodable formats");
   // unchanged pixels: skip the upload and the redraw it would force,
   // so our own commit doesn't turn a static screen into a
   // paint-capture-paint loop
@@ -743,7 +727,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
         width,
         height,
         stride,
-      } if matches!(format, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888) => {
+      } if yip_capture::shm::decodes(format) => {
         let cap = state
           .mag_capture
           .as_mut()

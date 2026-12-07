@@ -255,14 +255,31 @@ pub(super) fn decode_to_rgba(
   })
 }
 
+/// whether [`decode_rows`] reads this format
+pub const fn decodes(format: wl_shm::Format) -> bool {
+  blue_first(format).is_some()
+}
+
+/// whether the format's in-memory byte order starts with blue
+///
+/// wl_shm formats are little-endian, so the in-memory order reverses the
+/// format name (Argb8888 -> B, G, R, A). `None` for formats
+/// [`decode_rows`] can't read
+const fn blue_first(format: wl_shm::Format) -> Option<bool> {
+  match format {
+    wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => Some(true),
+    wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => Some(false),
+    _ => None,
+  }
+}
+
 /// converts shm rows to RGBA in buffer orientation
 ///
-/// bottom row first when `y_invert`. wl_shm formats are little-endian, so
-/// the in-memory byte order reverses the format name (Argb8888 -> B, G, R, A
-/// in memory). alpha comes out 0xff for every format, since the GPU stitch
-/// drops it too and one capture must not differ by path. the format branch
-/// is hoisted out of the per-pixel loop so each inner loop auto-vectorizes
-fn decode_rows(
+/// bottom row first when `y_invert`. alpha comes out 0xff for every format,
+/// since the GPU stitch drops it too and one capture must not differ by
+/// path. fails on a format [`decodes`] rejects. the format branch is hoisted
+/// out of the per-pixel loop so each inner loop auto-vectorizes
+pub fn decode_rows(
   data: &[u8],
   width: u32,
   height: u32,
@@ -281,36 +298,35 @@ fn decode_rows(
     sy * stride
   };
 
-  match format {
-    wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => {
-      for y in 0..h {
-        let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
-        let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-        for (s, d) in src
-          .as_chunks::<4>()
-          .0
-          .iter()
-          .zip(dst.as_chunks_mut::<4>().0)
-        {
-          d[0] = s[2];
-          d[1] = s[1];
-          d[2] = s[0];
-          d[3] = 0xff;
-        }
+  let Some(blue_first) = blue_first(format) else {
+    bail!("unsupported shm format: {format:?}");
+  };
+  if blue_first {
+    for y in 0..h {
+      let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
+      let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
+      for (s, d) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0)
+      {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+        d[3] = 0xff;
       }
     }
-    wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => {
-      // memory order is already R, G, B, A. copy whole rows, then force alpha
-      for y in 0..h {
-        let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
-        let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-        dst.copy_from_slice(src);
-        for px in dst.as_chunks_mut::<4>().0 {
-          px[3] = 0xff;
-        }
+  } else {
+    // memory order is already R, G, B, A. copy whole rows, then force alpha
+    for y in 0..h {
+      let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
+      let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
+      dst.copy_from_slice(src);
+      for px in dst.as_chunks_mut::<4>().0 {
+        px[3] = 0xff;
       }
     }
-    other => bail!("unsupported shm format: {other:?}"),
   }
   Ok(rgba)
 }
