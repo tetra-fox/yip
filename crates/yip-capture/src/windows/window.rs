@@ -68,7 +68,11 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
 
   let picture = if ok.as_bool() {
     // SAFETY: bits points to ww*wh top-down BGRA pixels the DIB owns
-    Ok(crop_bgra_to_rgba(bits.cast::<u8>(), ww, wh, &wr, &fb))
+    Ok(crop_bgra_to_rgba(
+      bits.cast::<u8>(),
+      ww,
+      &frame_crop(&wr, &fb),
+    ))
   } else {
     Err(anyhow::anyhow!("PrintWindow returned false"))
   };
@@ -82,26 +86,58 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
   picture
 }
 
-/// crop the window bitmap to the visible frame `fb` (offset within `wr`) and
-/// reorder BGRA to packed opaque RGBA
-fn crop_bgra_to_rgba(src: *const u8, win_w: i32, win_h: i32, wr: &RECT, fb: &RECT) -> Picture {
-  let ox = (fb.left - wr.left).clamp(0, win_w);
-  let oy = (fb.top - wr.top).clamp(0, win_h);
-  let fw = (fb.right - fb.left).clamp(1, win_w - ox);
-  let fh = (fb.bottom - fb.top).clamp(1, win_h - oy);
+/// a crop of the window bitmap, in pixels from its top-left
+#[derive(Debug, PartialEq, Eq)]
+struct Crop {
+  x: i32,
+  y: i32,
+  w: i32,
+  h: i32,
+}
+
+/// the visible frame `fb` as a crop of the bitmap PrintWindow drew for the
+/// window rect `wr`. the two rects come from different apis and can
+/// disagree (a minimized window, a process that isn't per-monitor-v2
+/// aware), so the crop is their intersection, or the whole bitmap when
+/// they don't overlap
+fn frame_crop(wr: &RECT, fb: &RECT) -> Crop {
+  let left = fb.left.max(wr.left);
+  let top = fb.top.max(wr.top);
+  let right = fb.right.min(wr.right);
+  let bottom = fb.bottom.min(wr.bottom);
+  if right <= left || bottom <= top {
+    return Crop {
+      x: 0,
+      y: 0,
+      w: wr.right - wr.left,
+      h: wr.bottom - wr.top,
+    };
+  }
+  Crop {
+    x: left - wr.left,
+    y: top - wr.top,
+    w: right - left,
+    h: bottom - top,
+  }
+}
+
+/// copy `crop` out of the window bitmap, reordering BGRA to packed opaque
+/// RGBA. `crop` lies within the `win_w`-wide bitmap, as [`frame_crop`]
+/// guarantees
+fn crop_bgra_to_rgba(src: *const u8, win_w: i32, crop: &Crop) -> Picture {
   let (win_w, ox, oy, fw, fh) = (
     win_w as usize,
-    ox as usize,
-    oy as usize,
-    fw as usize,
-    fh as usize,
+    crop.x as usize,
+    crop.y as usize,
+    crop.w as usize,
+    crop.h as usize,
   );
   let stride = win_w * 4;
   let out_row = fw * 4;
   let mut rgba = vec![0u8; out_row * fh];
   for y in 0..fh {
-    // SAFETY: the DIB holds win_h rows of `stride` bytes; (oy+y) < win_h
-    // and the ox..ox+fw span stays within the row (clamped above)
+    // SAFETY: the DIB holds win_h rows of `stride` bytes. the crop lies
+    // within the bitmap, so (oy+y) < win_h and ox..ox+fw stays in the row
     let s = unsafe { std::slice::from_raw_parts(src.add((oy + y) * stride + ox * 4), out_row) };
     let d = &mut rgba[y * out_row..(y + 1) * out_row];
     for (sp, dp) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
@@ -137,4 +173,63 @@ fn frame_bounds(hwnd: HWND) -> Option<RECT> {
     )
   };
   hr.is_ok().then_some(r)
+}
+
+#[cfg(test)]
+mod tests {
+  use windows::Win32::Foundation::RECT;
+
+  use super::{Crop, frame_crop};
+
+  const fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+      left,
+      top,
+      right,
+      bottom,
+    }
+  }
+
+  #[test]
+  fn frame_crop_trims_the_shadow() {
+    let crop = frame_crop(&rect(100, 100, 520, 420), &rect(110, 100, 510, 410));
+    assert_eq!(
+      crop,
+      Crop {
+        x: 10,
+        y: 0,
+        w: 400,
+        h: 310
+      }
+    );
+  }
+
+  #[test]
+  fn frame_crop_falls_back_to_the_window_when_bounds_miss_it() {
+    // a minimized window's rect sits at -32000 while dwm reports elsewhere
+    let crop = frame_crop(&rect(-32000, -32000, -31840, -31972), &rect(0, 0, 160, 28));
+    assert_eq!(
+      crop,
+      Crop {
+        x: 0,
+        y: 0,
+        w: 160,
+        h: 28
+      }
+    );
+  }
+
+  #[test]
+  fn frame_crop_clips_bounds_past_the_window() {
+    let crop = frame_crop(&rect(0, 0, 100, 100), &rect(50, -20, 150, 80));
+    assert_eq!(
+      crop,
+      Crop {
+        x: 50,
+        y: 0,
+        w: 50,
+        h: 80
+      }
+    );
+  }
 }
