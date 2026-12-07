@@ -1,10 +1,11 @@
-//! per-window capture via PrintWindow. renders the window, including
-//! DWM/GPU-composited content (PW_RENDERFULLCONTENT), into a top-down 32-bit
-//! DIB, then crops to the visible frame bounds and reorders BGRA to RGBA.
-//! unlike a desktop crop this captures the window's own pixels even where
-//! another window overlaps it. some hardware-accelerated apps render black
-//! through PrintWindow. on failure the caller falls back to cropping the
-//! desktop
+//! per-window capture via PrintWindow
+//!
+//! renders the window, including DWM/GPU-composited content
+//! (PW_RENDERFULLCONTENT), into a top-down 32-bit DIB, then crops to the
+//! visible frame bounds and reorders BGRA to RGBA. unlike a desktop crop this
+//! captures the window's own pixels even where another window overlaps it.
+//! some hardware-accelerated apps render black through PrintWindow. on failure
+//! the caller falls back to cropping the desktop
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -99,11 +100,12 @@ struct Crop {
   h: i32,
 }
 
-/// the visible frame `fb` as a crop of the bitmap PrintWindow drew for the
-/// window rect `wr`. the two rects come from different apis and can
-/// disagree (a minimized window, a process that isn't per-monitor-v2
-/// aware), so the crop is their intersection, or the whole bitmap when
-/// they don't overlap
+/// returns the visible frame `fb` as a crop of the PrintWindow bitmap
+///
+/// the bitmap is the one PrintWindow drew for the window rect `wr`. the two
+/// rects come from different apis and can disagree (a minimized window, a
+/// process that isn't per-monitor-v2 aware), so the crop is their
+/// intersection, or the whole bitmap when they don't overlap
 fn frame_crop(wr: &RECT, fb: &RECT) -> Crop {
   let left = fb.left.max(wr.left);
   let top = fb.top.max(wr.top);
@@ -125,9 +127,10 @@ fn frame_crop(wr: &RECT, fb: &RECT) -> Crop {
   }
 }
 
-/// copy `crop` out of the window bitmap, reordering BGRA to packed opaque
-/// RGBA. `crop` lies within the `win_w`-wide bitmap, as [`frame_crop`]
-/// guarantees
+/// copies `crop` out of the window bitmap as packed opaque RGBA
+///
+/// reorders BGRA to RGBA. `crop` lies within the `win_w`-wide bitmap, as
+/// [`frame_crop`] guarantees
 ///
 /// `src` must point at a top-down bitmap of at least `crop.y + crop.h` rows
 /// of `win_w * 4` bytes

@@ -1,7 +1,8 @@
-//! desktop capture via DXGI Desktop Duplication. unlike Windows.Graphics.
-//! Capture it draws no on-screen security border. capture takes whole
-//! monitors and the shared stitch path crops, so DDA's monitor-only scope
-//! costs nothing.
+//! desktop capture via DXGI Desktop Duplication
+//!
+//! unlike Windows.Graphics.Capture it draws no on-screen security border.
+//! capture takes whole monitors and the shared stitch path crops, so DDA's
+//! monitor-only scope costs nothing.
 //!
 //! DDA leaves the OS cursor out of the frame. screenshots taken with
 //! `--cursor` get it drawn on by `cursor.rs`, and recordings go without it
@@ -31,13 +32,16 @@ use windows::core::PCWSTR;
 
 use crate::Picture;
 
-/// give up if the desktop never presents a frame into the duplication surface
-/// this long. a live desktop presents within a frame or two. a perfectly
-/// static one may not present at all
+/// how long to wait for the desktop's first present before giving up
+///
+/// the present lands in the duplication surface. a live desktop presents
+/// within a frame or two. a perfectly static one may not present at all
 const FRAME_DEADLINE: Duration = Duration::from_secs(2);
 
-/// per-monitor duplication targets, built once and reused across a capture
-/// batch. one d3d11 device per adapter, shared by that adapter's outputs
+/// per-monitor duplication targets for one capture batch
+///
+/// built once and reused across the batch. one d3d11 device per adapter,
+/// shared by that adapter's outputs
 pub(super) struct Duplicator {
   monitors: Vec<MonitorTarget>,
 }
@@ -198,8 +202,10 @@ fn capture_output(
   picture
 }
 
-/// copy a gpu texture into a cpu-readable staging texture, map it, and
-/// reorder BGRA rows to packed opaque RGBA, turned by the output's `rotation`
+/// reads a gpu texture back as packed opaque RGBA
+///
+/// copies the texture into a cpu-readable staging texture, maps it, and
+/// reorders BGRA rows to RGBA, turned by the output's `rotation`
 fn read_texture(
   device: &ID3D11Device,
   context: &ID3D11DeviceContext,
@@ -268,18 +274,20 @@ fn read_texture(
 pub struct DuplicationStream {
   device: ID3D11Device,
   context: ID3D11DeviceContext,
-  /// kept to re-duplicate after DXGI_ERROR_ACCESS_LOST (mode change,
-  /// fullscreen app takes exclusive control, secure desktop)
+  /// the output, kept to duplicate it again after an access loss
+  ///
+  /// DXGI_ERROR_ACCESS_LOST comes from a mode change, a fullscreen app taking
+  /// exclusive control, or the secure desktop
   output: IDXGIOutput1,
   /// `None` from an access loss until the output can be duplicated again
   dupl: Option<IDXGIOutputDuplication>,
   /// how the output is rotated. the duplicated surface comes unrotated
   rotation: DXGI_MODE_ROTATION,
-  /// reused cpu-readable copy target, created on each duplication's first
-  /// frame
+  /// reused cpu-readable copy target, made on each duplication's first frame
   staging: Option<ID3D11Texture2D>,
-  /// the recorded size in the desktop's orientation, fixed for the stream
-  /// since the encoder opens at it
+  /// the recorded size in the desktop's orientation
+  ///
+  /// fixed for the stream since the encoder opens at it
   width: u32,
   height: u32,
   refresh_hz: u32,
@@ -301,8 +309,9 @@ enum Pump {
   AccessLost,
 }
 
-/// how long to wait between duplication attempts while the output is out of
-/// reach. DXGI has no event for the user desktop coming back
+/// pause between duplication attempts while the output is out of reach
+///
+/// DXGI has no event for the user desktop coming back
 const REDUPLICATE_INTERVAL: Duration = Duration::from_millis(50);
 
 impl DuplicationStream {
@@ -353,8 +362,9 @@ impl DuplicationStream {
     self.refresh_hz
   }
 
-  /// the newest converted frame, tightly packed rgba. all zeros until the
-  /// first `next_frame` returns true
+  /// returns the newest converted frame as tightly packed rgba
+  ///
+  /// all zeros until the first `next_frame` returns true
   pub fn rgba(&self) -> &[u8] {
     &self.rgba
   }
@@ -397,9 +407,10 @@ impl DuplicationStream {
     }
   }
 
-  /// acquire one frame from `dupl` and copy a present to the staging
-  /// texture. every acquired frame is released before this returns, error or
-  /// not, or the next acquire fails with DXGI_ERROR_INVALID_CALL
+  /// acquires one frame from `dupl` and copies a present to the staging texture
+  ///
+  /// every acquired frame is released before this returns, error or not, or
+  /// the next acquire fails with DXGI_ERROR_INVALID_CALL
   fn pump(&mut self, dupl: &IDXGIOutputDuplication, timeout_ms: u32) -> Result<Pump> {
     let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
     let mut resource: Option<IDXGIResource> = None;
@@ -430,9 +441,10 @@ impl DuplicationStream {
     }
   }
 
-  /// duplicate the output again after an access loss. `None` while the
-  /// secure desktop (UAC prompt, ctrl+alt+del, lock screen) or another
-  /// duplication holds it
+  /// duplicates the output again after an access loss
+  ///
+  /// `None` while the secure desktop (UAC prompt, ctrl+alt+del, lock screen)
+  /// or another duplication holds it
   fn duplicate(&mut self) -> Result<Option<IDXGIOutputDuplication>> {
     // SAFETY: output and device are live
     match unsafe { self.output.DuplicateOutput(&self.device) } {
@@ -450,8 +462,9 @@ impl DuplicationStream {
     }
   }
 
-  /// copy an acquired frame into the reused staging texture, creating it on
-  /// the duplication's first frame
+  /// copies an acquired frame into the reused staging texture
+  ///
+  /// creates the texture on the duplication's first frame
   fn copy_to_staging(&mut self, resource: Option<&IDXGIResource>) -> Result<()> {
     let source: ID3D11Texture2D = resource
       .context("AcquireNextFrame returned no resource")?
@@ -495,8 +508,10 @@ impl DuplicationStream {
     Ok(())
   }
 
-  /// map the staging texture and reorder its BGRA rows into the reused rgba
-  /// buffer, turned to the desktop's orientation
+  /// maps the staging texture into the reused rgba buffer
+  ///
+  /// its BGRA rows are reordered to rgba and turned to the desktop's
+  /// orientation
   fn map_staging(&mut self) -> Result<()> {
     let staging = self.staging.as_ref().context("no frame to map")?;
     let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -550,8 +565,7 @@ const fn is_rotated(rotation: DXGI_MODE_ROTATION) -> bool {
   )
 }
 
-/// the size of a `width`x`height` duplicated surface in the desktop's
-/// orientation
+/// returns a `width`x`height` duplicated surface's size, desktop-oriented
 const fn rotated_size(width: u32, height: u32, rotation: DXGI_MODE_ROTATION) -> (u32, u32) {
   match rotation {
     DXGI_MODE_ROTATION_ROTATE90 | DXGI_MODE_ROTATION_ROTATE270 => (height, width),
@@ -559,9 +573,11 @@ const fn rotated_size(width: u32, height: u32, rotation: DXGI_MODE_ROTATION) -> 
   }
 }
 
-/// turn packed rgba of the unrotated `width`x`height` duplicated surface into
-/// the desktop's orientation, into `dst` (resized to fit). the mapping is the
-/// one microsoft's DesktopDuplication sample uses for each rotation
+/// turns packed rgba of a duplicated surface to the desktop's orientation
+///
+/// the source is the unrotated `width`x`height` surface. the result goes into
+/// `dst` (resized to fit). the mapping is the one microsoft's
+/// DesktopDuplication sample uses for each rotation
 fn rotate_rgba(
   src: &[u8],
   width: u32,
@@ -588,8 +604,10 @@ fn rotate_rgba(
   });
 }
 
-/// the current refresh rate of the monitor behind `output`, in Hz, from its
-/// active display mode. 60 if the query fails or reports the hardware default
+/// returns the current refresh rate of `output`'s monitor, in Hz
+///
+/// read from its active display mode. 60 if the query fails or reports the
+/// hardware default
 fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
   // SAFETY: output is a live DXGI output
   let Ok(desc) = (unsafe { output.GetDesc() }) else {
@@ -616,9 +634,11 @@ fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
   }
 }
 
-/// reorder a mapped BGRA staging texture (row pitch may exceed width*4) into
-/// tightly packed RGBA with opaque alpha, into the caller's buffer (resized to
-/// fit). screenshots and recordings are opaque, so alpha is forced 0xff
+/// reorders a mapped BGRA staging texture into packed opaque RGBA
+///
+/// the row pitch may exceed width*4. the output is tightly packed, into the
+/// caller's buffer (resized to fit). screenshots and recordings are opaque, so
+/// alpha is forced 0xff
 ///
 /// `src` must point at `height` rows of `row_pitch` bytes, with
 /// `row_pitch >= width * 4`
@@ -660,6 +680,8 @@ unsafe fn bgra_to_rgba_into(
   });
 }
 
+/// reorders BGRA rows into a new packed RGBA buffer
+///
 /// allocating form of [`bgra_to_rgba_into`], for the single-shot screenshot
 /// path
 ///
