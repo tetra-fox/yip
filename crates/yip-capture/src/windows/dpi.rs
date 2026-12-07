@@ -6,19 +6,36 @@
 
 use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows::Win32::UI::HiDpi::{
-  DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+  AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+  GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext,
 };
 
 /// opts the process into per-monitor-v2 dpi awareness
 ///
-/// idempotent in effect: a later call fails with ERROR_ACCESS_DENIED because
-/// the first already set it, and that error is ignored
+/// ERROR_ACCESS_DENIED means the process default was set earlier, by a call, the
+/// manifest or the exe's compatibility override. it warns when that default is
+/// not per-monitor-v2, since monitor rects then come back dpi-scaled
 pub(super) fn ensure_per_monitor_v2() {
   // SAFETY: no preconditions. the call only sets a process-wide flag
   let set = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-  if let Err(e) = set
-    && e.code() != ERROR_ACCESS_DENIED.to_hresult()
-  {
+  let Err(e) = set else {
+    return;
+  };
+  if e.code() != ERROR_ACCESS_DENIED.to_hresult() {
     tracing::warn!("setting per-monitor-v2 dpi awareness failed: {e}");
+    return;
+  }
+  // SAFETY: no preconditions. both are dpi awareness context handles, the
+  // thread's own and a predefined one
+  let in_force = unsafe {
+    AreDpiAwarenessContextsEqual(
+      GetThreadDpiAwarenessContext(),
+      DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    )
+  };
+  if !in_force.as_bool() {
+    tracing::warn!(
+      "dpi awareness set before startup is not per-monitor-v2, geometry may be scaled"
+    );
   }
 }
