@@ -693,8 +693,9 @@ impl UiState {
     self.control.phase.load(Ordering::Acquire)
   }
 
-  /// time left in the countdown on the session's clock, the whole
-  /// countdown until the session starts it
+  /// returns the time left in the countdown on the session's clock
+  ///
+  /// the whole countdown until the session starts it
   fn countdown_left(&self) -> Duration {
     let whole = Duration::from_secs(self.spec.countdown.into());
     self
@@ -704,8 +705,9 @@ impl UiState {
       .map_or(whole, |end| end.saturating_duration_since(Instant::now()))
   }
 
-  /// time since the instant video frame 0 stands for, zero until the
-  /// encoder starts
+  /// returns the time since the instant video frame 0 stands for
+  ///
+  /// zero until the encoder starts
   fn recording_elapsed(&self) -> Duration {
     self
       .control
@@ -714,9 +716,10 @@ impl UiState {
       .map_or(Duration::ZERO, Instant::elapsed)
   }
 
-  /// the chrome has nothing left to show: the recording ended, or it
-  /// started and the chrome is the countdown overlay, which would be in
-  /// the frames
+  /// whether the chrome has nothing left to show
+  ///
+  /// true once the recording ended, or once it started when the chrome is the
+  /// countdown overlay, which would be in the frames
   fn finished(&self) -> bool {
     match self.phase() {
       PHASE_DONE => true,
@@ -725,7 +728,9 @@ impl UiState {
     }
   }
 
-  /// esc cancels during the countdown and stops (saves) while recording
+  /// cancels during the countdown and stops (saves) while recording
+  ///
+  /// esc runs it
   fn request_cancel_or_stop(&self) {
     match self.phase() {
       PHASE_COUNTDOWN => self.control.cancel.store(true, Ordering::Release),
@@ -734,7 +739,8 @@ impl UiState {
     }
   }
 
-  /// switch the chrome's keyboard interactivity and commit it on its own.
+  /// switches the chrome's keyboard interactivity in a commit of its own
+  ///
   /// the attached buffer stays as it is
   fn set_keyboard_interactivity(&self, interactivity: KeyboardInteractivity) {
     if let Some(layer) = &self.layer {
@@ -758,8 +764,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// how long the compositor gets to configure the first surface
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// send queued requests, wait up to `timeout` for the compositor to send
-/// anything, and dispatch what arrived
+/// sends queued requests and dispatches what arrives within `timeout`
 fn dispatch_within(
   queue: &mut EventQueue<UiState>,
   state: &mut UiState,
@@ -869,7 +874,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   Ok(())
 }
 
-/// create the chrome surface and run it until the chrome is finished
+/// creates the chrome surface and runs it until the chrome is finished
 fn show(
   event_queue: &mut EventQueue<UiState>,
   state: &mut UiState,
@@ -934,8 +939,10 @@ fn show(
   Ok(())
 }
 
-/// animation step for redraw dedup: one per TICK of the countdown (ring
-/// lerp and digit) or of the recording (elapsed readout)
+/// returns the animation step that redraw dedups on
+///
+/// one per TICK of the countdown (ring color and digit) or of the recording
+/// (elapsed readout)
 fn anim_step(state: &UiState, phase: u8) -> u32 {
   let clock = match phase {
     PHASE_COUNTDOWN => state.countdown_left(),
