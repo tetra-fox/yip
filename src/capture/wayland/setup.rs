@@ -100,12 +100,18 @@ fn bind_output_path(
       toplevel_source_mgr,
     }));
   }
-  let kwin = KwinScreenshot::connect().context(
+  let stills = KwinScreenshot::connect().context(
     "compositor exposes neither ext-image-copy-capture-v1 \
      (ext_output_image_capture_source_manager_v1 + ext_image_copy_capture_manager_v1) \
      nor KWin's org.kde.KWin.ScreenShot2 D-Bus interface",
   )?;
-  Ok(OutputPath::Kwin(kwin))
+  Ok(OutputPath::Kwin {
+    stills,
+    // stills don't need it. a missing global only fails a recording, which
+    // says so when it asks
+    #[cfg(feature = "rec")]
+    screencast: globals.bind(qh, 1..=4, ()).ok(),
+  })
 }
 
 fn bind_outputs(

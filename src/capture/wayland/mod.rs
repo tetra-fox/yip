@@ -10,6 +10,8 @@
 //! - `shm.rs` / `dmabuf.rs`: the two ext-image-copy-capture output paths
 //! - `kwin.rs`: output stills over KWin's ScreenShot2 D-Bus interface, for
 //!   KWin without ext-image-copy-capture
+//! - `stream.rs` / `screencast.rs`: recording feeds, an ext-image-copy-capture
+//!   session or a PipeWire node from KWin's screencast protocol
 
 use std::collections::HashMap;
 
@@ -37,11 +39,15 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLi
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::ZxdgOutputV1;
 use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
+#[cfg(feature = "rec")]
+use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1;
 
 mod dispatch;
 mod dmabuf;
 mod hyprland;
 mod kwin;
+#[cfg(feature = "rec")]
+mod screencast;
 mod setup;
 mod shm;
 #[cfg(feature = "rec")]
@@ -80,8 +86,14 @@ pub(super) const fn cursor_opts(include_cursor: bool) -> Options {
 pub(super) enum OutputPath {
   /// ext-image-copy-capture-v1: shm or dmabuf, stills and recording
   Ext(ExtCapture),
-  /// KWin without ext-image-copy-capture: stills over D-Bus, CPU only
-  Kwin(kwin::KwinScreenshot),
+  /// KWin without ext-image-copy-capture: stills over D-Bus, CPU only, and
+  /// recording through KWin's screencast global. `screencast` is `None`
+  /// when KWin doesn't expose that global to this client
+  Kwin {
+    stills: kwin::KwinScreenshot,
+    #[cfg(feature = "rec")]
+    screencast: Option<ZkdeScreencastUnstableV1>,
+  },
 }
 
 /// the ext-image-capture-source + ext-image-copy-capture globals
@@ -135,6 +147,10 @@ pub(super) struct State {
   /// dmabuf path allocates on the device the preceding output capture
   /// negotiated (the picker always captures outputs first)
   pub(super) last_dmabuf_dev: Option<u64>,
+  /// what KWin answered the pending screencast request with. one request is
+  /// in flight at a time, so one slot suffices
+  #[cfg(feature = "rec")]
+  pub(super) screencast: Option<screencast::Reply>,
 }
 
 /// state accumulated while a Hyprland-native capture is in flight,
@@ -302,9 +318,10 @@ pub(super) struct Bindings {
 /// Wayland [`crate::capture::Capturer`]. owns the connection, event queue,
 /// protocol handles, and per-output state behind the trait
 pub struct WaylandCapturer {
-  // must outlive the event queue (sctk globals Arc-hold it); owned here,
-  // not dispatched against
-  _conn: Connection,
+  // must outlive the event queue (sctk globals Arc-hold it). not
+  // dispatched against, recording feeds clone it to flush their teardown
+  #[cfg_attr(not(feature = "rec"), allow(dead_code))]
+  conn: Connection,
   pub(super) bindings: Bindings,
   pub(super) state: State,
   pub(super) event_queue: EventQueue<State>,
@@ -322,7 +339,7 @@ impl WaylandCapturer {
       Connection::connect_to_env().context("WAYLAND_DISPLAY not set or compositor unreachable")?;
     let (bindings, state, event_queue, toplevel_list) = setup::setup(&conn)?;
     Ok(Self {
-      _conn: conn,
+      conn,
       bindings,
       state,
       event_queue,
@@ -382,8 +399,8 @@ impl crate::capture::Capturer for WaylandCapturer {
     } = request;
     match (&self.bindings.output_path, delivery) {
       // kwin only hands back CPU pixels, so a gpu request uploads them
-      (OutputPath::Kwin(kwin), _) => {
-        let frames = kwin.capture_outputs(outputs, include_cursor)?;
+      (OutputPath::Kwin { stills, .. }, _) => {
+        let frames = stills.capture_outputs(outputs, include_cursor)?;
         Ok(shm_frames_to_captures(outputs, frames))
       }
       (OutputPath::Ext(ext), OutputDelivery::Cpu) => {

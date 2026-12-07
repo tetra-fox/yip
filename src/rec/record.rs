@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, bail};
 
 use crate::capture::wayland::WaylandCapturer;
+use crate::capture::wayland::stream::{OutputFeed, OutputStream};
 use crate::capture::{Capturer, OutputCapture, OutputInfo};
 use crate::gpu;
 
 use super::frames::{Crop, FrameConverter};
-use super::source::WaylandFrameSource;
+use super::source::{FrameSource, PipewireFrameSource, WaylandFrameSource};
 use super::{RecCli, RecTarget, audio, encoder, session, ui};
 
 /// set from the signal handler; a plain atomic store is
@@ -179,6 +180,53 @@ fn area_crop(
   Ok(Some(Crop { x, y, w, h }))
 }
 
+/// the video half of a recording: opened and sized before the countdown,
+/// started when it ends
+// one value per recording, moved a few times before it settles, so the
+// size gap costs nothing worth a box
+#[allow(clippy::large_enum_variant)]
+enum Video<'cap> {
+  Wayland(OutputStream<'cap>),
+  Pipewire(PipewireFrameSource),
+}
+
+impl<'cap> Video<'cap> {
+  /// the full frame the source delivers, before any crop
+  const fn size(&self) -> (u32, u32) {
+    match self {
+      Self::Wayland(stream) => (stream.width, stream.height),
+      Self::Pipewire(source) => (source.width, source.height),
+    }
+  }
+
+  /// let frames flow into `conv`. `target` is the encoder's size
+  fn start(
+    self,
+    conv: FrameConverter,
+    warmed: &'cap gpu::Prewarmed,
+    target: (u32, u32),
+  ) -> Result<Box<dyn FrameSource + 'cap>> {
+    match self {
+      Self::Wayland(mut stream) => {
+        let handles = stream.take_handles();
+        let mut source = WaylandFrameSource {
+          stream,
+          handles,
+          conv,
+          warmed,
+          target,
+        };
+        source.stream.arm(0)?;
+        Ok(Box::new(source))
+      }
+      Self::Pipewire(mut source) => {
+        source.start(conv)?;
+        Ok(Box::new(source))
+      }
+    }
+  }
+}
+
 /// what the recording picker resolved to: a monitor sub-rect, or a
 /// window (space + click, same as image mode) recorded via the ext
 /// toplevel stream
@@ -303,21 +351,36 @@ pub fn record(rec: &RecCli) -> Result<()> {
   let query = gpu::dmabuf_modifier_query(&warmed);
   // chrome geometry works in the physical space of the output the
   // chrome sits on, which for windows is not the capture buffer
-  let (mut stream, crop, ui_mode, output_name) = match setup {
+  // KWin's cast stays open until the recording finalizes, and closes after
+  // the source reading it drops
+  let (video, crop, ui_mode, output_name, _screencast) = match setup {
     Setup::Output(output, area, picked_crop) => {
-      let stream = capturer.open_output_stream(&output, &query, !rec.no_cursor)?;
+      let (video, screencast) = match capturer.open_output_feed(&output, &query, !rec.no_cursor)? {
+        OutputFeed::Ext(stream) => (Video::Wayland(stream), None),
+        OutputFeed::Pipewire(cast) => (
+          Video::Pipewire(PipewireFrameSource::connect(cast.node, &query, fps)?),
+          Some(cast),
+        ),
+      };
+      let (buf_w, buf_h) = video.size();
       let crop = match picked_crop {
         Some(c) => Some(c),
-        None => area_crop(&area, &output, &outputs, stream.width, stream.height)?,
+        None => area_crop(&area, &output, &outputs, buf_w, buf_h)?,
       };
       // a ring + panel around a sub-monitor region, or a transient
       // countdown overlay when the whole monitor records (no
       // outside space, persistent chrome would land in the frames)
       let ui_mode = match crop {
-        Some(c) if (c.w, c.h) != (stream.width, stream.height) => ui::UiMode::Region { crop: c },
+        Some(c) if (c.w, c.h) != (buf_w, buf_h) => ui::UiMode::Region { crop: c },
         _ => ui::UiMode::Fullscreen,
       };
-      (stream, crop, ui_mode, output.name.unwrap_or_default())
+      (
+        video,
+        crop,
+        ui_mode,
+        output.name.unwrap_or_default(),
+        screencast,
+      )
     }
     Setup::Window(identifier, handles, output, rect) => {
       let stream = capturer.open_toplevel_stream(&identifier, &query, !rec.no_cursor)?;
@@ -333,14 +396,15 @@ pub fn record(rec: &RecCli) -> Result<()> {
       // panel near the window's rect at pick time; no ring, the
       // window can move out from under one
       (
-        stream,
+        Video::Wayland(stream),
         crop,
         ui::UiMode::Window { rect, handles },
         output.name.unwrap_or_default(),
+        None,
       )
     }
   };
-  let (width, height) = crop.map_or((stream.width, stream.height), |c| (c.w, c.h));
+  let (width, height) = crop.map_or_else(|| video.size(), |c| (c.w, c.h));
   if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
     bail!("capture buffer {width}x{height} has odd dimensions; H.265 4:2:0 needs even");
   }
@@ -376,8 +440,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     .phase
     .store(session::PHASE_RECORDING, Ordering::Release);
 
-  let handles = stream.take_handles();
-  let conv = FrameConverter::new(&warmed, (stream.width, stream.height), crop);
+  let conv = FrameConverter::new(&warmed, video.size(), crop);
   // capture starts after the countdown so no countdown-time audio
   // leaks in; from here both clocks (video ticks, audio samples)
   // count from the same start
@@ -395,15 +458,14 @@ pub fn record(rec: &RecCli) -> Result<()> {
     fps,
     max_frames: rec.duration.map(|secs| i64::from(secs) * i64::from(fps)),
   };
-  let mut source = WaylandFrameSource {
-    stream,
-    handles,
-    conv,
-    warmed: &warmed,
-    target: (width, height),
-  };
-  source.stream.arm(0)?;
-  let result = session::run_recording(&mut source, params, &chrome.control, &STOP, audio_capture);
+  let mut source = video.start(conv, &warmed, (width, height))?;
+  let result = session::run_recording(
+    source.as_mut(),
+    params,
+    &chrome.control,
+    &STOP,
+    audio_capture,
+  );
 
   // chrome teardown after the recording finalizes (run_recording owns the
   // encoder thread and writes the trailer before returning)

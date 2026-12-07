@@ -233,12 +233,21 @@ pub fn fourcc_importable(fourcc: u32) -> bool {
   formats_for(fourcc).is_ok()
 }
 
+/// the fourccs [`import_to_wgpu`] samples, most preferred first. the order
+/// matches the shm path
+pub const FOURCC_PREFERENCE: [u32; 4] = [
+  DrmFourcc::Argb8888 as u32,
+  DrmFourcc::Xrgb8888 as u32,
+  DrmFourcc::Abgr8888 as u32,
+  DrmFourcc::Xbgr8888 as u32,
+];
+
 /// pick a `(fourcc, modifier-intersection)` pair from the compositor's
 /// offered list, given the driver's per-format supported-modifier table.
 /// the intersection is the list passed to gbm, which picks one when
 /// allocating.
 ///
-/// fourcc preference order matches the shm path. INVALID is dropped (a
+/// fourccs go in [`FOURCC_PREFERENCE`] order. INVALID is dropped (a
 /// wildcard, not a layout, so it can't go through the explicit-modifier
 /// import); LINEAR is an explicit modifier like any other and stays
 /// eligible
@@ -246,13 +255,7 @@ pub fn pick_dmabuf_format(
   compositor_offered: &[(u32, Vec<u64>)],
   driver_supported: &dyn Fn(u32) -> Vec<u64>,
 ) -> Option<(u32, Vec<u64>)> {
-  const PREF: &[u32] = &[
-    DrmFourcc::Argb8888 as u32,
-    DrmFourcc::Xrgb8888 as u32,
-    DrmFourcc::Abgr8888 as u32,
-    DrmFourcc::Xbgr8888 as u32,
-  ];
-  for want in PREF {
+  for want in &FOURCC_PREFERENCE {
     let Some((fourcc, comp_mods)) = compositor_offered.iter().find(|(f, _)| f == want) else {
       continue;
     };

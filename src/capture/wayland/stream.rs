@@ -9,7 +9,10 @@
 //!
 //! recording has no shm fallback: a readback-decode-upload round trip
 //! per frame can't hold 4k60, so a compositor that can't do dmabuf
-//! can't record. the error says so instead of degrading
+//! can't record. the error says so instead of degrading.
+//!
+//! [`WaylandCapturer::open_output_feed`] is where an output recording
+//! picks this session or KWin's screencast (`screencast.rs`)
 
 use std::os::fd::AsFd;
 use std::time::Instant;
@@ -27,6 +30,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1
 use crate::capture::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
 use crate::capture::{ModifierQuery, OutputInfo};
 
+use super::screencast::Screencast;
 use super::{
   ExtCapture, OutputPath, SessionState, State, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts,
 };
@@ -72,11 +76,59 @@ pub enum WaitOutcome {
   Resized,
 }
 
+/// a live feed of one output for recording, by whichever route the
+/// compositor offers
+// one value per recording, moved a few times before it settles, so the
+// size gap costs nothing worth a box
+#[allow(clippy::large_enum_variant)]
+pub enum OutputFeed<'a> {
+  /// an ext-image-copy-capture session pumped through this connection
+  Ext(OutputStream<'a>),
+  /// KWin's cast into a PipeWire node, which the recorder reads directly
+  Pipewire(Screencast),
+}
+
 impl WaylandCapturer {
+  /// open a recording feed on `output`, the one place that picks the
+  /// ext session or KWin's screencast
+  pub fn open_output_feed(
+    &mut self,
+    output: &OutputInfo,
+    modifier_query: ModifierQuery<'_>,
+    include_cursor: bool,
+  ) -> Result<OutputFeed<'_>> {
+    match &self.bindings.output_path {
+      OutputPath::Ext(_) => Ok(OutputFeed::Ext(self.open_output_stream(
+        output,
+        modifier_query,
+        include_cursor,
+      )?)),
+      OutputPath::Kwin {
+        screencast: Some(manager),
+        ..
+      } => {
+        // a proxy is a refcounted handle. the clone lets the request go
+        // out while the reply wait borrows the capturer mutably
+        let manager = manager.clone();
+        Ok(OutputFeed::Pipewire(self.open_screencast(
+          &manager,
+          output,
+          include_cursor,
+        )?))
+      }
+      OutputPath::Kwin {
+        screencast: None, ..
+      } => bail!(
+        "KWin doesn't expose zkde_screencast_unstable_v1 to yip; \
+         Plasma before 6.8 only lets apps allowlisted in a .desktop file record"
+      ),
+    }
+  }
+
   /// open a recording stream on `output`. negotiates the session's
   /// dmabuf format against the driver's modifiers, allocates the
   /// buffer pair, and leaves the stream ready to arm
-  pub fn open_output_stream(
+  fn open_output_stream(
     &mut self,
     output: &OutputInfo,
     modifier_query: ModifierQuery<'_>,

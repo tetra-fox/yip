@@ -5,9 +5,10 @@
 //! dmabuf streams, gpu conversion, y-flips, crops -- is the
 //! platform's business.
 //!
-//! one impl per platform: wayland (ext-image-copy-capture stream +
-//! wgpu convert) today; a windows impl (Windows.Graphics.Capture +
-//! d3d readback) slots in beside it
+//! on linux, two impls: the wayland one (ext-image-copy-capture stream +
+//! wgpu convert) and a PipeWire node's dmabuf frames, which is how KWin
+//! records (`source/pipewire.rs`). the windows impl (desktop duplication +
+//! d3d readback) sits at the bottom of this file
 
 use std::time::Instant;
 
@@ -27,6 +28,10 @@ pub trait FrameSource {
   fn rgba(&self) -> &[u8];
 }
 
+#[cfg(target_os = "linux")]
+mod pipewire;
+#[cfg(target_os = "linux")]
+pub use pipewire::PipewireFrameSource;
 #[cfg(target_os = "linux")]
 pub use wayland::WaylandFrameSource;
 
