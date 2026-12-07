@@ -40,7 +40,7 @@ impl Bindings {
   /// capture every output into a freshly-allocated dmabuf. all-or-
   /// nothing: if any output lacks dmabuf or any gbm allocation fails,
   /// returns `Ok(None)` so the caller falls back to
-  /// [`Self::capture_outputs`] (shm). protocol/dispatch errors propagate
+  /// [`Self::capture_outputs_shm`]. protocol/dispatch errors propagate
   /// as `Err`.
   ///
   /// `driver_modifiers` queries the driver's supported modifiers for a
