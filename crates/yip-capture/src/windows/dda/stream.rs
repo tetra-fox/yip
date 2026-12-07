@@ -4,10 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::E_ACCESSDENIED;
-use windows::Win32::Graphics::Direct3D11::{
-  D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
-  D3D11_USAGE_STAGING, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
-};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION;
 use windows::Win32::Graphics::Dxgi::{
   DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, DXGI_ERROR_WAIT_TIMEOUT,
@@ -17,16 +14,15 @@ use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplay
 use windows::core::Interface;
 use windows::core::PCWSTR;
 
-use super::{Duplicator, MonitorTarget, bgra_to_rgba_into, is_rotated, rotate_rgba, rotated_size};
+use super::{Duplicator, MonitorTarget, Readback, rotated_size, texture_desc};
 
 /// a live duplication of one monitor for recording
 ///
-/// the duplication interface, staging texture and rgba buffers are kept and
-/// reused across frames, so a recording allocates nothing per frame. the
+/// the duplication interface and the readback are kept and reused across
+/// frames, so a recording allocates nothing per frame. the
 /// recording loop drives it through yip-rec's `FrameSource`
 pub struct DuplicationStream {
   device: ID3D11Device,
-  context: ID3D11DeviceContext,
   /// the output, kept to duplicate it again after an access loss
   ///
   /// DXGI_ERROR_ACCESS_LOST comes from a mode change, a fullscreen app taking
@@ -36,18 +32,14 @@ pub struct DuplicationStream {
   dupl: Option<IDXGIOutputDuplication>,
   /// how the output is rotated. the duplicated surface comes unrotated
   rotation: DXGI_MODE_ROTATION,
-  /// reused cpu-readable copy target, made on each duplication's first frame
-  staging: Option<ID3D11Texture2D>,
   /// the recorded size in the desktop's orientation
   ///
   /// fixed for the stream since the encoder opens at it
   width: u32,
   height: u32,
   refresh_hz: u32,
-  /// reused tightly-packed rgba, the buffer the encoder reads
-  rgba: Vec<u8>,
-  /// the unrotated surface as rgba, turned into `rgba` on a rotated output
-  unrotated: Vec<u8>,
+  /// holds the frame the encoder reads
+  readback: Readback,
 }
 
 /// what one acquire on the duplication came to
@@ -99,17 +91,14 @@ impl DuplicationStream {
       "duplication stream opened",
     );
     Ok(Self {
+      readback: Readback::new(device.clone(), context),
       device,
-      context,
       output,
       dupl: Some(dupl),
       rotation: desc.Rotation,
-      staging: None,
       width,
       height,
       refresh_hz,
-      rgba: vec![0u8; width as usize * height as usize * 4],
-      unrotated: Vec::new(),
     })
   }
 
@@ -125,9 +114,9 @@ impl DuplicationStream {
 
   /// returns the newest converted frame as tightly packed rgba
   ///
-  /// all zeros until the first `next_frame` returns true
+  /// empty until the first `next_frame` returns true
   pub fn rgba(&self) -> &[u8] {
-    &self.rgba
+    self.readback.rgba()
   }
 
   /// waits up to `deadline` for the next present and converts it to rgba
@@ -158,7 +147,7 @@ impl DuplicationStream {
       }
       match pumped? {
         Pump::Frame => {
-          self.map_staging()?;
+          self.readback.map(self.rotation)?;
           tracing::trace!("duplication frame converted");
           return Ok(true);
         }
@@ -191,7 +180,7 @@ impl DuplicationStream {
     let copied = if info.LastPresentTime == 0 {
       Ok(false)
     } else {
-      self.copy_to_staging(resource.as_ref()).map(|()| true)
+      self.copy_frame(resource.as_ref()).map(|()| true)
     };
     drop(resource);
     // SAFETY: pairs the successful AcquireNextFrame above
@@ -216,7 +205,6 @@ impl DuplicationStream {
       Ok(dupl) => {
         // SAFETY: dupl is live
         self.rotation = unsafe { dupl.GetDesc() }.Rotation;
-        self.staging = None;
         tracing::debug!("re-duplicated the output");
         Ok(Some(dupl))
       }
@@ -228,93 +216,19 @@ impl DuplicationStream {
     }
   }
 
-  /// copies an acquired frame into the reused staging texture
-  ///
-  /// creates the texture on the duplication's first frame
-  fn copy_to_staging(&mut self, resource: Option<&IDXGIResource>) -> Result<()> {
+  /// copies an acquired frame into the readback's staging texture
+  fn copy_frame(&mut self, resource: Option<&IDXGIResource>) -> Result<()> {
     let source: ID3D11Texture2D = resource
       .context("AcquireNextFrame returned no resource")?
       .cast()
       .context("frame resource is not a d3d11 texture")?;
-    let mut desc = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: source is a valid texture and desc is a valid out-param
-    unsafe { source.GetDesc(&mut desc) };
+    let desc = texture_desc(&source);
     check_surface(
       (desc.Width, desc.Height),
       self.rotation,
       (self.width, self.height),
     )?;
-    if self.staging.is_none() {
-      let mut sdesc = desc;
-      sdesc.Usage = D3D11_USAGE_STAGING;
-      sdesc.BindFlags = 0;
-      sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-      sdesc.MiscFlags = 0;
-      let mut staging: Option<ID3D11Texture2D> = None;
-      // SAFETY: sdesc describes a staging copy of source, and staging is an
-      // owned out-param
-      unsafe {
-        self
-          .device
-          .CreateTexture2D(&sdesc, None, Some(&mut staging))
-      }
-      .context("create staging texture")?;
-      self.staging = Some(staging.context("CreateTexture2D returned no texture")?);
-    }
-    let staging = self.staging.as_ref().expect("staging set above");
-    // SAFETY: staging and source are same-size textures on the same device.
-    // staging was made from a frame of this duplication, whose surface size
-    // doesn't change
-    unsafe { self.context.CopyResource(staging, &source) };
-    Ok(())
-  }
-
-  /// maps the staging texture into the reused rgba buffer
-  ///
-  /// its BGRA rows are reordered to rgba and turned to the desktop's
-  /// orientation
-  fn map_staging(&mut self) -> Result<()> {
-    let staging = self.staging.as_ref().context("no frame to map")?;
-    let mut desc = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: staging is a valid texture and desc is a valid out-param
-    unsafe { staging.GetDesc(&mut desc) };
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    // SAFETY: staging is cpu-readable, and mapped receives the pointer and
-    // row pitch
-    unsafe {
-      self
-        .context
-        .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-    }
-    .context("map staging texture")?;
-    let rotated = is_rotated(self.rotation);
-    // SAFETY: mapped.pData is the mapped staging texture, desc.Height rows of
-    // RowPitch bytes
-    unsafe {
-      bgra_to_rgba_into(
-        mapped.pData as *const u8,
-        desc.Width as usize,
-        desc.Height as usize,
-        mapped.RowPitch as usize,
-        if rotated {
-          &mut self.unrotated
-        } else {
-          &mut self.rgba
-        },
-      );
-    }
-    // SAFETY: pairs the successful Map above
-    unsafe { self.context.Unmap(staging, 0) };
-    if rotated {
-      rotate_rgba(
-        &self.unrotated,
-        desc.Width,
-        desc.Height,
-        self.rotation,
-        &mut self.rgba,
-      );
-    }
-    Ok(())
+    self.readback.copy(&source)
   }
 }
 

@@ -208,7 +208,8 @@ fn capture_output(
   };
 
   tracing::trace!(priming, ?rotation, "duplication presented a desktop frame");
-  let picture = read_texture(device, context, &source, rotation);
+  let mut readback = Readback::new(device.clone(), context.clone());
+  let picture = readback.copy(&source).and_then(|()| readback.map(rotation));
   // SAFETY: pairs the successful AcquireNextFrame that produced `source`
   let released = unsafe { dupl.ReleaseFrame() };
   // the duplication drops right after, which frees the frame anyway, so a
@@ -216,71 +217,140 @@ fn capture_output(
   if let Err(e) = released {
     tracing::debug!("ReleaseFrame after a screenshot: {e}");
   }
-  picture
-}
-
-/// reads a gpu texture back as packed opaque RGBA
-///
-/// copies the texture into a cpu-readable staging texture, maps it, and
-/// reorders BGRA rows to RGBA, turned by the output's `rotation`
-fn read_texture(
-  device: &ID3D11Device,
-  context: &ID3D11DeviceContext,
-  source: &ID3D11Texture2D,
-  rotation: DXGI_MODE_ROTATION,
-) -> Result<Picture> {
-  let mut desc = D3D11_TEXTURE2D_DESC::default();
-  // SAFETY: source is a valid texture and desc is a valid out-param
-  unsafe { source.GetDesc(&mut desc) };
-  desc.Usage = D3D11_USAGE_STAGING;
-  // these desc fields are plain u32 and the flag constants are typed newtypes
-  desc.BindFlags = 0;
-  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-  desc.MiscFlags = 0;
-
-  let mut staging: Option<ID3D11Texture2D> = None;
-  // SAFETY: desc describes a staging copy of source, and staging is an owned
-  // out-param
-  unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging)) }
-    .context("create staging texture")?;
-  let staging = staging.context("CreateTexture2D returned no texture")?;
-
-  // SAFETY: staging and source are same-size textures
-  unsafe { context.CopyResource(&staging, source) };
-
-  let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-  // SAFETY: staging is cpu-readable, and mapped receives the pointer and row
-  // pitch
-  unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
-    .context("map staging texture")?;
-
-  // SAFETY: mapped.pData is the mapped staging texture, desc.Height rows of
-  // RowPitch bytes
-  let rgba = unsafe {
-    bgra_to_rgba(
-      mapped.pData as *const u8,
-      desc.Width as usize,
-      desc.Height as usize,
-      mapped.RowPitch as usize,
-    )
-  };
-
-  // SAFETY: pairs the successful Map above
-  unsafe { context.Unmap(&staging, 0) };
-
-  let rgba = if is_rotated(rotation) {
-    let mut turned = Vec::new();
-    rotate_rgba(&rgba, desc.Width, desc.Height, rotation, &mut turned);
-    turned
-  } else {
-    rgba
-  };
-  let (width, height) = rotated_size(desc.Width, desc.Height, rotation);
+  let (width, height) = picture?;
   Ok(Picture {
-    rgba,
+    rgba: readback.into_rgba(),
     width,
     height,
   })
+}
+
+/// cpu readback of duplicated frames as packed opaque rgba
+///
+/// the staging texture and buffers are kept across frames, so a stream reads
+/// back without allocating per frame
+struct Readback {
+  device: ID3D11Device,
+  context: ID3D11DeviceContext,
+  /// cpu-readable copy target, made at the size and format of the frames
+  staging: Option<ID3D11Texture2D>,
+  /// the unrotated surface as rgba, turned into `rgba` on a rotated output
+  unrotated: Vec<u8>,
+  /// tightly packed rgba in the desktop's orientation
+  rgba: Vec<u8>,
+}
+
+impl Readback {
+  /// makes a readback for frames duplicated through `device`
+  const fn new(device: ID3D11Device, context: ID3D11DeviceContext) -> Self {
+    Self {
+      device,
+      context,
+      staging: None,
+      unrotated: Vec::new(),
+      rgba: Vec::new(),
+    }
+  }
+
+  /// copies `source` into the staging texture on the gpu
+  ///
+  /// makes the staging texture on the first copy, and again when `source`
+  /// differs from it in size or format
+  fn copy(&mut self, source: &ID3D11Texture2D) -> Result<()> {
+    let desc = texture_desc(source);
+    let staging = match self.staging.take() {
+      Some(staging) if fits(&texture_desc(&staging), &desc) => staging,
+      _ => self.create_staging(desc)?,
+    };
+    // SAFETY: both textures are on self.device, and staging has source's
+    // size and format
+    unsafe { self.context.CopyResource(&staging, source) };
+    self.staging = Some(staging);
+    Ok(())
+  }
+
+  /// makes a cpu-readable texture shaped like `desc`
+  fn create_staging(&self, mut desc: D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
+    desc.Usage = D3D11_USAGE_STAGING;
+    // these desc fields are plain u32 and the flag constants are typed newtypes
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+    desc.MiscFlags = 0;
+    let mut staging: Option<ID3D11Texture2D> = None;
+    // SAFETY: desc describes a staging texture, and staging is an owned
+    // out-param
+    unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut staging)) }
+      .context("create staging texture")?;
+    staging.context("CreateTexture2D returned no texture")
+  }
+
+  /// maps the copied frame into `rgba`, turned by the output's `rotation`
+  ///
+  /// returns the frame's size in the desktop's orientation
+  fn map(&mut self, rotation: DXGI_MODE_ROTATION) -> Result<(u32, u32)> {
+    let staging = self.staging.as_ref().context("no frame copied to map")?;
+    let desc = texture_desc(staging);
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: staging is cpu-readable, and mapped receives the pointer and
+    // row pitch
+    unsafe {
+      self
+        .context
+        .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+    }
+    .context("map staging texture")?;
+    let rotated = is_rotated(rotation);
+    // SAFETY: mapped.pData is the mapped staging texture, desc.Height rows of
+    // RowPitch bytes
+    unsafe {
+      bgra_to_rgba_into(
+        mapped.pData as *const u8,
+        desc.Width as usize,
+        desc.Height as usize,
+        mapped.RowPitch as usize,
+        if rotated {
+          &mut self.unrotated
+        } else {
+          &mut self.rgba
+        },
+      );
+    }
+    // SAFETY: pairs the successful Map above
+    unsafe { self.context.Unmap(staging, 0) };
+    if rotated {
+      rotate_rgba(
+        &self.unrotated,
+        desc.Width,
+        desc.Height,
+        rotation,
+        &mut self.rgba,
+      );
+    }
+    Ok(rotated_size(desc.Width, desc.Height, rotation))
+  }
+
+  /// returns the last mapped frame, empty before the first
+  fn rgba(&self) -> &[u8] {
+    &self.rgba
+  }
+
+  /// takes the last mapped frame
+  fn into_rgba(self) -> Vec<u8> {
+    self.rgba
+  }
+}
+
+/// returns `texture`'s description
+fn texture_desc(texture: &ID3D11Texture2D) -> D3D11_TEXTURE2D_DESC {
+  let mut desc = D3D11_TEXTURE2D_DESC::default();
+  // SAFETY: texture is live and desc is a valid out-param
+  unsafe { texture.GetDesc(&mut desc) };
+  desc
+}
+
+/// checks whether a staging texture shaped like `staging` can take `source`
+fn fits(staging: &D3D11_TEXTURE2D_DESC, source: &D3D11_TEXTURE2D_DESC) -> bool {
+  (staging.Width, staging.Height, staging.Format) == (source.Width, source.Height, source.Format)
 }
 
 /// checks whether the desktop shows the duplicated surface turned
@@ -374,20 +444,6 @@ unsafe fn bgra_to_rgba_into(
       *p = ((v >> 16) & 0xFF) | (v & 0x0000_FF00) | ((v & 0xFF) << 16) | 0xFF00_0000;
     }
   });
-}
-
-/// reorders BGRA rows into a new packed RGBA buffer
-///
-/// allocating form of [`bgra_to_rgba_into`], for the single-shot screenshot
-/// path
-///
-/// `src` must point at `height` rows of `row_pitch` bytes, with
-/// `row_pitch >= width * 4`
-unsafe fn bgra_to_rgba(src: *const u8, width: usize, height: usize, row_pitch: usize) -> Vec<u8> {
-  let mut rgba = Vec::new();
-  // SAFETY: the caller upholds the same contract bgra_to_rgba_into needs
-  unsafe { bgra_to_rgba_into(src, width, height, row_pitch, &mut rgba) };
-  rgba
 }
 
 #[cfg(test)]
