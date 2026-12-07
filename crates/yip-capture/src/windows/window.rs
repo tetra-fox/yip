@@ -11,7 +11,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
   BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-  DeleteDC, DeleteObject, HGDIOBJ, SelectObject,
+  DeleteDC, DeleteObject, GdiFlush, HGDIOBJ, SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PW_RENDERFULLCONTENT};
@@ -66,6 +66,11 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
   let old = unsafe { SelectObject(mem_dc, HGDIOBJ(hbmp.0)) };
   // SAFETY: hwnd is a live window; mem_dc has the DIB selected as its target
   let ok = unsafe { PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
+  // GDI may batch the drawing, and the DIB bits are only current after a flush
+  // SAFETY: no preconditions
+  if !unsafe { GdiFlush() }.as_bool() {
+    tracing::warn!("GdiFlush failed, the window capture may be incomplete");
+  }
 
   let picture = if ok.as_bool() {
     // SAFETY: bits is the non-null pixel memory of the ww x wh DIB, and
