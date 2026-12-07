@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION;
 use windows::Win32::Graphics::Dxgi::{
   DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, DXGI_ERROR_WAIT_TIMEOUT,
-  DXGI_OUTDUPL_FRAME_INFO, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+  DXGI_OUTDUPL_DESC, DXGI_OUTDUPL_FRAME_INFO, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::core::Interface;
@@ -88,7 +88,7 @@ impl DuplicationStream {
     let dupl = unsafe { output.DuplicateOutput(&device) }.context("DuplicateOutput")?;
     // SAFETY: dupl is live
     let desc = unsafe { dupl.GetDesc() };
-    let (width, height) = rotated_size(desc.ModeDesc.Width, desc.ModeDesc.Height, desc.Rotation);
+    let (width, height) = recorded_size(&desc);
     let refresh_hz = output_refresh_hz(&output);
     tracing::debug!(
       monitor_id = format_args!("{monitor_id:#x}"),
@@ -239,16 +239,11 @@ impl DuplicationStream {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: source is a valid texture and desc is a valid out-param
     unsafe { source.GetDesc(&mut desc) };
-    let size = rotated_size(desc.Width, desc.Height, self.rotation);
-    if size != (self.width, self.height) {
-      bail!(
-        "the display changed to {}x{} mid-recording, and the recording is {}x{}",
-        size.0,
-        size.1,
-        self.width,
-        self.height
-      );
-    }
+    check_surface(
+      (desc.Width, desc.Height),
+      self.rotation,
+      (self.width, self.height),
+    )?;
     if self.staging.is_none() {
       let mut sdesc = desc;
       sdesc.Usage = D3D11_USAGE_STAGING;
@@ -323,6 +318,32 @@ impl DuplicationStream {
   }
 }
 
+/// returns the size a duplication records at, in the desktop's orientation
+const fn recorded_size(desc: &DXGI_OUTDUPL_DESC) -> (u32, u32) {
+  // DXGI reports the mode already turned to the desktop, while each frame's
+  // surface comes unrotated
+  (desc.ModeDesc.Width, desc.ModeDesc.Height)
+}
+
+/// errors when an unrotated frame `surface` no longer fits the `recorded` size
+///
+/// the encoder opened at the recorded size and can't follow a mode change
+fn check_surface(
+  surface: (u32, u32),
+  rotation: DXGI_MODE_ROTATION,
+  recorded: (u32, u32),
+) -> Result<()> {
+  let (width, height) = rotated_size(surface.0, surface.1, rotation);
+  if (width, height) != recorded {
+    bail!(
+      "the display changed to {width}x{height} mid-recording, and the recording is {}x{}",
+      recorded.0,
+      recorded.1
+    );
+  }
+  Ok(())
+}
+
 /// returns the current refresh rate of `output`'s monitor, in Hz
 ///
 /// read from its active display mode. 60 if the query fails or reports the
@@ -355,5 +376,50 @@ fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
       "display refresh rate unknown, assuming 60 Hz",
     );
     60
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_MODE_DESC, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_ROTATE90,
+    DXGI_MODE_ROTATION_ROTATE270,
+  };
+  use windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_DESC;
+
+  use super::{check_surface, recorded_size};
+
+  /// returns the duplication desc DXGI gives a 1080x1920 portrait desktop
+  fn portrait(rotation: super::DXGI_MODE_ROTATION) -> DXGI_OUTDUPL_DESC {
+    DXGI_OUTDUPL_DESC {
+      ModeDesc: DXGI_MODE_DESC {
+        Width: 1080,
+        Height: 1920,
+        ..Default::default()
+      },
+      Rotation: rotation,
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn turned_monitor_frames_fit_the_recording() {
+    for rotation in [DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE270] {
+      let desc = portrait(rotation);
+      assert_eq!(recorded_size(&desc), (1080, 1920));
+      // the panel is landscape, so its frames come 1920x1080
+      check_surface((1920, 1080), rotation, recorded_size(&desc)).unwrap();
+    }
+  }
+
+  #[test]
+  fn mode_change_mid_recording_is_an_error() {
+    let desc = portrait(DXGI_MODE_ROTATION_ROTATE90);
+    let err = check_surface(
+      (1920, 1080),
+      DXGI_MODE_ROTATION_IDENTITY,
+      recorded_size(&desc),
+    );
+    assert!(err.is_err());
   }
 }
