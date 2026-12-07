@@ -1,8 +1,9 @@
-//! output stills over KWin's `org.kde.KWin.ScreenShot2` D-Bus interface, the
-//! path on KWin, which has no ext-image-copy-capture-v1. KWin renders the
-//! output inside the `CaptureScreen` call, replies with the frame layout, then
-//! writes the raw pixels into a pipe passed with the call. Plasma 6.8 and
-//! later let any unsandboxed process call it.
+//! output and window stills over KWin's `org.kde.KWin.ScreenShot2` D-Bus
+//! interface, the path on KWin, which has no ext-image-copy-capture-v1. KWin
+//! renders the output or window inside the `CaptureScreen` or `CaptureWindow`
+//! call, replies with the frame layout, then writes the raw pixels into a pipe
+//! passed with the call. Plasma 6.8 and later let any unsandboxed process call
+//! it.
 
 use std::collections::HashMap;
 use std::io::{PipeReader, Read};
@@ -72,30 +73,58 @@ impl KwinScreenshot {
   /// ask KWin for output `name`. returns the validated frame layout and the
   /// read end of the pipe KWin is writing the pixels into
   fn capture_screen(&self, name: &str, include_cursor: bool) -> Result<(RawFrame, PipeReader)> {
-    let (read, write) = std::io::pipe().context("creating the frame pipe")?;
     let options = HashMap::from([
       ("native-resolution", Variant::from(true)),
       ("include-cursor", Variant::from(include_cursor)),
     ]);
+    self
+      .call("CaptureScreen", name, options)
+      .with_context(|| format!("KWin CaptureScreen for {name}"))
+  }
+
+  /// the window KWin knows by `uuid`, title bar and borders included. the
+  /// shadow stays out, it's mostly transparent margin around the frame
+  pub(super) fn capture_window(&self, uuid: &str, include_cursor: bool) -> Result<Picture> {
+    let options = HashMap::from([
+      ("native-resolution", Variant::from(true)),
+      ("include-cursor", Variant::from(include_cursor)),
+      ("include-decoration", Variant::from(true)),
+      ("include-shadow", Variant::from(false)),
+    ]);
+    let (frame, pipe) = self
+      .call("CaptureWindow", uuid, options)
+      .with_context(|| format!("KWin CaptureWindow for {uuid}"))?;
+    frame
+      .read(pipe)
+      .with_context(|| format!("reading KWin's frame for window {uuid}"))
+  }
+
+  /// one ScreenShot2 `method(target, options, pipe)` call. returns the
+  /// validated frame layout and the read end of the pipe KWin is writing the
+  /// pixels into
+  fn call(
+    &self,
+    method: &str,
+    target: &str,
+    options: HashMap<&str, Variant<'_>>,
+  ) -> Result<(RawFrame, PipeReader)> {
+    let (read, write) = std::io::pipe().context("creating the frame pipe")?;
     let reply = zbus::block_on(self.conn.call_method(
       Some(SERVICE),
       PATH,
       Some(SERVICE),
-      "CaptureScreen",
-      &(name, options, Fd::from(write.as_fd())),
+      method,
+      &(target, options, Fd::from(write.as_fd())),
     ));
     // KWin holds its own copy now. ours has to close so a KWin that gives up
     // mid-write ends our read with EOF instead of leaving it blocked
     drop(write);
-    let reply = reply
-      .map_err(call_error)
-      .with_context(|| format!("KWin CaptureScreen for {name}"))?;
     let results: HashMap<String, OwnedVariant> = reply
+      .map_err(call_error)?
       .body()
       .deserialize()
-      .context("decoding KWin's CaptureScreen reply")?;
-    let frame =
-      RawFrame::from_results(&results).with_context(|| format!("KWin CaptureScreen for {name}"))?;
+      .context("decoding KWin's reply")?;
+    let frame = RawFrame::from_results(&results)?;
     Ok((frame, read))
   }
 }
@@ -232,18 +261,20 @@ where
 
 /// the wl_shm format with the same byte order as a QImage::Format value.
 /// QImage's 8888 names are byte order, wl_shm's are little-endian words.
-/// KWin 6.8 sends 16 for screens, 6.4 and older sent 5 or 6. premultiplied
-/// maps to the straight format, which matches on opaque output pixels
+/// KWin 6.8 sends 16 for screens and 18 for windows, 6.4 and older sent 5 or
+/// 6. premultiplied maps to the X format. yip's output is opaque, and
+/// premultiplied color with alpha dropped is the pixel over black, which is
+/// what a window's transparent corners and outline should come out as
 fn shm_format(qimage: u32) -> Result<wl_shm::Format> {
   Ok(match qimage {
-    // RGB32: B, G, R, X
-    4 => wl_shm::Format::Xrgb8888,
-    // ARGB32 and ARGB32_Premultiplied: B, G, R, A
-    5 | 6 => wl_shm::Format::Argb8888,
-    // RGBX8888: R, G, B, X
-    16 => wl_shm::Format::Xbgr8888,
-    // RGBA8888 and RGBA8888_Premultiplied: R, G, B, A
-    17 | 18 => wl_shm::Format::Abgr8888,
+    // RGB32 and ARGB32_Premultiplied: B, G, R, X
+    4 | 6 => wl_shm::Format::Xrgb8888,
+    // ARGB32: B, G, R, A
+    5 => wl_shm::Format::Argb8888,
+    // RGBX8888 and RGBA8888_Premultiplied: R, G, B, X
+    16 | 18 => wl_shm::Format::Xbgr8888,
+    // RGBA8888: R, G, B, A
+    17 => wl_shm::Format::Abgr8888,
     other => bail!("KWin sent QImage format {other}, which yip can't decode"),
   })
 }
@@ -347,5 +378,23 @@ mod tests {
     let data = vec![3, 2, 1, 0];
     let frame = RawFrame::from_results(&results("raw", 4, 1, 1, 4)).unwrap();
     assert_eq!(frame.to_picture(data).unwrap().rgba, [1, 2, 3, 255]);
+  }
+
+  #[test]
+  fn premultiplied_keeps_color_over_black_and_forces_alpha() {
+    // a transparent corner pixel and a 3/4 alpha outline pixel. the color
+    // bytes are already scaled by alpha and must come through unscaled
+    let rgba = vec![0, 0, 0, 0, 30, 60, 90, 191];
+    let frame = RawFrame::from_results(&results("raw", 18, 2, 1, 8)).unwrap();
+    assert_eq!(
+      frame.to_picture(rgba).unwrap().rgba,
+      [0, 0, 0, 255, 30, 60, 90, 255]
+    );
+    let bgra = vec![0, 0, 0, 0, 90, 60, 30, 191];
+    let frame = RawFrame::from_results(&results("raw", 6, 2, 1, 8)).unwrap();
+    assert_eq!(
+      frame.to_picture(bgra).unwrap().rgba,
+      [0, 0, 0, 255, 30, 60, 90, 255]
+    );
   }
 }

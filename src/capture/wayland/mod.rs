@@ -8,8 +8,8 @@
 //! - `toplevel.rs` / `hyprland.rs`: per-window capture (ext-portable and
 //!   hyprland-native respectively)
 //! - `shm.rs` / `dmabuf.rs`: the two ext-image-copy-capture output paths
-//! - `kwin.rs`: output stills over KWin's ScreenShot2 D-Bus interface, for
-//!   KWin without ext-image-copy-capture
+//! - `kwin.rs`: output and window stills over KWin's ScreenShot2 D-Bus
+//!   interface, for KWin without ext-image-copy-capture
 //! - `stream.rs` / `screencast.rs`: recording feeds, an ext-image-copy-capture
 //!   session or a PipeWire node from KWin's screencast protocol
 
@@ -493,7 +493,16 @@ impl crate::capture::Capturer for WaylandCapturer {
         address,
         identifier,
       } => (address, identifier),
-      WindowHandle::Kwin { .. } => anyhow::bail!("KWin window capture isn't wired up yet"),
+      WindowHandle::Kwin { uuid } => {
+        let OutputPath::Kwin { stills, .. } = &self.bindings.output_path else {
+          anyhow::bail!(
+            "got a KWin window handle, but this compositor offers ext-image-copy-capture, not KWin's screenshot interface"
+          );
+        };
+        return stills
+          .capture_window(uuid, include_cursor)
+          .map(OutputCapture::from_toplevel_frame);
+      }
     };
     // hyprland-native path first: no metadata matching, no ambiguity
     // between same-app duplicate windows
