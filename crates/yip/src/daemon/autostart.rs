@@ -12,6 +12,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 use windows::core::{PCWSTR, w};
+use yip_capture::NAME;
 
 /// the Run key the value lives under. explorer runs each value here at logon
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -52,12 +53,12 @@ pub(crate) fn install() -> Result<()> {
     spawn_daemon()?;
   }
 
-  println!(
-    "autostart enabled: yip daemon will start at logon{}",
+  eprintln!(
+    "{NAME}: autostart enabled, daemon {}",
     if started {
-      " (started now)"
+      "started"
     } else {
-      " (already running)"
+      "already running"
     }
   );
   Ok(())
@@ -87,10 +88,8 @@ pub(crate) fn uninstall() -> Result<()> {
   if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
     bail!("remove autostart registry value (error {})", status.0);
   }
-  println!(
-    "autostart disabled. a running daemon keeps running; `{} daemon stop` \
-         ends it, otherwise it just won't return at the next logon",
-    yip_capture::NAME
+  eprintln!(
+    "{NAME}: autostart disabled. a running daemon keeps running until `{NAME} daemon stop`"
   );
   Ok(())
 }
@@ -110,8 +109,5 @@ pub(crate) fn hide_console() {
 
 /// the Run value name (the crate name), as a null-terminated wide string
 fn value_name() -> Vec<u16> {
-  yip_capture::NAME
-    .encode_utf16()
-    .chain(std::iter::once(0))
-    .collect()
+  NAME.encode_utf16().chain(std::iter::once(0)).collect()
 }

@@ -28,11 +28,11 @@ pub(crate) fn start(verbose: u8) -> Result<()> {
   {
     let _ = verbose; // a backgrounded daemon has no visible console to log to
     if transport::connect().is_ok() {
-      println!("{NAME}: daemon already running");
+      eprintln!("{NAME}: daemon already running");
       return Ok(());
     }
     autostart::spawn_daemon()?;
-    println!("{NAME}: daemon started");
+    eprintln!("{NAME}: daemon started");
     Ok(())
   }
   #[cfg(unix)]
