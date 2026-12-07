@@ -148,8 +148,10 @@ too_long_first_doc_paragraph = "allow"
 implicit_hasher = "allow"
 
 [patch.crates-io]
-# fork adding the zlib-rs and crc32fast features (upstream PRs #29 and #16,
-# still open). pinned so a push to the fork can't change a build
+# fork adding the zlib-rs and crc32fast features, upstream
+# https://github.com/bvibber/mtpng/pull/29 and https://github.com/bvibber/mtpng/pull/16.
+# pinned so a push to the fork can't change a build
+# TODO: drop this patch once an mtpng release carries both
 mtpng = { git = "https://github.com/tetra-fox/mtpng.git", rev = "dc1fb4a3af6d6431fb97298314ade218dfb213dd" }
 # pin wl-clipboard-rs to "Ignore EPIPE from paste destination closing the pipe
 # early", which fixes flaky clipboard copy
