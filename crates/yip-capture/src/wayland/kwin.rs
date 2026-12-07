@@ -12,7 +12,7 @@ use std::os::fd::AsFd;
 
 use anyhow::{Context, Result, anyhow, bail};
 use wayland_client::protocol::wl_shm;
-use zbus::{Connection, Fd, OwnedVariant, Variant};
+use zbus::{Connection, Fd, Variant};
 
 use crate::Picture;
 use crate::{BufferTransform, OutputInfo};
@@ -128,12 +128,12 @@ impl KwinScreenshot {
     // KWin holds its own copy now. ours has to close so a KWin that gives up
     // mid-write ends our read with EOF instead of leaving it blocked
     drop(write);
-    let results: HashMap<String, OwnedVariant> = reply
+    let reply: Reply = reply
       .map_err(call_error)?
       .body()
       .deserialize()
       .context("decoding KWin's reply")?;
-    let frame = RawFrame::from_results(&results)?;
+    let frame = RawFrame::from_reply(&reply)?;
     Ok((frame, read))
   }
 }
@@ -180,6 +180,19 @@ fn call_error(e: zbus::Error) -> anyhow::Error {
   e.into()
 }
 
+/// the `a{sv}` frame description a capture call replies with
+#[derive(zbus::DeserializeDict, zbus::Type)]
+#[zbus(signature = "a{sv}")]
+struct Reply {
+  #[zbus(rename = "type")]
+  kind: String,
+  width: u32,
+  height: u32,
+  stride: u32,
+  /// a QImage::Format value
+  format: u32,
+}
+
 /// layout of the raw frame KWin writes into the pipe
 ///
 /// checked before any buffer is sized from it
@@ -194,15 +207,18 @@ struct RawFrame {
 }
 
 impl RawFrame {
-  fn from_results(results: &HashMap<String, OwnedVariant>) -> Result<Self> {
-    let kind: &str = field(results, "type")?;
+  fn from_reply(reply: &Reply) -> Result<Self> {
+    let Reply {
+      ref kind,
+      width,
+      height,
+      stride,
+      format,
+    } = *reply;
     if kind != "raw" {
       bail!("KWin sent a {kind:?} image, expected \"raw\"");
     }
-    let width: u32 = field(results, "width")?;
-    let height: u32 = field(results, "height")?;
-    let stride: u32 = field(results, "stride")?;
-    let format = shm_format(field(results, "format")?)?;
+    let format = shm_format(format)?;
     if width == 0 || height == 0 {
       bail!("KWin sent a {width}x{height} image");
     }
@@ -262,17 +278,6 @@ impl RawFrame {
   }
 }
 
-/// reads one entry of a KWin `a{sv}` reply as `T`
-pub fn field<'a, T>(results: &'a HashMap<String, OwnedVariant>, key: &str) -> Result<T>
-where
-  T: TryFrom<&'a OwnedVariant, Error = zbus::Error>,
-{
-  let value = results
-    .get(key)
-    .with_context(|| format!("KWin's reply has no {key:?}"))?;
-  T::try_from(value).with_context(|| format!("KWin's reply has {key:?} of an unexpected type"))
-}
-
 /// maps a QImage::Format to the wl_shm format with the same byte order
 ///
 /// QImage's 8888 names are byte order, wl_shm's are little-endian words.
@@ -298,29 +303,19 @@ fn shm_format(qimage: u32) -> Result<wl_shm::Format> {
 mod tests {
   use super::*;
 
-  fn results(
-    kind: &str,
-    format: u32,
-    width: u32,
-    height: u32,
-    stride: u32,
-  ) -> HashMap<String, OwnedVariant> {
-    let entries: [(&str, Variant<'_>); 5] = [
-      ("type", Variant::from(kind)),
-      ("format", Variant::from(format)),
-      ("width", Variant::from(width)),
-      ("height", Variant::from(height)),
-      ("stride", Variant::from(stride)),
-    ];
-    entries
-      .into_iter()
-      .map(|(k, v)| (k.to_string(), OwnedVariant::try_from(v).unwrap()))
-      .collect()
+  fn reply(kind: &str, format: u32, width: u32, height: u32, stride: u32) -> Reply {
+    Reply {
+      kind: kind.to_owned(),
+      width,
+      height,
+      stride,
+      format,
+    }
   }
 
   #[test]
   fn reply_sizes_buffer_from_stride() {
-    let frame = RawFrame::from_results(&results("raw", 16, 3, 2, 16)).unwrap();
+    let frame = RawFrame::from_reply(&reply("raw", 16, 3, 2, 16)).unwrap();
     assert_eq!(
       frame,
       RawFrame {
@@ -335,15 +330,12 @@ mod tests {
 
   #[test]
   fn reply_rejects_bad_layouts() {
-    let err = |r| format!("{:#}", RawFrame::from_results(&r).unwrap_err());
-    assert!(err(results("png", 16, 3, 2, 12)).contains("\"png\""));
-    assert!(err(results("raw", 16, 0, 2, 12)).contains("0x2"));
-    assert!(err(results("raw", 16, 3, 0, 12)).contains("3x0"));
-    assert!(err(results("raw", 16, 3, 2, 11)).contains("stride 11"));
-    assert!(err(results("raw", 7, 3, 2, 12)).contains("format 7"));
-    let mut missing = results("raw", 16, 3, 2, 12);
-    missing.remove("stride");
-    assert!(err(missing).contains("no \"stride\""));
+    let err = |r| format!("{:#}", RawFrame::from_reply(&r).unwrap_err());
+    assert!(err(reply("png", 16, 3, 2, 12)).contains("\"png\""));
+    assert!(err(reply("raw", 16, 0, 2, 12)).contains("0x2"));
+    assert!(err(reply("raw", 16, 3, 0, 12)).contains("3x0"));
+    assert!(err(reply("raw", 16, 3, 2, 11)).contains("stride 11"));
+    assert!(err(reply("raw", 7, 3, 2, 12)).contains("format 7"));
   }
 
   #[test]
@@ -353,7 +345,7 @@ mod tests {
       1, 2, 3, 0, 4, 5, 6, 0, 99, 99, 99, 99, //
       7, 8, 9, 0, 10, 11, 12, 0, 99, 99, 99, 99,
     ];
-    let frame = RawFrame::from_results(&results("raw", 16, 2, 2, 12)).unwrap();
+    let frame = RawFrame::from_reply(&reply("raw", 16, 2, 2, 12)).unwrap();
     assert_eq!(
       frame.to_picture(data).unwrap().rgba,
       [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
@@ -363,7 +355,7 @@ mod tests {
   #[test]
   fn unpadded_rgbx_forces_alpha() {
     let data = vec![1, 2, 3, 0, 4, 5, 6, 9];
-    let frame = RawFrame::from_results(&results("raw", 16, 1, 2, 4)).unwrap();
+    let frame = RawFrame::from_reply(&reply("raw", 16, 1, 2, 4)).unwrap();
     assert_eq!(
       frame.to_picture(data).unwrap().rgba,
       [1, 2, 3, 255, 4, 5, 6, 255]
@@ -373,7 +365,7 @@ mod tests {
   #[test]
   fn unpadded_rgba8888_forces_alpha() {
     let data = vec![1, 2, 3, 77];
-    let frame = RawFrame::from_results(&results("raw", 17, 1, 1, 4)).unwrap();
+    let frame = RawFrame::from_reply(&reply("raw", 17, 1, 1, 4)).unwrap();
     assert_eq!(frame.to_picture(data).unwrap().rgba, [1, 2, 3, 255]);
   }
 
@@ -381,7 +373,7 @@ mod tests {
   fn argb32_swaps_to_rgba_and_forces_alpha() {
     // B, G, R, A in memory
     let data = vec![3, 2, 1, 128, 6, 5, 4, 64];
-    let frame = RawFrame::from_results(&results("raw", 5, 2, 1, 8)).unwrap();
+    let frame = RawFrame::from_reply(&reply("raw", 5, 2, 1, 8)).unwrap();
     assert_eq!(
       frame.to_picture(data).unwrap().rgba,
       [1, 2, 3, 255, 4, 5, 6, 255]
@@ -391,7 +383,7 @@ mod tests {
   #[test]
   fn rgb32_swaps_to_rgba_and_forces_alpha() {
     let data = vec![3, 2, 1, 0];
-    let frame = RawFrame::from_results(&results("raw", 4, 1, 1, 4)).unwrap();
+    let frame = RawFrame::from_reply(&reply("raw", 4, 1, 1, 4)).unwrap();
     assert_eq!(frame.to_picture(data).unwrap().rgba, [1, 2, 3, 255]);
   }
 
@@ -400,13 +392,13 @@ mod tests {
     // a transparent corner pixel and a 3/4 alpha outline pixel. the color
     // bytes are already scaled by alpha and must come through unscaled
     let rgba = vec![0, 0, 0, 0, 30, 60, 90, 191];
-    let frame = RawFrame::from_results(&results("raw", 18, 2, 1, 8)).unwrap();
+    let frame = RawFrame::from_reply(&reply("raw", 18, 2, 1, 8)).unwrap();
     assert_eq!(
       frame.to_picture(rgba).unwrap().rgba,
       [0, 0, 0, 255, 30, 60, 90, 255]
     );
     let bgra = vec![0, 0, 0, 0, 90, 60, 30, 191];
-    let frame = RawFrame::from_results(&results("raw", 6, 2, 1, 8)).unwrap();
+    let frame = RawFrame::from_reply(&reply("raw", 6, 2, 1, 8)).unwrap();
     assert_eq!(
       frame.to_picture(bgra).unwrap().rgba,
       [0, 0, 0, 255, 30, 60, 90, 255]

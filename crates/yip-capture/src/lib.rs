@@ -43,10 +43,10 @@ pub mod shm {
   pub use crate::wayland::shm::{decode_rows, decodes};
 }
 
-/// KWin D-Bus helpers: the session bus connection and result-field lookup
+/// KWin D-Bus helpers: the session bus connection
 #[cfg(target_os = "linux")]
 pub mod kwin {
-  pub use crate::wayland::kwin::{field, session_bus_with};
+  pub use crate::wayland::kwin::session_bus_with;
 }
 
 /// the program's name, for anything named after it at runtime
