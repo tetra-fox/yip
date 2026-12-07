@@ -19,9 +19,10 @@ use spa::pod::Pod;
 
 use super::{AudioBackend, AudioChunk, CHANNELS, RATE};
 
-/// how long the stream gets to link to the default sink's monitor and start
-/// streaming. the session manager links it within milliseconds when the
-/// graph works
+/// how long the stream gets to link up and start streaming
+///
+/// the session manager links it to the default sink's monitor within
+/// milliseconds when the graph works
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// whether the stream reached [`StreamState::Streaming`], or why it never did

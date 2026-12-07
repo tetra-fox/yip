@@ -22,15 +22,19 @@ pub(crate) const CHANNELS: u32 = 2;
 
 /// one delivery from the backend
 pub(crate) struct AudioChunk {
-  /// when the backend received the chunk. its last frame was captured just
-  /// before, so the chunk covers its own length back from here
+  /// when the backend received the chunk
+  ///
+  /// its last frame was captured just before, so the chunk covers its own
+  /// length back from here
   pub received: Instant,
   /// interleaved f32 stereo at [`RATE`]
   pub samples: Vec<f32>,
 }
 
-/// backend lifecycle handle. the sample path doesn't go through the
-/// trait: every backend pushes into the channel it was given at start
+/// backend lifecycle handle
+///
+/// the sample path skips the trait: every backend pushes into the channel it
+/// was given at start
 pub(crate) trait AudioBackend {
   /// ends the capture stream and releases the backend's thread
   ///
@@ -38,8 +42,10 @@ pub(crate) trait AudioBackend {
   fn stop(&mut self);
 }
 
-/// a running desktop-audio capture: the receiving end of the sample
-/// channel plus the backend keeping it fed. dropping stops the backend
+/// a running desktop-audio capture
+///
+/// the receiving end of the sample channel and the backend keeping it fed.
+/// dropping stops the backend
 pub(crate) struct AudioCapture {
   /// capture-order chunks
   pub rx: Receiver<AudioChunk>,
