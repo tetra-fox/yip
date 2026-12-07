@@ -15,6 +15,8 @@ use tiny_skia::{
 pub mod palette {
   use super::Rgba;
 
+  /// fully transparent, for erasing
+  pub const CLEAR: Rgba = Rgba::new(0, 0, 0, 0);
   pub const WHITE: Rgba = Rgba::opaque(0xFF_FFFF);
   /// where the countdown ring's color ends up
   pub const LIGHT_BLUE: Rgba = Rgba::opaque(0x7A_B8F5);

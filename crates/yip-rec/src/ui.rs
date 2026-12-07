@@ -74,6 +74,7 @@ use wayland_protocols::wp::viewporter::client::{
 };
 
 use yip_render::overlay::{Host, integer_buffer_scale};
+use yip_render::ui::{Area, Canvas, PixelOrder, palette, text_width};
 
 use super::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
 use yip_capture::OutputInfo;
@@ -199,16 +200,11 @@ const STOP_RECT: (f64, f64, f64, f64) = (88.0, 4.0, 26.0, 24.0);
 const ABORT_RECT: (f64, f64, f64, f64) = (118.0, 4.0, 26.0, 24.0);
 const OVERLAY_W: f64 = 260.0;
 const OVERLAY_H: f64 = 104.0;
-
-const COLOR_WHITE: u32 = 0xFFFF_FFFF;
-const COLOR_LIGHT_BLUE: u32 = 0xFF7A_B8F5;
-const COLOR_GREEN: u32 = 0xFF34_C759;
-const COLOR_PANEL_BG: u32 = 0xFF1C_1C1E;
-const COLOR_PANEL_OUTLINE: u32 = 0xFF3F_3F44;
-const COLOR_HOVER: u32 = 0xFF34_3438;
-const COLOR_TEXT: u32 = 0xFFF2_F2F2;
-const COLOR_GRAY: u32 = 0xFF6A_6A6A;
-const COLOR_RED: u32 = 0xFFE0_5050;
+// text sizes are digit heights
+const COUNTDOWN_DIGIT: f64 = 21.0;
+const TIMER_DIGIT: f64 = 14.0;
+const OVERLAY_DIGIT: f64 = 56.0;
+const OVERLAY_HINT: f64 = 14.0;
 
 /// a rectangle in physical pixels, possibly past the output's edges
 ///
@@ -229,6 +225,15 @@ impl Rect {
     w: 0,
     h: 0,
   };
+
+  const fn area(&self) -> Area {
+    Area {
+      x: self.x as f32,
+      y: self.y as f32,
+      w: self.w as f32,
+      h: self.h as f32,
+    }
+  }
 
   const fn contains(&self, px: f64, py: f64) -> bool {
     px >= self.x as f64
@@ -1019,18 +1024,18 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   // the digit counts whole seconds down to 1, like the terminal's
   let digit = countdown_left.as_secs_f64().ceil() as u64;
 
+  // wl_shm Argb8888 is the format every compositor supports. drawing is in
+  // physical px, scaled to buffer px by the ratio
+  let mut c = Canvas::new(canvas, bw as u32, bh as u32, PixelOrder::Bgra, ratio)
+    .context("the chrome buffer is smaller than its size")?;
   if fresh {
-    fill(canvas, 0x0000_0000);
+    c.clear();
   }
-  let mut p = Painter {
-    canvas,
-    width: bw as u32,
-    ratio,
-  };
+  let px = |logical: f64| geom.px(logical) as f32;
   let mut damage: Vec<Rect> = Vec::new();
   for old in &clear_rects {
     // the window-follow chrome moved. blank where it used to be
-    p.rect_clipped(old, 0x0000_0000);
+    c.set_rect(old.x, old.y, old.w, old.h, palette::CLEAR);
     damage.push(*old);
   }
   match &spec.mode {
@@ -1039,33 +1044,29 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         PHASE_COUNTDOWN => {
           let len = spec.countdown.max(1) as f32;
           let t = 1.0 - (countdown_left.as_secs_f32() / len).min(1.0);
-          lerp_color(COLOR_WHITE, COLOR_LIGHT_BLUE, t)
+          palette::WHITE.lerp(palette::LIGHT_BLUE, t)
         }
-        _ => COLOR_GREEN,
+        _ => palette::GREEN,
       };
+      // whole pixels, unblended: the ring sits right against the crop
       for r in &geom.ring {
-        p.rect_clipped(r, ring_color);
+        c.set_rect(r.x, r.y, r.w, r.h, ring_color);
         damage.push(*r);
       }
       if let Some(panel) = &geom.panel {
-        let corner = geom.px(5.0);
-        p.rounded_rect(panel, corner, COLOR_PANEL_OUTLINE);
-        let inner = Rect {
-          x: panel.x + 1,
-          y: panel.y + 1,
-          w: panel.w - 2,
-          h: panel.h - 2,
-        };
-        p.rounded_rect(&inner, corner.saturating_sub(1), COLOR_PANEL_BG);
+        let corner = px(5.0);
+        c.rounded_rect(panel.area(), corner, palette::PANEL_OUTLINE);
+        c.rounded_rect(panel.area().inset(1.0), corner - 1.0, palette::PANEL_BG);
 
-        let area = geom.px(TEXT_AREA_W).min(panel.w);
+        let (top, h) = (panel.y as f32, panel.h as f32);
+        let text_w = px(TEXT_AREA_W).min(panel.w as f32);
         if phase == PHASE_COUNTDOWN {
           // the digit alone, larger: it's the whole message
-          let font = geom.px(3.0);
+          let height = px(COUNTDOWN_DIGIT);
           let text = digit.to_string();
-          let tx = panel.x as u32 + area.saturating_sub(text_width(&text, font)) / 2;
-          let ty = panel.y as u32 + (panel.h.saturating_sub(7 * font)) / 2;
-          p.text(&text, tx, ty, font, COLOR_TEXT);
+          let tx = panel.x as f32 + (text_w - text_width(&text, height)).max(0.0) / 2.0;
+          let ty = top + (h - height) / 2.0;
+          c.text(&text, tx.round(), ty.round(), height, palette::TEXT);
         } else {
           let total = elapsed.as_secs();
           // tenths read well early and crowd the buttons past
@@ -1080,54 +1081,49 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
               elapsed.subsec_millis() / 100
             )
           };
-          let font = geom.px(2.0);
+          let height = px(TIMER_DIGIT);
           // the dot and readout center together left of the buttons. the dot pulses
           // at 1 Hz, sampled at the 10 Hz redraw tick
-          let dot_r = geom.px(3.0);
-          let dot_gap = geom.px(4.0);
-          let tw = text_width(&text, font);
-          let total_w = 2 * dot_r + dot_gap + tw;
-          let x0 = panel.x as u32 + area.saturating_sub(total_w) / 2;
-          let cy = panel.y as u32 + panel.h / 2;
+          let dot_r = px(3.0);
+          let dot_gap = px(4.0);
+          let total_w = 2.0 * dot_r + dot_gap + text_width(&text, height);
+          let x0 = (panel.x as f32 + (text_w - total_w).max(0.0) / 2.0).round();
           let pulse = (elapsed.as_secs_f32() * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-          p.circle(
+          c.circle(
             x0 + dot_r,
-            cy,
+            top + h / 2.0,
             dot_r,
-            lerp_color(COLOR_PANEL_BG, COLOR_RED, 0.45 + 0.55 * pulse),
+            palette::PANEL_BG.lerp(palette::RED, 0.45 + 0.55 * pulse),
           );
-          let ty = panel.y as u32 + (panel.h.saturating_sub(7 * font)) / 2;
-          p.text(&text, x0 + 2 * dot_r + dot_gap, ty, font, COLOR_TEXT);
+          let ty = (top + (h - height) / 2.0).round();
+          c.text(&text, x0 + 2.0 * dot_r + dot_gap, ty, height, palette::TEXT);
         }
 
         let hover = *panel_pointer;
         let hovered = |r: &Rect| hover.is_some_and(|(px, py)| r.contains(px, py));
         let stop_color = if phase == PHASE_RECORDING {
-          COLOR_TEXT
+          palette::TEXT
         } else {
           // grayed during countdown: nothing to save yet
-          COLOR_GRAY
+          palette::GRAY
         };
-        let icon = geom.px(10.0);
+        let icon = px(10.0);
         for (rect, is_stop) in [(&geom.stop, true), (&geom.abort, false)] {
           if hovered(rect) {
-            p.rounded_rect(rect, geom.px(4.0), COLOR_HOVER);
+            c.rounded_rect(rect.area(), px(4.0), palette::HOVER);
           }
-          let ix = (rect.x as u32 + rect.w / 2).saturating_sub(icon / 2);
-          let iy = (rect.y as u32 + rect.h / 2).saturating_sub(icon / 2);
+          let ix = rect.x as f32 + (rect.w as f32 - icon) / 2.0;
+          let iy = rect.y as f32 + (rect.h as f32 - icon) / 2.0;
           if is_stop {
-            p.rounded_rect(
-              &Rect {
-                x: ix as i32,
-                y: iy as i32,
-                w: icon,
-                h: icon,
-              },
-              geom.px(2.0),
-              stop_color,
-            );
+            let square = Area {
+              x: ix,
+              y: iy,
+              w: icon,
+              h: icon,
+            };
+            c.rounded_rect(square, px(2.0), stop_color);
           } else {
-            p.cross(ix, iy, icon, COLOR_RED);
+            c.cross(ix, iy, icon, palette::RED);
           }
         }
         damage.push(*panel);
@@ -1135,30 +1131,20 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     }
     UiMode::Fullscreen => {
       let ov = &geom.overlay;
-      let corner = geom.px(8.0);
-      p.rounded_rect(ov, corner, COLOR_PANEL_OUTLINE);
-      let inner = Rect {
-        x: ov.x + 1,
-        y: ov.y + 1,
-        w: ov.w - 2,
-        h: ov.h - 2,
-      };
-      p.rounded_rect(&inner, corner.saturating_sub(1), COLOR_PANEL_BG);
+      let corner = px(8.0);
+      c.rounded_rect(ov.area(), corner, palette::PANEL_OUTLINE);
+      c.rounded_rect(ov.area().inset(1.0), corner - 1.0, palette::PANEL_BG);
       let text = digit.to_string();
-      let dfont = geom.px(8.0);
-      let hfont = geom.px(2.0);
-      let pad = geom.px(8.0);
-      let dx = ov.x as u32 + ov.w.saturating_sub(text_width(&text, dfont)) / 2;
-      p.text(&text, dx, ov.y as u32 + pad, dfont, COLOR_TEXT);
+      let digit_h = px(OVERLAY_DIGIT);
+      let hint_h = px(OVERLAY_HINT);
+      let pad = px(8.0);
+      let (x, w) = (ov.x as f32, ov.w as f32);
+      let dx = x + (w - text_width(&text, digit_h)).max(0.0) / 2.0;
+      let top = ov.y as f32 + pad;
+      c.text(&text, dx.round(), top, digit_h, palette::TEXT);
       let hint = "CTRL-C TO STOP";
-      let hx = ov.x as u32 + ov.w.saturating_sub(text_width(hint, hfont)) / 2;
-      p.text(
-        hint,
-        hx,
-        ov.y as u32 + pad + 7 * dfont + pad,
-        hfont,
-        COLOR_GRAY,
-      );
+      let hx = x + (w - text_width(hint, hint_h)).max(0.0) / 2.0;
+      c.text(hint, hx.round(), top + digit_h + pad, hint_h, palette::GRAY);
       damage.push(*ov);
     }
   }
@@ -1183,190 +1169,6 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   }
   surface.commit();
   Ok(())
-}
-
-fn lerp_color(a: u32, b: u32, t: f32) -> u32 {
-  let ch = |shift: u32| {
-    let ca = ((a >> shift) & 0xFF) as f32;
-    let cb = ((b >> shift) & 0xFF) as f32;
-    ((ca + (cb - ca) * t) as u32) & 0xFF
-  };
-  0xFF00_0000 | (ch(16) << 16) | (ch(8) << 8) | ch(0)
-}
-
-fn fill(canvas: &mut [u8], color: u32) {
-  for px in canvas.as_chunks_mut::<4>().0 {
-    *px = color.to_le_bytes();
-  }
-}
-
-/// fills a rect in buffer coordinates, clipped to the canvas
-fn fill_rect(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32, w: u32, h: u32, color: u32) {
-  let bytes = color.to_le_bytes();
-  // rounding to buffer px can push a rect a pixel past the right edge,
-  // which would otherwise paint the start of the next row
-  let w = w.min(canvas_w.saturating_sub(x));
-  for row in y..y + h {
-    let start = ((row * canvas_w + x) * 4) as usize;
-    let end = start + (w * 4) as usize;
-    let Some(slice) = canvas.get_mut(start..end) else {
-      continue;
-    };
-    for px in slice.as_chunks_mut::<4>().0 {
-      *px = bytes;
-    }
-  }
-}
-
-/// paints physical-pixel shapes into a buffer
-///
-/// coordinates go through the buffer ratio (1.0 on the viewport path)
-struct Painter<'a> {
-  canvas: &'a mut [u8],
-  width: u32,
-  ratio: f64,
-}
-
-impl Painter<'_> {
-  fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: u32) {
-    let bx = (f64::from(x) * self.ratio).round() as u32;
-    let by = (f64::from(y) * self.ratio).round() as u32;
-    let bw = (f64::from(w) * self.ratio).round().max(1.0) as u32;
-    let bh = (f64::from(h) * self.ratio).round().max(1.0) as u32;
-    fill_rect(self.canvas, self.width, bx, by, bw, bh, color);
-  }
-
-  /// fills a signed rect, clipped to the buffer
-  ///
-  /// ring and panel rects can reach past the output
-  fn rect_clipped(&mut self, r: &Rect, color: u32) {
-    let bh = (self.canvas.len() / 4) as u32 / self.width.max(1);
-    let x0 = ((f64::from(r.x.max(0) as u32) * self.ratio).round() as u32).min(self.width);
-    let y0 = ((f64::from(r.y.max(0) as u32) * self.ratio).round() as u32).min(bh);
-    let x1 = (((f64::from(r.x + r.w as i32) * self.ratio).round()).max(0.0) as u32).min(self.width);
-    let y1 = (((f64::from(r.y + r.h as i32) * self.ratio).round()).max(0.0) as u32).min(bh);
-    if x1 > x0 && y1 > y0 {
-      fill_rect(self.canvas, self.width, x0, y0, x1 - x0, y1 - y0, color);
-    }
-  }
-
-  /// fills a rect with rounded corners
-  ///
-  /// skips the corner pixels farther than `radius` from the corner circle
-  /// centers. the edges are hard 1px, like the ring's
-  fn rounded_rect(&mut self, r: &Rect, radius: u32, color: u32) {
-    let (x0, y0) = (r.x.max(0) as u32, r.y.max(0) as u32);
-    let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
-    for dy in 0..r.h as i32 {
-      for dx in 0..r.w as i32 {
-        let cx = if dx < rad {
-          Some(rad - 1 - dx)
-        } else if dx >= r.w as i32 - rad {
-          Some(dx - (r.w as i32 - rad))
-        } else {
-          None
-        };
-        let cy = if dy < rad {
-          Some(rad - 1 - dy)
-        } else if dy >= r.h as i32 - rad {
-          Some(dy - (r.h as i32 - rad))
-        } else {
-          None
-        };
-        if let (Some(cx), Some(cy)) = (cx, cy)
-          && cx * cx + cy * cy >= rad * rad
-        {
-          continue;
-        }
-        self.rect(x0 + dx as u32, y0 + dy as u32, 1, 1, color);
-      }
-    }
-  }
-
-  fn circle(&mut self, cx: u32, cy: u32, radius: u32, color: u32) {
-    let r = radius as i32;
-    for dy in -r..=r {
-      for dx in -r..=r {
-        if dx * dx + dy * dy <= r * r {
-          self.rect(
-            (cx as i32 + dx).max(0) as u32,
-            (cy as i32 + dy).max(0) as u32,
-            1,
-            1,
-            color,
-          );
-        }
-      }
-    }
-  }
-
-  /// draws an X of two diagonals in a `size` by `size` box
-  fn cross(&mut self, x: u32, y: u32, size: u32, color: u32) {
-    let thick = (size / 6).max(1) as i32;
-    for dy in 0..size as i32 {
-      for dx in 0..size as i32 {
-        let on_main = (dx - dy).abs() < thick;
-        let on_anti = (dx + dy - (size as i32 - 1)).abs() < thick;
-        if on_main || on_anti {
-          self.rect(x + dx as u32, y + dy as u32, 1, 1, color);
-        }
-      }
-    }
-  }
-
-  fn text(&mut self, text: &str, x: u32, y: u32, font: u32, color: u32) {
-    let mut cx = x;
-    for &c in text.as_bytes() {
-      let rows = glyph(c);
-      for (row, bits) in rows.iter().enumerate() {
-        for col in 0..5u32 {
-          if (bits >> (4 - col)) & 1 != 0 {
-            self.rect(cx + col * font, y + row as u32 * font, font, font, color);
-          }
-        }
-      }
-      cx += 6 * font;
-    }
-  }
-}
-
-/// returns the 5x7 bitmap of `c`, 5 LSBs per row
-///
-/// the digit shapes match the picker shader's WGSL FONT table, a separate
-/// copy since the two renderers share nothing else. the letters exist only in
-/// this copy, for the overlay hint
-const fn glyph(c: u8) -> [u8; 7] {
-  match c {
-    b'0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-    b'1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-    b'2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-    b'3' => [0x1F, 0x01, 0x02, 0x06, 0x01, 0x11, 0x0E],
-    b'4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-    b'5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-    b'6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-    b'7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-    b'8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-    b'9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-    b':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
-    b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-    b'-' => [0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00],
-    b'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-    b'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-    b'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-    b'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-    b'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-    b'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-    b'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-    _ => [0; 7],
-  }
-}
-
-/// returns the physical width of `text` at `font` px per font pixel
-///
-/// glyphs are 5 font pixels wide with 1 of spacing between them
-const fn text_width(text: &str, font: u32) -> u32 {
-  let n = text.len() as u32;
-  if n == 0 { 0 } else { n * 6 * font - font }
 }
 
 impl CompositorHandler for UiState {
@@ -1684,19 +1486,5 @@ mod tests {
       let mut geom = build_geom(&spec, 0, (2560, 1440), exact);
       assert_eq!(geom.follow(&rect, &spec.outputs[0]), None, "exact {exact}");
     }
-  }
-
-  #[test]
-  fn fill_rect_clips_columns_past_the_right_edge() {
-    // 4x2 canvas, a rect from column 2 running 4 columns past the edge
-    let mut canvas = [0u8; 4 * 4 * 2];
-    fill_rect(&mut canvas, 4, 2, 0, 4, 1, 0xFFFF_FFFF);
-    let px: Vec<u32> = canvas
-      .as_chunks::<4>()
-      .0
-      .iter()
-      .map(|p| u32::from_le_bytes(*p))
-      .collect();
-    assert_eq!(px, [0, 0, !0, !0, 0, 0, 0, 0]);
   }
 }
