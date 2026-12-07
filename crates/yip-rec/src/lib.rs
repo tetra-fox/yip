@@ -126,7 +126,8 @@ pub struct RecCli {
 
   /// stop after this many seconds of output
   ///
-  /// Esc or the stop button in the recording UI also stops it
+  /// Ctrl-C also stops it, and on linux so do Esc and the recording UI's
+  /// stop button
   #[arg(long, value_name = "SECONDS")]
   pub duration: Option<u32>,
 
