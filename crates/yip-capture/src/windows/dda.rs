@@ -231,12 +231,16 @@ fn read_texture(
   unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
     .context("map staging texture")?;
 
-  let rgba = bgra_to_rgba(
-    mapped.pData as *const u8,
-    desc.Width as usize,
-    desc.Height as usize,
-    mapped.RowPitch as usize,
-  );
+  // SAFETY: mapped.pData is the mapped staging texture, desc.Height rows of
+  // RowPitch bytes
+  let rgba = unsafe {
+    bgra_to_rgba(
+      mapped.pData as *const u8,
+      desc.Width as usize,
+      desc.Height as usize,
+      mapped.RowPitch as usize,
+    )
+  };
 
   // SAFETY: pairs the successful Map above
   unsafe { context.Unmap(&staging, 0) };
@@ -507,17 +511,21 @@ impl DuplicationStream {
     }
     .context("map staging texture")?;
     let rotated = is_rotated(self.rotation);
-    bgra_to_rgba_into(
-      mapped.pData as *const u8,
-      desc.Width as usize,
-      desc.Height as usize,
-      mapped.RowPitch as usize,
-      if rotated {
-        &mut self.unrotated
-      } else {
-        &mut self.rgba
-      },
-    );
+    // SAFETY: mapped.pData is the mapped staging texture, desc.Height rows of
+    // RowPitch bytes
+    unsafe {
+      bgra_to_rgba_into(
+        mapped.pData as *const u8,
+        desc.Width as usize,
+        desc.Height as usize,
+        mapped.RowPitch as usize,
+        if rotated {
+          &mut self.unrotated
+        } else {
+          &mut self.rgba
+        },
+      );
+    }
     // SAFETY: pairs the successful Map above
     unsafe { self.context.Unmap(staging, 0) };
     if rotated {
@@ -610,7 +618,10 @@ fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
 /// reorder a mapped BGRA staging texture (row pitch may exceed width*4) into
 /// tightly packed RGBA with opaque alpha, into the caller's buffer (resized to
 /// fit). screenshots and recordings are opaque, so alpha is forced 0xff
-fn bgra_to_rgba_into(
+///
+/// `src` must point at `height` rows of `row_pitch` bytes, with
+/// `row_pitch >= width * 4`
+unsafe fn bgra_to_rgba_into(
   src: *const u8,
   width: usize,
   height: usize,
@@ -625,8 +636,8 @@ fn bgra_to_rgba_into(
   // reorder wants is ~10x slower than a streaming copy; a per-row
   // copy_nonoverlapping reads it at full memory bandwidth
   for y in 0..height {
-    // SAFETY: the mapped buffer holds `height` rows of `row_pitch` bytes;
-    // we copy the leading `row_bytes` of each into the packed destination
+    // SAFETY: the caller guarantees `height` rows of `row_pitch` bytes at
+    // src, and dst was resized to height * row_bytes above
     unsafe {
       std::ptr::copy_nonoverlapping(
         src.add(y * row_pitch),
@@ -651,9 +662,13 @@ fn bgra_to_rgba_into(
 
 /// allocating form of [`bgra_to_rgba_into`], for the single-shot screenshot
 /// path
-fn bgra_to_rgba(src: *const u8, width: usize, height: usize, row_pitch: usize) -> Vec<u8> {
+///
+/// `src` must point at `height` rows of `row_pitch` bytes, with
+/// `row_pitch >= width * 4`
+unsafe fn bgra_to_rgba(src: *const u8, width: usize, height: usize, row_pitch: usize) -> Vec<u8> {
   let mut rgba = Vec::new();
-  bgra_to_rgba_into(src, width, height, row_pitch, &mut rgba);
+  // SAFETY: the caller upholds the same contract bgra_to_rgba_into needs
+  unsafe { bgra_to_rgba_into(src, width, height, row_pitch, &mut rgba) };
   rgba
 }
 
