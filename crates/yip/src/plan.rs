@@ -75,8 +75,7 @@ impl CapturePlan {
 
 /// project a rect from logical coords (`-r`, slurp/grim/wayshot units) into
 /// the physical max-scale space the pipeline operates in. every component
-/// is multiplied by `scale`. assumes a single global scale; heterogeneous-
-/// scale setups must use `-R` instead
+/// is multiplied by `scale`, the desktop's max scale
 fn logical_to_physical(r: &Region, scale: f64) -> Region {
   Region {
     x: (r.x as f64 * scale).round() as i32,
@@ -105,8 +104,8 @@ pub(crate) fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
   }
   if let Some(logical) = &cli.region {
     let scale = OutputCapture::info_global_scale(outputs).context(
-      "-r needs a uniform display scale across all outputs; use -R \
-             (physical coords) on mixed-scale setups",
+      "-r can't convert logical coords: a display has reported no mode yet. \
+       use -R (physical coords) instead",
     )?;
     cli.region = Some(logical_to_physical(logical, scale));
   }
