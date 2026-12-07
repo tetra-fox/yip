@@ -3,11 +3,12 @@
 //! each test spawns `CARGO_BIN_EXE_yip` and asserts the exit code and
 //! output
 //!
-//! every case here fails in argument parsing or the output path checks,
-//! so none reaches the daemon or the capture backend. a case that gets
-//! further would capture the screen of whoever runs it, since
-//! `Command::output` pipes stdout and that counts as a destination. parse
-//! successes are asserted in main.rs with `TopCli::try_parse_from`
+//! every capture case here fails in argument parsing or the output path
+//! checks, so none reaches the daemon or the capture backend. a case that
+//! gets further would capture the screen of whoever runs it, since
+//! `Command::output` pipes stdout and that counts as a destination. the
+//! daemon cases only probe, with `daemon status`. parse successes are
+//! asserted in main.rs with `TopCli::try_parse_from`
 
 use std::process::Command;
 
@@ -157,6 +158,20 @@ fn reports_an_invalid_rust_log_directive() {
   // sign the filter was rejected
   let out = yip()
     .args(["-o", "shot.jpg"])
+    .env("RUST_LOG", "yip=dbug")
+    .output()
+    .expect("spawn yip");
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(stderr.contains("ignoring `yip=dbug`"), "got: {stderr}");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn daemon_actions_honor_rust_log() {
+  // the daemon subcommands set up logging too, so `RUST_LOG` debugs a
+  // status probe or a windows autostart the same way it does a capture
+  let out = yip()
+    .args(["daemon", "status"])
     .env("RUST_LOG", "yip=dbug")
     .output()
     .expect("spawn yip");

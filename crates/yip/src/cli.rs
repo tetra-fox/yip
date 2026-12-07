@@ -222,8 +222,9 @@ pub(crate) enum DaemonAction {
   Start {
     /// log more (-v info, -vv debug, -vvv trace, default warn)
     ///
-    /// -vv also prints how long each request phase took, as `close` lines
-    /// with `time.busy`
+    /// on unix, where the daemon runs in the foreground, -vv also prints how
+    /// long each request phase took, as `close` lines with `time.busy`. on
+    /// windows it logs only the launch
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     verbose: u8,
   },
@@ -249,6 +250,19 @@ pub(crate) enum DaemonAction {
   /// (windows) remove the logon autostart registration
   #[cfg(windows)]
   Uninstall,
+}
+
+#[cfg(any(unix, windows))]
+impl DaemonAction {
+  /// returns the `-v` count, 0 for an action without the flag
+  pub(crate) const fn verbosity(&self) -> u8 {
+    match self {
+      Self::Start { verbose } | Self::Serve { verbose, .. } => *verbose,
+      Self::Stop | Self::Status => 0,
+      #[cfg(windows)]
+      Self::Install | Self::Uninstall => 0,
+    }
+  }
 }
 
 /// shell completion targets for `yip completions`

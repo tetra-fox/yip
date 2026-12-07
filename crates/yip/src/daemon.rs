@@ -27,10 +27,9 @@ pub(crate) mod transport;
 /// on windows, launches the server as a hidden background process and
 /// returns (symmetric with `stop`). on unix, runs it in the foreground the
 /// way an init system or `&` expects
-pub(crate) fn start(verbose: u8) -> Result<()> {
+pub(crate) fn start() -> Result<()> {
   #[cfg(windows)]
   {
-    let _ = verbose; // a backgrounded daemon has no visible console to log to
     if transport::connect().is_ok() {
       eprintln!("{NAME}: daemon already running");
       return Ok(());
@@ -41,7 +40,7 @@ pub(crate) fn start(verbose: u8) -> Result<()> {
   }
   #[cfg(unix)]
   {
-    server::run(verbose)
+    server::run()
   }
 }
 

@@ -142,32 +142,37 @@ fn run() -> Result<ExitCode> {
       yip_rec::run(rec_cli)
     }
     #[cfg(any(unix, windows))]
-    Command::Daemon(d) => match d.action {
-      cli::DaemonAction::Start { verbose } => daemon::start(verbose),
-      cli::DaemonAction::Serve {
-        verbose,
-        #[cfg(windows)]
-        hidden,
-      } => {
-        #[cfg(windows)]
-        if hidden {
-          daemon::autostart::hide_console();
+    Command::Daemon(d) => {
+      // a daemon's -v sets only its own logs. a client given -v skips the
+      // daemon and logs in-process
+      log::init(d.action.verbosity());
+      match d.action {
+        cli::DaemonAction::Start { .. } => daemon::start(),
+        cli::DaemonAction::Serve {
+          #[cfg(windows)]
+          hidden,
+          ..
+        } => {
+          #[cfg(windows)]
+          if hidden {
+            daemon::autostart::hide_console();
+          }
+          daemon::server::run()
         }
-        daemon::server::run(verbose)
+        cli::DaemonAction::Stop => daemon::client::stop(),
+        cli::DaemonAction::Status => {
+          return Ok(if daemon::client::status() {
+            ExitCode::SUCCESS
+          } else {
+            ExitCode::FAILURE
+          });
+        }
+        #[cfg(windows)]
+        cli::DaemonAction::Install => daemon::autostart::install(),
+        #[cfg(windows)]
+        cli::DaemonAction::Uninstall => daemon::autostart::uninstall(),
       }
-      cli::DaemonAction::Stop => daemon::client::stop(),
-      cli::DaemonAction::Status => {
-        return Ok(if daemon::client::status() {
-          ExitCode::SUCCESS
-        } else {
-          ExitCode::FAILURE
-        });
-      }
-      #[cfg(windows)]
-      cli::DaemonAction::Install => daemon::autostart::install(),
-      #[cfg(windows)]
-      cli::DaemonAction::Uninstall => daemon::autostart::uninstall(),
-    },
+    }
     Command::Displays => {
       log::init(0);
       let mut capturer = yip_capture::new_for_platform()?;

@@ -200,11 +200,7 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   Ok(())
 }
 
-pub(crate) fn run(verbose: u8) -> Result<()> {
-  // controls only the daemon's own logs. a client given -v skips the
-  // daemon and logs in-process. `RUST_LOG` overrides when set
-  crate::log::init(verbose);
-
+pub(crate) fn run() -> Result<()> {
   tune_allocator_for_repeating_large_buffers();
 
   // bind the listener and start accepting before the slow startup work,
