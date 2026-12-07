@@ -673,20 +673,24 @@ mod tests {
   }
 
   #[test]
-  fn text_width_measures_at_the_canvas_scale() {
-    // the rec chrome centers by this width on a canvas scaled by the
-    // viewporter-less ratio, so it has to match the glyphs drawn in buffer px
-    let mut data = vec![0; 4];
+  fn text_width_matches_what_text_draws() {
+    // without a viewport the rec chrome draws on a canvas scaled by a
+    // fractional ratio and centers text by this width. so a word drawn after
+    // another at its measured width has to land where the whole line puts it
+    let (w, h) = (640, 80);
     for scale in [1.0, 1.142_7, 1.6, 2.0] {
-      let c = Canvas::new(&mut data, 1, 1, PixelOrder::Rgba, scale).expect("1x1 fits its data");
-      for (text, height) in [("CTRL-C TO STOP", 25.0), ("1:23.4", 18.0)] {
-        let s = scale as f32;
-        let measured = c.text_width(text, height) * s;
-        let drawn = buffer_text_width(text, height * s);
-        assert!(
-          (measured - drawn).abs() < 1e-3,
-          "{text:?} at {height} px, scale {scale}: measured {measured}, drawn {drawn}"
-        );
+      for height in [14.0, 18.0, 25.0] {
+        let mut whole = vec![0; w * h * 4];
+        let mut c = Canvas::new(&mut whole, w as u32, h as u32, PixelOrder::Rgba, scale)
+          .expect("canvas fits its data");
+        c.text("CTRL-C TO STOP", 0.0, 0.0, height, palette::WHITE);
+        let mut split = vec![0; w * h * 4];
+        let mut c = Canvas::new(&mut split, w as u32, h as u32, PixelOrder::Rgba, scale)
+          .expect("canvas fits its data");
+        let x = c.text_width("CTRL-C", height);
+        c.text("CTRL-C", 0.0, 0.0, height, palette::WHITE);
+        c.text(" TO STOP", x, 0.0, height, palette::WHITE);
+        assert!(whole == split, "{height} px at scale {scale}");
       }
     }
   }
