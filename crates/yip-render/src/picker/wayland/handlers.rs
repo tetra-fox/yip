@@ -77,8 +77,12 @@ impl CompositorHandler for AppState {
     if let Some(&idx) = self.surface_to_window.get(&surface.id()) {
       tracing::trace!(window = idx, "picker frame callback");
       self.windows[idx].frame_pending = false;
+      // any callback on the armed surface means it painted, so the
+      // magnifier's own callback is spent or about to be
+      if self.mag_frame_window == Some(idx) {
+        self.mag_frame_window = None;
+      }
     }
-    self.mag_frame_armed = false;
     if let Some(picker) = self.picker.as_mut() {
       crate::picker::app::tick_tween(picker);
     }

@@ -159,10 +159,10 @@ struct AppState {
   /// an anti-spin backstop under pointer-event storms (pacing comes from
   /// frame callbacks)
   mag_last: Option<std::time::Instant>,
-  /// whether a frame callback is armed to trigger the next capture
+  /// window whose armed frame callback triggers the next capture
   ///
-  /// the callback fires on the compositor's next paint
-  mag_frame_armed: bool,
+  /// the callback fires on the compositor's next paint of that window
+  mag_frame_window: Option<usize>,
   /// last uploaded region as (window, origin, bytes)
   ///
   /// an unchanged capture skips the upload and redraw, so a static screen
@@ -285,7 +285,7 @@ pub(crate) fn run(
     mag_pool: None,
     mag_capture: None,
     mag_last: None,
-    mag_frame_armed: false,
+    mag_frame_window: None,
     mag_prev: None,
     loop_signal,
     loop_handle,

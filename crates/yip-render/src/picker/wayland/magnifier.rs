@@ -207,7 +207,7 @@ fn finish_mag_capture(state: &mut AppState) {
 /// with the empty commit that latches it, so the compositor's next paint
 /// triggers the capture
 pub(super) fn arm_mag_frame(state: &mut AppState, window_idx: usize) {
-  if state.mag_frame_armed || state.outcome.is_some() {
+  if state.mag_frame_window.is_some() || state.outcome.is_some() {
     return;
   }
   let Some(window) = state.windows.get(window_idx) else {
@@ -216,7 +216,7 @@ pub(super) fn arm_mag_frame(state: &mut AppState, window_idx: usize) {
   let surface = window.layer.wl_surface().clone();
   surface.frame(&state.qh, surface.clone());
   surface.commit();
-  state.mag_frame_armed = true;
+  state.mag_frame_window = Some(window_idx);
 }
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for AppState {
