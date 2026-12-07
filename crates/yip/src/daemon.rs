@@ -39,11 +39,6 @@ pub(crate) fn start(verbose: u8) -> Result<()> {
   }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
-pub(crate) struct Request {
-  pub cli: Cli,
-}
-
 /// what a client sends over the transport. a screenshot carries the parsed
 /// Cli; Shutdown asks the daemon to exit (`yip daemon stop`)
 #[derive(Serialize, Deserialize, Debug)]
@@ -173,17 +168,25 @@ mod tests {
   }
 
   #[test]
-  fn write_then_read_request_roundtrip() {
-    let req = Request { cli: sample_cli() };
+  fn write_then_read_screenshot_roundtrip() {
+    let msg = ClientMessage::Screenshot(sample_cli());
     let mut buf = Vec::new();
-    write_msg(&mut buf, &req).unwrap();
+    write_msg(&mut buf, &msg).unwrap();
     let mut cursor = Cursor::new(buf);
-    let decoded: Request = read_msg(&mut cursor).unwrap();
-    // Request has no PartialEq; postcard is deterministic, so compare
+    let decoded: ClientMessage = read_msg(&mut cursor).unwrap();
+    // ClientMessage has no PartialEq. postcard is deterministic, so compare
     // re-encoded bytes
-    let orig_bytes = postcard::to_allocvec(&req).unwrap();
+    let orig_bytes = postcard::to_allocvec(&msg).unwrap();
     let decoded_bytes = postcard::to_allocvec(&decoded).unwrap();
     assert_eq!(orig_bytes, decoded_bytes);
+  }
+
+  #[test]
+  fn write_then_read_shutdown_roundtrip() {
+    let mut buf = Vec::new();
+    write_msg(&mut buf, &ClientMessage::Shutdown).unwrap();
+    let decoded: ClientMessage = read_msg(&mut Cursor::new(buf)).unwrap();
+    assert!(matches!(decoded, ClientMessage::Shutdown));
   }
 
   #[test]
@@ -217,7 +220,7 @@ mod tests {
     let bad_len: u32 = 300 * 1024 * 1024;
     let buf = bad_len.to_le_bytes().to_vec();
     let mut cursor = Cursor::new(buf);
-    let err = read_msg::<_, Request>(&mut cursor).unwrap_err();
+    let err = read_msg::<_, ClientMessage>(&mut cursor).unwrap_err();
     assert!(err.to_string().contains("oversized"), "got: {err}");
   }
 }

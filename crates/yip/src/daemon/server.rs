@@ -5,6 +5,7 @@ use std::thread;
 
 use anyhow::Result;
 
+use crate::cli::Cli;
 use yip_capture::Capturer;
 use yip_capture::Picture;
 use yip_render::gpu::{Prewarmed, start_prewarm};
@@ -12,18 +13,18 @@ use yip_render::output::{Destination, output_summary, write_outputs};
 
 use super::transport;
 
-use super::{ClientMessage, Request, Response, read_msg, write_response};
+use super::{ClientMessage, Response, read_msg, write_response};
 
 /// cross-thread messages into the daemon main loop
 enum DaemonMsg {
   Request {
-    req: Request,
+    cli: Cli,
     respond: SyncSender<Response>,
   },
   /// a request fired by a global hotkey. no client is waiting, so the
   /// response is dropped; the clipboard/file side effects happen inside
   /// `handle_request`
-  Fire(Request),
+  Fire(Cli),
   /// SIGINT / SIGTERM caught by the forwarder thread. breaks the main
   /// loop so `DaemonApp` and its wgpu state drop in order before exit
   Shutdown,
@@ -35,23 +36,23 @@ struct DaemonApp {
 }
 
 impl DaemonApp {
-  fn handle_request(&mut self, mut req: Request) -> Response {
+  fn handle_request(&mut self, mut cli: Cli) -> Response {
     #[cfg(yip_prof)]
     let t0 = std::time::Instant::now();
     let outputs = self.capturer.ready_outputs();
     #[cfg(yip_prof)]
     let t1 = std::time::Instant::now();
-    if let Err(e) = crate::plan::normalize(&mut req.cli, &outputs) {
+    if let Err(e) = crate::plan::normalize(&mut cli, &outputs) {
       return Response::err(e.to_string());
     }
-    let plan = match crate::plan::plan(&req.cli, &outputs) {
+    let plan = match crate::plan::plan(&cli, &outputs) {
       Ok(p) => p,
       Err(e) => return Response::err(e.to_string()),
     };
     // the daemon always buffers: it encodes into the IPC stdout payload
     // (a Vec<u8>), so the streaming PNG sink would have nowhere to stream
     let cap = crate::pipeline::produce(
-      &req.cli,
+      &cli,
       self.capturer.as_mut(),
       Some(&self.warmed),
       &outputs,
@@ -63,9 +64,9 @@ impl DaemonApp {
     let resp = match cap {
       Ok(Some(crate::pipeline::Produced::Picture(pic))) => write_picture(
         &pic,
-        req.cli.destination().as_ref(),
-        req.cli.compression,
-        req.cli.clipboard,
+        cli.destination().as_ref(),
+        cli.compression,
+        cli.clipboard,
       ),
       // the Buffer sink only ever yields Produced::Picture
       Ok(Some(crate::pipeline::Produced::Streamed { .. })) => {
@@ -290,7 +291,7 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
     let hk_tx = tx.clone();
     let sink: crate::hotkey::ActionSink = Box::new(move |action| match action {
       crate::hotkey::Action::Screenshot(cli) => {
-        let _ = hk_tx.send(DaemonMsg::Fire(Request { cli: cli.clone() }));
+        let _ = hk_tx.send(DaemonMsg::Fire(cli.clone()));
       }
     });
     let bindings = crate::hotkey::default_bindings();
@@ -339,15 +340,15 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
   // device and instance drop first
   while let Ok(msg) = rx.recv() {
     match msg {
-      DaemonMsg::Request { req, respond } => {
-        let resp = app.handle_request(req);
+      DaemonMsg::Request { cli, respond } => {
+        let resp = app.handle_request(cli);
         // the worker drops its receiver only when its thread died, and
         // then nobody is left to answer
         let _ = respond.send(resp);
       }
-      DaemonMsg::Fire(req) => {
+      DaemonMsg::Fire(cli) => {
         // hotkey-fired: run it, drop the response (no client)
-        let _ = app.handle_request(req);
+        let _ = app.handle_request(cli);
       }
       DaemonMsg::Shutdown => break,
     }
@@ -383,7 +384,7 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
       let (resp_tx, resp_rx) = sync_channel::<Response>(1);
       if tx
         .send(DaemonMsg::Request {
-          req: Request { cli },
+          cli,
           respond: resp_tx,
         })
         .is_err()
