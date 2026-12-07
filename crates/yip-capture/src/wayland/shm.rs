@@ -1,8 +1,10 @@
-//! shm (`wl_shm`) capture path: allocate a CPU-side memfd per output, ask
-//! the compositor to memcpy frames into it, then convert each output's
-//! buffer to RGBA on a rayon pool. slower than dmabuf (forces a GPU->CPU
-//! readback in the compositor) but works on every compositor that
-//! implements `ext-image-copy-capture-v1` and needs no driver bits
+//! shm (`wl_shm`) capture path
+//!
+//! allocates a CPU-side memfd per output, asks the compositor to memcpy
+//! frames into it, then converts each output's buffer to RGBA on a rayon
+//! pool. slower than dmabuf (forces a GPU->CPU readback in the compositor)
+//! but works on every compositor that implements `ext-image-copy-capture-v1`
+//! and needs no driver bits
 
 use std::ffi::CString;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -24,10 +26,11 @@ use crate::{BufferTransform, Picture};
 use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
 
 impl Bindings {
-  /// capture every passed output in parallel: create all sessions up
-  /// front, kick off all frames together, wait for every ready event
-  /// before teardown. multi-monitor wall time is roughly
-  /// `max(per-monitor)` rather than the sum
+  /// captures every passed output over shm in parallel
+  ///
+  /// creates all sessions up front, kicks off all frames together, and waits
+  /// for every ready event before teardown. multi-monitor wall time is
+  /// roughly `max(per-monitor)` rather than the sum
   pub(crate) fn capture_outputs_shm(
     &self,
     ext: &ExtCapture,
@@ -41,8 +44,10 @@ impl Bindings {
     self.drive_shm_capture(sessions, event_queue, state)
   }
 
-  /// run the capture+decode loop against a list of already-opened
-  /// sessions, shared by the per-output and per-toplevel paths.
+  /// runs the capture and decode loop on opened sessions
+  ///
+  /// takes a list of already-opened sessions, shared by the per-output and
+  /// per-toplevel paths
   ///
   /// teardown runs on every exit path: the daemon keeps this connection
   /// alive and session ids (wl_output global_names) repeat request to
@@ -186,10 +191,11 @@ impl Bindings {
   }
 }
 
-/// one output's in-flight shm capture: the wl proxies plus the mapped
-/// memfd the compositor writes into. held in a caller-owned vec so
-/// `drive_shm_capture` can destroy the proxies even when the inner loop
-/// errors mid-flight
+/// one output's in-flight shm capture
+///
+/// holds the wl proxies plus the mapped memfd the compositor writes into.
+/// held in a caller-owned vec so `drive_shm_capture` can destroy the proxies
+/// even when the inner loop errors mid-flight
 struct PerShmCapture {
   id: u32,
   width: u32,
@@ -210,8 +216,10 @@ fn pick_format(offered: &[wl_shm::Format]) -> Option<wl_shm::Format> {
     .find(|p| offered.contains(p))
 }
 
-/// wl_shm's code for a drm fourcc. wl_shm reserves 0 and 1 for argb8888
-/// and xrgb8888, every other code is the fourcc itself
+/// returns wl_shm's code for a drm fourcc
+///
+/// wl_shm reserves 0 and 1 for argb8888 and xrgb8888, every other code is
+/// the fourcc itself
 fn shm_format(fourcc: u32) -> wl_shm::Format {
   let code = match DrmFourcc::try_from(fourcc) {
     Ok(DrmFourcc::Argb8888) => 0,
@@ -238,8 +246,10 @@ pub(super) fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
   Ok(fd)
 }
 
-/// convert a compositor shm buffer to RGBA as it shows on screen, undoing
-/// `transform`
+/// converts a shm buffer to on-screen RGBA
+///
+/// the buffer is the compositor's. decoding undoes `transform`, so the RGBA
+/// is the image as it shows on screen
 pub(super) fn decode_to_rgba(
   data: &[u8],
   width: u32,
@@ -274,12 +284,13 @@ pub(super) fn decode_to_rgba(
   })
 }
 
-/// convert shm rows to RGBA in buffer orientation, bottom row first when
-/// `y_invert`. wl_shm formats are little-endian, so the in-memory byte
-/// order reverses the format name (Argb8888 -> B, G, R, A in memory). alpha
-/// comes out 0xff for every format, since the GPU stitch drops it too and one
-/// capture must not differ by path. the format branch is hoisted out of the
-/// per-pixel loop so each inner loop auto-vectorizes
+/// converts shm rows to RGBA in buffer orientation
+///
+/// bottom row first when `y_invert`. wl_shm formats are little-endian, so
+/// the in-memory byte order reverses the format name (Argb8888 -> B, G, R, A
+/// in memory). alpha comes out 0xff for every format, since the GPU stitch
+/// drops it too and one capture must not differ by path. the format branch
+/// is hoisted out of the per-pixel loop so each inner loop auto-vectorizes
 fn decode_rows(
   data: &[u8],
   width: u32,
