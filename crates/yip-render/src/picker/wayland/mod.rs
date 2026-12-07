@@ -78,8 +78,8 @@ use super::render::{
 };
 use yip_capture::ToplevelInfo;
 
-/// fractional is preferred; `Integer` falls back when
-/// wp_viewporter/wp_fractional_scale aren't bound
+/// fractional when wp_viewporter and wp_fractional_scale_v1 are bound.
+/// `Integer` otherwise
 enum Scaling {
   Fractional {
     viewport: WpViewport,
@@ -136,16 +136,16 @@ struct AppState {
   fractional_mgr: Option<WpFractionalScaleManagerV1>,
   /// wlr-virtual-pointer-v1 for arrow-key nudges that warp the OS cursor
   /// with sub-pixel precision (the protocol's `motion` takes wl_fixed
-  /// deltas). the manager is bound at startup; the per-seat pointer is
+  /// deltas). the manager is bound at startup. the per-seat pointer is
   /// created when the keyboard capability fires (first seat wins)
   virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
   virtual_pointer: Option<ZwlrVirtualPointerV1>,
-  /// wlr-screencopy for the live magnifier's region reads; `None`
+  /// wlr-screencopy for the live magnifier's region reads. `None`
   /// (protocol absent) means the live picker has no magnifier
   screencopy_mgr: Option<ZwlrScreencopyManagerV1>,
   /// shm pool for screencopy region buffers, created on first use
   mag_pool: Option<smithay_client_toolkit::shm::slot::SlotPool>,
-  /// the in-flight magnifier capture; one at a time, the next is
+  /// the in-flight magnifier capture. one at a time, the next is
   /// requested after Ready/Failed
   mag_capture: Option<MagCapture>,
   /// completion time of the last capture, an anti-spin backstop under
@@ -178,7 +178,7 @@ struct AppState {
   surface_to_window: HashMap<ObjectId, usize>,
 
   picker: Option<PickerState>,
-  /// what the event loop returns; LoopSignal::stop fires on the
+  /// what the event loop returns. LoopSignal::stop fires on the
   /// None->Some transition
   outcome: Option<PickerOutcome>,
 }
@@ -283,7 +283,7 @@ pub(crate) fn run(
   // updates when the compositor fires them for our surface, but that
   // policy is the compositor's (small damage elsewhere on the output
   // may not wake us). the timer guarantees the magnifier tracks
-  // changing content regardless; unchanged captures are skipped by a
+  // changing content regardless. unchanged captures are skipped by a
   // byte compare, so idle polls cost one tiny region copy
   if state.screencopy_mgr.is_some() && !freeze {
     state
@@ -457,7 +457,7 @@ fn finish(
     .take()
     .map(super::render::PickerState::into_stitch_assets);
   drop(state);
-  // force-flush queued destroy requests; otherwise they sit in the send
+  // force-flush queued destroy requests. otherwise they sit in the send
   // buffer and Hyprland leaves the overlay on-screen until the socket
   // close races through. on Selected this dismisses the overlay before
   // the caller's gpu_stitch / capture_toplevel runs
@@ -493,7 +493,7 @@ struct MagCapture {
   window_idx: usize,
   /// physical texel origin the captured region uploads to
   phys_origin: (u32, u32),
-  /// shm params from the Buffer event; the buffer itself is created
+  /// shm params from the Buffer event. the buffer itself is created
   /// on BufferDone (or immediately pre-v3)
   shm_params: Option<(u32, u32, u32, wl_shm::Format)>,
   buffer: Option<smithay_client_toolkit::shm::slot::Buffer>,
@@ -542,7 +542,7 @@ fn request_mag_capture(state: &mut AppState) {
   let (rx, ry) = placement.physical_per_logical();
   // region: the source square plus the hole pad, in output-local
   // logical coords snapped outward to integers. fractional scale can
-  // shift the upload by under a pixel relative to the true grid; the
+  // shift the upload by under a pixel relative to the true grid. the
   // magnifier is a framing aid and the tooltip's readout stays exact
   let half_l =
     f64::from(picker.magnifier_viewport_pixels / 2 + super::render::MAGNIFIER_REGION_PAD)
@@ -727,7 +727,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
           .as_mut()
           .expect("a magnifier capture is in flight");
         cap.shm_params = Some((width, height, stride, format));
-        // pre-v3 there is no BufferDone; copy straight away
+        // pre-v3 there is no BufferDone. copy straight away
         if frame.version() < 3 {
           copy_mag_buffer(state);
         }
@@ -746,7 +746,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
       zwlr_screencopy_frame_v1::Event::Failed => {
         if let Some(cap) = state.mag_capture.take() {
           cap.frame.destroy();
-          // transient (output redrawing during a mode change);
+          // transient (output redrawing during a mode change).
           // retry on the next paint
           arm_mag_frame(state, cap.window_idx);
         }
@@ -839,7 +839,7 @@ fn route_input(state: &mut AppState, input: PickerInput) {
 fn apply_scaling_change(state: &mut AppState, idx: usize) {
   // PreferredScale can arrive before the first Configure (Hyprland
   // does). logical_w/h are still 0 then and wp_viewport.set_destination
-  // (0, 0) is a fatal protocol error; the scale is already stored, so
+  // (0, 0) is a fatal protocol error. the scale is already stored, so
   // wait for the Configure handler to re-enter here with a real size
   if !state.windows[idx].configured {
     return;
@@ -939,7 +939,7 @@ impl SeatHandler for AppState {
     match capability {
       Capability::Pointer if self.pointer.is_none() => {
         // themed pointer so we can set the crosshair cursor.
-        // `wp_cursor_shape_v1` is the fast path (send an enum); the
+        // `wp_cursor_shape_v1` is the fast path (send an enum). the
         // legacy fallback loads a cursor image from `XCURSOR_THEME`
         let cursor_surface = self.compositor.create_surface(qh);
         match self.seat.get_pointer_with_theme(
@@ -973,7 +973,7 @@ impl SeatHandler for AppState {
           Err(e) => tracing::warn!("keyboard init failed: {e}"),
         }
         // same seat gets the virtual pointer for arrow-key nudges.
-        // without wlr-virtual-pointer-v1 (KDE/GNOME) we skip it; the
+        // without wlr-virtual-pointer-v1 (KDE/GNOME) we skip it. the
         // picker still works, the OS cursor just doesn't follow
         // arrow keys
         if self.virtual_pointer.is_none()

@@ -45,7 +45,7 @@ impl WindowRect {
   }
 }
 
-/// backends return visible toplevels in z-order, topmost first; hit-tests
+/// backends return visible toplevels in z-order, topmost first. hit-tests
 /// pick the first match
 pub(crate) trait WindowSource {
   /// lists the windows once, at picker entry
@@ -260,7 +260,7 @@ mod tests {
 
   #[test]
   fn merge_identifiers_refuses_arbitrary_pass1_match_then_unique_pass2() {
-    // two Firefox windows; wayland reports both with the same bare
+    // two Firefox windows. wayland reports both with the same bare
     // title. pass 1 must not consume one arbitrarily and let pass 2
     // pair the leftover, since both pairings would be arbitrary. both
     // stay unmatched
@@ -280,7 +280,7 @@ mod tests {
   #[test]
   fn merge_identifiers_falls_back_to_app_id_when_title_differs() {
     // hyprctl's title is the live tab/page name while the ext Title is
-    // the bare window name, so exact (app_id, title) misses; with one
+    // the bare window name, so exact (app_id, title) misses. with one
     // window per app_id on each side, app_id alone disambiguates
     let rects = vec![
       rect(
@@ -311,7 +311,7 @@ mod tests {
 
   #[test]
   fn merge_identifiers_exact_match_wins_over_app_id_fallback() {
-    // one app, two windows; one title matches across both sources.
+    // one app, two windows. one title matches across both sources.
     // pass 1 takes the exact match, freeing pass 2 to app_id-match the
     // remaining one-to-one pair
     let rects = vec![rect("kitty", "vim"), rect("kitty", "shell:dynamic")];
