@@ -34,27 +34,27 @@ pub mod palette {
   /// disabled controls and secondary text
   pub const GRAY: Rgba = Rgba::opaque(0x6A_6A6A);
   pub const RED: Rgba = Rgba::opaque(0xE0_5050);
-  pub const TOOLTIP_BG: Rgba = Rgba::new(0, 0, 0, 217);
+  pub(crate) const TOOLTIP_BG: Rgba = Rgba::new(0, 0, 0, 217);
   /// the picker's shade over everything outside the selection
-  pub const DIM: Rgba = Rgba::new(0, 0, 0, 166);
+  pub(crate) const DIM: Rgba = Rgba::new(0, 0, 0, 166);
 }
 
 /// an sRGB color with straight alpha
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rgba {
-  pub r: u8,
-  pub g: u8,
-  pub b: u8,
-  pub a: u8,
+  r: u8,
+  g: u8,
+  b: u8,
+  a: u8,
 }
 
 impl Rgba {
-  pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
+  const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
     Self { r, g, b, a }
   }
 
   /// returns the opaque color of a 0xRRGGBB value
-  pub const fn opaque(rgb: u32) -> Self {
+  const fn opaque(rgb: u32) -> Self {
     Self::new((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 0xFF)
   }
 
@@ -254,7 +254,7 @@ impl<'a> Canvas<'a> {
   }
 
   /// strokes the inside edge of a rounded rect, `width` thick
-  pub fn rounded_outline(&mut self, area: Area, radius: f32, width: f32, color: Rgba) {
+  fn rounded_outline(&mut self, area: Area, radius: f32, width: f32, color: Rgba) {
     // the stroke centers on the path, so the path runs half a width inside
     let half = width / 2.0;
     let Some(path) = rounded_rect_path(area.inset(half), radius - half) else {
