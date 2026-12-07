@@ -102,6 +102,7 @@ pub(crate) fn hide_console() {
   // SAFETY: returns a null handle when the process has no console
   let hwnd = unsafe { GetConsoleWindow() };
   if !hwnd.is_invalid() {
+    // the return value is the window's previous visibility, not an error
     // SAFETY: hwnd is this process's own console window
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
   }

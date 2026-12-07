@@ -86,8 +86,10 @@ impl Write for Stream {
 
 impl Drop for Stream {
   fn drop(&mut self) {
+    // a drop has no caller to hand a close failure to, and the handle is
+    // unusable either way
     // SAFETY: handle came from CreateFileW / CreateNamedPipeW and is owned
-    // by this Stream; closing drains and disconnects the instance
+    // by this Stream. closing drains and disconnects the instance
     let _ = unsafe { CloseHandle(self.handle) };
   }
 }
@@ -162,7 +164,9 @@ fn connect_instance(handle: HANDLE) -> io::Result<Stream> {
     // a client that raced in between create and connect is already on
     Err(e) if win32_code(&e) == ERROR_PIPE_CONNECTED.0 => Ok(Stream::new(handle)),
     Err(e) => {
-      // SAFETY: closing the instance we failed to connect
+      // the connect error below is what the caller needs. a close failure
+      // on the abandoned instance adds nothing to it
+      // SAFETY: closing the instance that failed to connect
       let _ = unsafe { CloseHandle(handle) };
       Err(io::Error::other(e.to_string()))
     }
@@ -194,6 +198,7 @@ pub(crate) fn connect() -> io::Result<Stream> {
       // then retry. any other error (no daemon -> FILE_NOT_FOUND) means
       // fall back to in-process
       Err(e) if win32_code(&e) == ERROR_PIPE_BUSY.0 => {
+        // a timeout or a vanished pipe shows up in the next CreateFileW
         // SAFETY: name is a valid null-terminated wide string
         let _ = unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), BUSY_WAIT_MS) };
       }

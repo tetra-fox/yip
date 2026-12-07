@@ -58,6 +58,8 @@ impl HotkeyBackend for WindowsHotkeys {
     }
 
     for id in 0..actions.len() as i32 {
+      // fails only for the ids whose registration failed above, which
+      // have nothing to undo
       // SAFETY: unregistering the ids registered above
       let _ = unsafe { UnregisterHotKey(None, id) };
     }

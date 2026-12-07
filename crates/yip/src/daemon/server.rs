@@ -207,7 +207,8 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
       // SAFETY: read from a valid open fd; buf is valid for writes
       let n = unsafe { libc::read(read_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
       if n > 0 {
-        // one Shutdown is enough; the main loop breaks on the first
+        // one Shutdown is enough, the main loop breaks on the first. a
+        // closed channel means it already exited
         let _ = tx.send(DaemonMsg::Shutdown);
         return;
       }
@@ -241,6 +242,7 @@ unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core
   if let Ok(guard) = SHUTDOWN_TX.lock()
     && let Some(tx) = guard.as_ref()
   {
+    // a closed channel means the main loop already exited
     let _ = tx.send(DaemonMsg::Shutdown);
   }
   windows::core::BOOL(1)
@@ -304,7 +306,13 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
       match stream {
         Ok(stream) => {
           let tx = tx.clone();
-          thread::spawn(move || handle_connection(stream, tx));
+          thread::spawn(move || {
+            // a client that hangs up mid-request is its own problem, so
+            // this stays out of the daemon's default warn log
+            if let Err(e) = handle_connection(stream, tx) {
+              tracing::debug!("client connection: {e:#}");
+            }
+          });
         }
         Err(e) => tracing::error!("accept failed: {e}"),
       }
@@ -333,6 +341,8 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
     match msg {
       DaemonMsg::Request { req, respond } => {
         let resp = app.handle_request(req);
+        // the worker drops its receiver only when its thread died, and
+        // then nobody is left to answer
         let _ = respond.send(resp);
       }
       DaemonMsg::Fire(req) => {
@@ -347,27 +357,27 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
   Ok(())
 }
 
-fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) {
+fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Result<()> {
   let msg: ClientMessage = match read_msg(&mut stream) {
     Ok(m) => m,
     Err(e) => {
-      let _ = write_response(&mut stream, &Response::err(format!("read request: {e}")));
-      return;
+      return write_response(&mut stream, &Response::err(format!("read request: {e}")));
     }
   };
   match msg {
     // `yip daemon stop`: wake the main loop so it drops the app in order
     // and exits, and ack the client so it knows the daemon is going down
     ClientMessage::Shutdown => {
+      // a closed channel means the main loop already exited
       let _ = tx.send(DaemonMsg::Shutdown);
-      let _ = write_response(
+      write_response(
         &mut stream,
         &Response {
           exit_code: 0,
           stdout: Vec::new(),
           stderr: format!("{}: daemon stopped\n", yip_capture::NAME),
         },
-      );
+      )
     }
     ClientMessage::Screenshot(cli) => {
       let (resp_tx, resp_rx) = sync_channel::<Response>(1);
@@ -378,13 +388,12 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) {
         })
         .is_err()
       {
-        let _ = write_response(&mut stream, &Response::err("daemon shutting down"));
-        return;
+        return write_response(&mut stream, &Response::err("daemon shutting down"));
       }
       let resp = resp_rx
         .recv()
         .unwrap_or_else(|_| Response::err("daemon dropped response"));
-      let _ = write_response(&mut stream, &resp);
+      write_response(&mut stream, &resp)
     }
   }
 }

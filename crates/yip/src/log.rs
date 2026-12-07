@@ -24,12 +24,12 @@ pub(crate) fn init(verbosity: u8) {
     };
     EnvFilter::new(format!("{}={level}", env!("CARGO_CRATE_NAME")))
   });
-  let _ = tracing_subscriber::fmt()
+  tracing_subscriber::fmt()
     .with_env_filter(filter)
     .with_writer(std::io::stderr)
     // colors only on a tty; redirected logs stay grep-able
     .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
     .without_time()
     .compact()
-    .try_init();
+    .init();
 }

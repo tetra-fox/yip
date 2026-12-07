@@ -24,6 +24,7 @@ pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
   let mut stdout = stdout.lock();
   let resp = read_response(&mut stream, &mut stdout)?;
   if !resp.stderr.is_empty() {
+    // a failed stderr write has no other stream left to report on
     let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
   }
   Ok(Some(resp.exit_code))
@@ -40,6 +41,7 @@ pub(crate) fn stop() -> Result<()> {
   let stdout = std::io::stdout();
   let resp = read_response(&mut stream, &mut stdout.lock())?;
   if !resp.stderr.is_empty() {
+    // a failed stderr write has no other stream left to report on
     let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
   }
   Ok(())
