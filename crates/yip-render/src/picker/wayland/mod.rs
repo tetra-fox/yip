@@ -194,9 +194,9 @@ pub(crate) fn run(
   freeze: bool,
 ) -> Result<Option<crate::picker::Picked>> {
   // enumerate toplevels on a worker thread so it overlaps the picker's
-  // wayland connect / globals bind / configure roundtrips. joined just
+  // wayland connect, globals bind and configure roundtrips. joined just
   // before create_picker_state consumes it. the capturer-side snapshot
-  // moves into the closure so window-mode rects come back with their
+  // moves into the closure so hyprland rects come back with their ext
   // identifiers bound
   let toplevels_handle = std::thread::spawn(move || {
     let rects = crate::picker::toplevels::detect()

@@ -20,20 +20,21 @@ pub(crate) struct WindowRect {
   /// `(x, y, width, height)`. width/height > 0
   pub vd_rect: (f64, f64, f64, f64),
   /// Wayland app_id / X11 WM_CLASS / Win32 window class. with `title`,
-  /// the key [`merge_identifiers`] pairs this rect with a wayland toplevel on
+  /// the key [`merge_identifiers`] pairs a hyprland rect with a wayland
+  /// toplevel on
   #[cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, reason = "only merge_identifiers reads it")
+    expect(dead_code, reason = "only linux code reads it")
   )]
   pub app_id: String,
   #[cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, reason = "only merge_identifiers reads it")
+    expect(dead_code, reason = "only linux code reads it")
   )]
   pub title: String,
   /// what the picker hands to `capture_toplevel` when this rect is
   /// clicked. a hyprland handle's ext identifier starts `None` and
-  /// [`merge_identifiers`] fills it
+  /// [`merge_identifiers`] fills it when the match is 1-to-1
   pub handle: Option<WindowHandle>,
 }
 
@@ -79,7 +80,8 @@ pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
   }
 }
 
-/// associate hyprctl-style rects with wayland identifiers in two passes.
+/// pairs hyprland rects with ext toplevel identifiers in two passes
+///
 /// each pass commits a match only when it's 1-to-1 on both sides, so
 /// same-app windows never pair by arbitrary iteration order:
 ///
@@ -89,9 +91,10 @@ pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
 ///    one unmatched toplevel. covers hyprctl reporting a live page title
 ///    ("X - Mozilla Firefox") while the ext Title is the bare window name
 ///
-/// remaining ambiguity stays unmatched and falls back to crop: wayland
-/// can't distinguish same-(app_id, title) windows, so an arbitrary match
-/// could capture the wrong one
+/// remaining ambiguity stays unmatched and keeps only its hyprland
+/// address, so recording falls back to the region the window covers.
+/// wayland can't tell same-(app_id, title) windows apart, so an arbitrary
+/// match could capture the wrong one
 #[cfg(target_os = "linux")]
 pub(crate) fn merge_identifiers(
   mut rects: Vec<WindowRect>,
@@ -100,13 +103,12 @@ pub(crate) fn merge_identifiers(
   tracing::debug!(
     rects = rects.len(),
     toplevels = toplevels.len(),
-    "merge_identifiers",
+    "merging window identifiers",
   );
   // `Option` so take() removes consumed entries without resizing the vec
   let mut unconsumed: Vec<Option<yip_capture::ToplevelInfo>> =
     toplevels.into_iter().map(Some).collect();
 
-  // pass 1: exact (app_id, title), only when the pair is 1-to-1 on both sides
   match_unique_pass(
     &mut rects,
     &mut unconsumed,
@@ -114,10 +116,7 @@ pub(crate) fn merge_identifiers(
     |t, anchor| t.app_id == anchor.app_id && t.title == anchor.title,
   );
 
-  // pass 2: app_id alone, only when 1-to-1 among the still-unmatched
-  // entries. covers hyprctl reporting a live page title while the ext
-  // Title is the bare window name. pass 1's matches already narrowed the
-  // field, so a previously-ambiguous app_id can now be unique
+  // pass 1's matches can leave a previously ambiguous app_id unique
   match_unique_pass(
     &mut rects,
     &mut unconsumed,
@@ -146,14 +145,11 @@ pub(crate) fn merge_identifiers(
   rects
 }
 
-/// one matching pass over the still-unmatched rects. `rect_matches` counts
-/// how many unmatched rects share an anchor rect's key, `toplevel_matches`
-/// finds the unconsumed toplevels with that key; a rect is paired only when
-/// both sides have exactly one candidate, so same-key windows never pair by
-/// arbitrary iteration order. matched toplevels are `take`n out of
-/// `unconsumed` so later rects (and the next pass) can't reuse them.
-/// only hyprland rects without an identifier take part, since the ext
-/// identifier only has a slot in that handle
+/// pairs each unmatched hyprland rect with the one unconsumed toplevel
+/// sharing its key, when both sides have exactly one candidate
+///
+/// only hyprland handles take part, since only they have a slot for the
+/// ext identifier
 #[cfg(target_os = "linux")]
 fn match_unique_pass(
   rects: &mut [WindowRect],
@@ -254,7 +250,7 @@ mod tests {
   fn merge_identifiers_refuses_same_pair_on_both_sides() {
     // no-arbitrary-matching invariant: two windows sharing
     // (app_id, title) on both sides are indistinguishable, so both
-    // stay unmatched and fall back to crop
+    // stay unmatched
     let rects = vec![rect("kitty", "shell"), rect("kitty", "shell")];
     let tops = vec![top("kitty", "shell", "a"), top("kitty", "shell", "b")];
     let out = merge_identifiers(rects, tops);
@@ -305,7 +301,7 @@ mod tests {
   #[test]
   fn merge_identifiers_app_id_fallback_skips_ambiguous_multi_window() {
     // two same-app_id windows with diverging titles on both sides are
-    // indistinguishable, so both stay unmatched and fall back to crop
+    // indistinguishable, so both stay unmatched
     let rects = vec![rect("kitty", "vim:foo.rs"), rect("kitty", "shell:~/work")];
     let tops = vec![top("kitty", "kitty", "a"), top("kitty", "kitty", "b")];
     let out = merge_identifiers(rects, tops);
