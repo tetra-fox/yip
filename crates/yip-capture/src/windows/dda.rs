@@ -260,10 +260,10 @@ fn read_texture(
   })
 }
 
-/// a live duplication of one monitor for continuous capture, as opposed to
-/// [`Duplicator::capture`] which duplicates and tears down per shot. the
-/// duplication interface, staging texture, and rgba buffers are kept and
-/// reused across pumps so a recording allocates nothing per frame. the
+/// a live duplication of one monitor for recording
+///
+/// the duplication interface, staging texture and rgba buffers are kept and
+/// reused across frames, so a recording allocates nothing per frame. the
 /// recording loop drives it through yip-rec's `FrameSource`
 pub struct DuplicationStream {
   device: ID3D11Device,
@@ -306,8 +306,9 @@ enum Pump {
 const REDUPLICATE_INTERVAL: Duration = Duration::from_millis(50);
 
 impl DuplicationStream {
-  /// duplicate the monitor with the given HMONITOR id (matches
-  /// [`crate::OutputInfo::id`]). errors if that monitor is not
+  /// duplicates the monitor whose HMONITOR id is `monitor_id`
+  ///
+  /// the id matches [`crate::OutputInfo::id`]. errors if that monitor is not
   /// among the DXGI outputs
   pub fn new(monitor_id: u64) -> Result<Self> {
     let target = Duplicator::new()?
@@ -358,11 +359,12 @@ impl DuplicationStream {
     &self.rgba
   }
 
-  /// wait up to `deadline` for the next present, convert it to rgba, and
-  /// return true. returns false if the deadline passed with no new frame,
-  /// including while the output can't be duplicated (secure desktop, a
-  /// fullscreen app holding it). the capture producer calls this in a loop,
-  /// so it returns on the first real present rather than draining every
+  /// waits up to `deadline` for the next present and converts it to rgba
+  ///
+  /// returns true on a new frame, and false if the deadline passed without
+  /// one, including while the output can't be duplicated (secure desktop,
+  /// another duplication holding it). the capture producer calls this in a
+  /// loop, so it returns on the first real present rather than draining every
   /// queued frame to the deadline. a display mode change to another size is
   /// an error, since the encoder can't follow it
   pub fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
