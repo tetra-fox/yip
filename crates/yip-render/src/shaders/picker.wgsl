@@ -24,8 +24,8 @@ struct Uniforms {
     // physical/logical ratio so apparent size is the same across displays
     tooltip_font_scale: f32,
     tooltip_count2: u32,
-    // second-line glyphs (4 packed per u32). Active only when
-    // tooltip_count2 > 0. Used for the "W x H" line in drag mode
+    // second-line glyphs (4 packed per u32), the "W x H" selection size
+    // whenever a rect is shown. active only when tooltip_count2 > 0
     tooltip_glyphs2_0: u32,
     tooltip_glyphs2_1: u32,
     tooltip_glyphs2_2: u32,
@@ -34,7 +34,7 @@ struct Uniforms {
     // source-pixel square around the cursor. Visible only on the
     // window containing the cursor
     magnifier_visible: u32,
-    // side of the source square in source pixels (e.g. 9 -> 9×9)
+    // side of the source square in source pixels (9 -> 9x9)
     magnifier_viewport_pixels: u32,
     // Box position on screen, in window UV (top-left + size)
     magnifier_origin: vec2<f32>,

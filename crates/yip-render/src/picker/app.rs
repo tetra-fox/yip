@@ -378,12 +378,10 @@ fn fill_tooltip(
     return;
   }
 
-  // tooltip text reports cursor + selection in the user's chosen space:
-  // `-r` -> logical (slurp units), `-R` -> physical (max-scale, the
-  // PNG's pixels). internal math stays logical; physical multiplies by
-  // scale. line 1 is the cursor; line 2, shown whenever a rect is, is
-  // the selection size, which in physical mode uses the actual
-  // intersection scale so it matches what gpu_stitch writes
+  // the readout is in `tooltip_space`. internal math stays logical, and
+  // physical multiplies by scale. line 1 is the cursor. line 2, shown whenever
+  // a rect is, is the selection size, at the max scale of the monitors it
+  // covers so it matches what gpu_stitch writes
   let global_scale = OutputCapture::global_scale(all_placements);
   let coord_scale = match tooltip_space {
     yip_capture::CoordinateSpace::Logical => 1.0,
@@ -523,9 +521,10 @@ fn fill_magnifier(
   uniforms.magnifier_cursor_px = [cursor_phys_x, cursor_phys_y];
 }
 
-/// encode a short string into 16 packed 8-bit glyph indices (4 per u32),
-/// returning (packed_glyphs, count). unknown chars become 0xff, which the
-/// shader treats as blank background
+/// packs up to 16 glyph ids of `text`, 8 bits each and 4 per u32
+///
+/// returns the words and the count. characters past 16 are dropped. unknown
+/// ones become 0xff, which the shader draws as background
 fn encode_text(text: &str) -> ([u32; 4], u32) {
   let mut glyphs = [0u32; 4];
   let mut count: u32 = 0;

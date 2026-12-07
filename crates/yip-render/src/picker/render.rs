@@ -89,9 +89,8 @@ pub(crate) struct PickerState {
   /// coords throughout are VD pixels: compositor logical pixels on wayland,
   /// desktop pixels on Windows
   pub(crate) placements: Vec<OutputCapture>,
-  /// which coordinate space the tooltip's cursor/size readout reports in.
-  /// derived from the user's region flag at request start: `-r` -> logical,
-  /// `-R` -> physical (max-scale)
+  /// coordinate space of the tooltip's cursor and size readout: logical, or
+  /// physical at the max scale
   pub(super) tooltip_space: yip_capture::CoordinateSpace,
   /// one view per placement (parallel indexing), cached so the stitch
   /// loop doesn't recreate views per tile per monitor
@@ -372,9 +371,8 @@ pub(super) struct Uniforms {
   // 4 glyph ids per u32 (8 bits each, little-endian). glyph id indexes
   // the shader's FONT table; see `encode_text`
   pub(super) tooltip_glyphs: [u32; 4],
-  // physical pixels per font-bitmap pixel. set to `base_logical *
-  // (physical_size / logical_size)` so the tooltip's apparent size holds
-  // across display scales; the shader derives all cell dims from it
+  // physical pixels per font-bitmap pixel, a whole number. fill_tooltip
+  // derives it
   pub(super) tooltip_font_scale: f32,
   // optional second line, the selection size "W x H" whenever a rect is
   // shown. 0 contracts the tooltip to one row
