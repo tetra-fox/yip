@@ -57,7 +57,7 @@ fn monitor_under_cursor(outputs: &[OutputInfo]) -> Result<OutputInfo> {
     .iter()
     .find(|o| o.id == id)
     .cloned()
-    .context("the cursor is not over any enumerated monitor")
+    .context("the monitor under the cursor is not among the enumerated outputs")
 }
 
 /// map the resolved target to a single monitor. region and picker targets
