@@ -99,12 +99,12 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
 
   // SAFETY: the DIB holds w*h top-down 32-bit pixels
   let dib = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize) };
-  // load the capture into the DIB, reordering our RGBA to the DIB's BGRA
+  // load the capture into the DIB, reordering our RGBA to the DIB's BGRA.
+  // the fourth byte of a BI_RGB DIB is reserved and GDI doesn't keep it
   for (d, s) in dib.chunks_exact_mut(4).zip(pic.rgba.chunks_exact(4)) {
     d[0] = s[2];
     d[1] = s[1];
     d[2] = s[0];
-    d[3] = s[3];
   }
   // SAFETY: dc has the DIB selected; hCursor is a live cursor. 0 sizes draw
   // the cursor at its native dimensions
@@ -121,12 +121,14 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
       DI_NORMAL,
     )
   };
-  // read the composited pixels back, reordering BGRA to our RGBA
+  // read the composited pixels back, reordering BGRA to our RGBA. the
+  // reserved byte comes back zeroed wherever DrawIconEx blitted, and every
+  // capture is opaque anyway
   for (s, d) in dib.chunks_exact(4).zip(pic.rgba.chunks_exact_mut(4)) {
     d[0] = s[2];
     d[1] = s[1];
     d[2] = s[0];
-    d[3] = s[3];
+    d[3] = 0xff;
   }
 
   // SAFETY: restore the DC and free what we created
