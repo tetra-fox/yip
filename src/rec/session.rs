@@ -90,7 +90,6 @@ pub struct RecordParams {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub audio: bool,
     /// stop after this many encoded frames (a `--duration` limit), or run
     /// until a stop signal
     pub max_frames: Option<i64>,
@@ -149,8 +148,16 @@ pub fn run_recording(
             &captured,
         );
         // producer stopped; drop the frame sender so a blocked encoder recv
-        // wakes, then join and surface its result
+        // wakes. the audio backend stops before its queue is forwarded, so
+        // the encoder's final drain gets the audio up to the stop
         drop(frame_tx);
+        if let Some(mut cap) = audio {
+            cap.stop();
+            for chunk in cap.rx.try_iter() {
+                // fails only once the encoder thread is gone, its result says why
+                let _ = audio_tx.send(chunk);
+            }
+        }
         drop(audio_tx);
         enc.join().map_err(|_| anyhow!("encoder thread panicked"))?
     })
@@ -288,8 +295,12 @@ fn encode_loop(
         }
     })();
 
-    // drain any audio the producer forwarded before stopping
-    while let Ok(chunk) = audio_rx.try_recv() {
+    // the producer blocks on the pool when it runs ahead, so the pool goes
+    // before waiting on it below
+    drop(pool_tx);
+    // every chunk the producer forwards, up to the stop. ends when it drops
+    // its sender
+    for chunk in audio_rx {
         if let Err(e) = enc.push_audio(&chunk) {
             tracing::warn!("flushing trailing audio: {e:#}");
             break;

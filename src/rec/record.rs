@@ -400,7 +400,6 @@ pub fn record(rec: &RecCli) -> Result<()> {
         width,
         height,
         fps,
-        audio: rec.audio,
         max_frames: rec.duration.map(|secs| i64::from(secs) * i64::from(fps)),
     };
     let mut source = WaylandFrameSource {

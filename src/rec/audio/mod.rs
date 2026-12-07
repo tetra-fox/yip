@@ -53,7 +53,7 @@ impl AudioCapture {
     /// stop capturing and wait for the backend thread. the receiver
     /// keeps whatever chunks were already queued; the caller drains
     /// them before finishing the encoder
-    pub fn stop(mut self) {
+    pub fn stop(&mut self) {
         self.backend.stop();
     }
 }
