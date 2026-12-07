@@ -215,8 +215,8 @@ pub(crate) fn run(
     // SAFETY: first is a live window this thread created
     if !unsafe { SetForegroundWindow(first) }.as_bool() {
       tracing::warn!(
-        "couldn't take keyboard focus (another app holds the foreground lock). click an overlay \
-         to give it the keyboard"
+        "couldn't take keyboard focus (another app holds the foreground lock), so esc, tab, \
+         space and the arrow keys won't reach the picker"
       );
     }
     // a null return means either no previous focus or a failure, and a
