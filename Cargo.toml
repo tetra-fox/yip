@@ -68,8 +68,9 @@ drm-fourcc = "2"
 drm = "0.14"
 ash = "0.38"
 wl-clipboard-rs = "0.9"
-# default-rt is zbus's own runtime, which zbus::block_on runs
-zbus = { version = "6", default-features = false, features = ["default-rt"] }
+# default-rt is zbus's own runtime, which zbus::block_on runs. proxy is the
+# typed #[zbus::proxy] calls
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 # each crate turns on the Win32 features it calls
 windows = "0.62"
