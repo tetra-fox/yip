@@ -37,11 +37,11 @@ impl Bindings {
   /// already-opened sessions, each into a freshly-allocated dmabuf.
   /// all-or-nothing: if any session lacks dmabuf or any gbm allocation
   /// fails, returns `Ok(None)` so the caller falls back to shm.
-  /// protocol/dispatch errors propagate as `Err`.
+  /// protocol/dispatch errors propagate as `Err`
   ///
   /// `driver_modifiers` queries the driver's supported modifiers for a
   /// fourcc, passed in as a closure so the capture trait stays decoupled
-  /// from wgpu.
+  /// from wgpu
   ///
   /// teardown runs on every exit path (success, shm fallback, error):
   /// the daemon reuses this connection and the session ids, so leaked

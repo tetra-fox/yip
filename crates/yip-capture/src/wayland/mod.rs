@@ -56,7 +56,7 @@ use crate::{OutputCapture, OutputInfo, ToplevelInfo};
 
 /// in-flight capture session held by both shm and dmabuf paths. the
 /// session id (u32) is also the user-data key on the inner protocol
-/// proxies, so it indexes [`State::sessions`].
+/// proxies, so it indexes [`State::sessions`]
 ///
 /// output captures use the `wl_output` global_name as the id. toplevel
 /// captures use [`TOPLEVEL_SESSION_ID`]. capture calls run sequentially
