@@ -9,10 +9,7 @@
 //! the windows front is `record_windows.rs`, and the loop and the finalize
 //! policy stay shared
 
-use std::sync::atomic::AtomicBool;
-
 use anyhow::{Context, Result, bail};
-use signal_hook::consts::{SIGINT, SIGTERM};
 
 use yip_capture::stream::Screencast;
 use yip_capture::stream::WaylandCapturer;
@@ -24,20 +21,6 @@ use yip_render::picker::MIN_RECORD_SIDE_PX;
 use super::source::{FrameSource, PipewireFrameSource, WaylandFrameSource};
 use super::{RecCli, RecTarget, audio, encoder, session, ui};
 use yip_render::frames::{Crop, FrameConverter};
-
-/// set by the SIGINT and SIGTERM handler
-///
-/// a signal during the recording finalizes and saves, like Esc. during the
-/// countdown it cancels with no file written
-static STOP: AtomicBool = AtomicBool::new(false);
-
-fn install_stop_handler() -> Result<()> {
-  for signal in [SIGINT, SIGTERM] {
-    signal_hook::flag::register(signal, &STOP)
-      .with_context(|| format!("registering the stop handler for signal {signal}"))?;
-  }
-  Ok(())
-}
 
 /// which monitor to record, and the sub-rect within it
 ///
@@ -435,7 +418,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   }
 
   session::announce(&output, width, height, fps, codec);
-  install_stop_handler()?;
+  session::install_stop_handler()?;
 
   let primary = outputs
     .iter()
@@ -448,7 +431,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     countdown: rec.countdown,
   });
 
-  session::countdown(rec.countdown, &chrome.control, &STOP)?;
+  session::countdown(rec.countdown, &chrome.control, &session::STOP)?;
   chrome.begin_recording();
 
   let conv = video.converter(&warmed, crop);
@@ -473,7 +456,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     source.as_mut(),
     params,
     &chrome.control,
-    &STOP,
+    &session::STOP,
     audio_capture,
   );
 

@@ -16,6 +16,7 @@
 //! [`UiControl`] lives here because both threads read it, and a platform
 //! without chrome still uses its flags
 
+use std::ffi::c_int;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -64,6 +65,32 @@ impl UiControl {
       recording_start: OnceLock::new(),
     }
   }
+}
+
+/// set by the stop signals, polled by the countdown and the recording loop
+///
+/// a signal during the recording finalizes and saves, like Esc. during the
+/// countdown it cancels with no file written
+pub(crate) static STOP: AtomicBool = AtomicBool::new(false);
+
+/// the signals that set [`STOP`]
+#[cfg(unix)]
+const STOP_SIGNALS: [c_int; 2] = [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM];
+/// the signals that set [`STOP`]: Ctrl-C and Ctrl-Break
+///
+/// the CRT's console handler raises them and then skips the default one,
+/// which would end the process before the mp4 trailer is written. a console
+/// close still ends the process
+#[cfg(windows)]
+const STOP_SIGNALS: [c_int; 2] = [signal_hook::consts::SIGINT, signal_hook::consts::SIGBREAK];
+
+/// points [`STOP_SIGNALS`] at [`STOP`]
+pub(crate) fn install_stop_handler() -> Result<()> {
+  for signal in STOP_SIGNALS {
+    signal_hook::flag::register(signal, &STOP)
+      .with_context(|| format!("registering the stop handler for signal {signal}"))?;
+  }
+  Ok(())
 }
 
 /// prints the line a recording opens with, naming the output and stream

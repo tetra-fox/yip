@@ -1,7 +1,7 @@
 //! the windows recording front
 //!
 //! resolves the target monitor, builds the continuous DDA frame source,
-//! installs a console ctrl handler so Ctrl-C finalizes instead of killing the
+//! installs the stop handler so Ctrl-C finalizes instead of killing the
 //! process mid-file, then hands off to the platform-neutral loop in
 //! [`super::session`]. the loop and the finalize policy are the same code the
 //! wayland front uses
@@ -11,7 +11,7 @@
 //! chrome and desktop audio are later milestones. the picker in particular is
 //! blocked on a wgpu dx12 transparency bug
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::POINT;
@@ -22,34 +22,6 @@ use yip_capture::OutputInfo;
 use yip_capture::stream::DuplicationStream;
 
 use super::{RecCli, RecTarget, encoder, session};
-
-/// set by the console ctrl handler to finalize the recording
-///
-/// the recording loop polls it and finalizes. mirrors the linux front's
-/// signal-set STOP
-static STOP: AtomicBool = AtomicBool::new(false);
-
-/// stops the recording on Ctrl-C and Ctrl-Break
-///
-/// the console control handler. for those two, returning TRUE skips the
-/// default handler, which would terminate the process before
-/// [`session::run_recording`] writes the mp4 trailer. a console close still
-/// ends the process once this returns
-unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core::BOOL {
-  STOP.store(true, Ordering::Release);
-  windows::core::BOOL(1)
-}
-
-fn install_stop_handler() {
-  use windows::Win32::System::Console::SetConsoleCtrlHandler;
-  // SAFETY: console_ctrl_handler is a valid extern "system" fn that only
-  // does an atomic store
-  if let Err(e) = unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), true) } {
-    // best-effort: without it Ctrl-C kills the process and the file gets
-    // no trailer, but --duration and a clean exit still finalize
-    tracing::warn!("console ctrl handler not installed: {e}");
-  }
-}
 
 /// finds the monitor under the cursor, for --fullscreen
 fn monitor_under_cursor(outputs: &[OutputInfo]) -> Result<OutputInfo> {
@@ -104,10 +76,10 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let codec = encoder::pick(rec.encoder, fps)?;
 
   session::announce(&output, width, height, fps, codec);
-  install_stop_handler();
+  session::install_stop_handler()?;
 
   let control = session::UiControl::new();
-  session::countdown(rec.countdown, &control, &STOP)?;
+  session::countdown(rec.countdown, &control, &session::STOP)?;
   control
     .phase
     .store(session::PHASE_RECORDING, Ordering::Release);
@@ -120,5 +92,5 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     fps,
     max_frames: rec.duration.map(|secs| i64::from(secs) * i64::from(fps)),
   };
-  session::run_recording(&mut stream, params, &control, &STOP, None)
+  session::run_recording(&mut stream, params, &control, &session::STOP, None)
 }
