@@ -74,8 +74,10 @@ fn read_payload<R: std::io::Read>(reader: &mut R) -> Result<Picture> {
 #[cfg(target_os = "linux")]
 fn spawn_server(picture: &Picture) -> Result<()> {
   use std::process::{Command, Stdio};
-  let exe = std::env::current_exe().context("resolving own binary for clipboard-serve")?;
-  let mut child = Command::new(exe)
+  // /proc/self/exe execs this process's own image even after a rebuild or
+  // reinstall replaced the file at its path, which a long-lived daemon
+  // outlives. current_exe would name the new file, or a deleted one
+  let mut child = Command::new("/proc/self/exe")
     .arg("clipboard-serve")
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
