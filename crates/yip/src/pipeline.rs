@@ -103,6 +103,7 @@ pub(crate) fn produce<S: Sink>(
   plan: CapturePlan,
   sink: S,
 ) -> Result<Option<S::Output>> {
+  tracing::debug!(?plan, "capture plan");
   match plan {
     CapturePlan::SingleOutput { idx, crop } => {
       // a warmed device (daemon) captures zerocopy and reads back
@@ -137,7 +138,11 @@ pub(crate) fn produce<S: Sink>(
       let warmed = warmed.context("internal: wgpu prewarm required for stitch")?;
       let captures = capture_for_stitch(cli, capturer, warmed, &capture_set)?;
       // missing mode info -> fall back to the captures' own global_scale
-      let scale = scale.unwrap_or_else(|| OutputCapture::global_scale(&captures));
+      let scale = scale.unwrap_or_else(|| {
+        let scale = OutputCapture::global_scale(&captures);
+        tracing::debug!(scale, "region scale taken from the captures");
+        scale
+      });
       let stitch = create_stitch(captures, warmed)?;
       let rect = region_rect(&stitch, &region, scale)?;
       sink
@@ -198,6 +203,7 @@ fn region_rect(stitch: &Stitch, r: &Region, scale: f64) -> Result<Rect> {
   if !intersects {
     return Err(crate::plan::off_desktop(r));
   }
+  tracing::debug!(?rect, scale, "region rect in logical coords");
   Ok(rect)
 }
 
@@ -229,6 +235,7 @@ fn produce_single_gpu<S: Sink>(
     .next()
     .expect("one capture per requested output");
   if matches!(capture.source, OutputSource::Shm(_)) {
+    tracing::debug!(output = ?info.name, "single output arrived as shm, cropping on the cpu");
     let mut picture = capture.into_shm_picture();
     if let Some(crop) = crop {
       picture = crop_picture(picture, &crop);
@@ -300,6 +307,9 @@ fn crop_picture(picture: Picture, crop: &Region) -> Picture {
   let y1 = (crop.y + crop.h as i32).clamp(0, src_h);
   let out_w = (x1 - x0) as usize;
   let out_h = (y1 - y0) as usize;
+  if (out_w, out_h) != (crop.w as usize, crop.h as usize) {
+    tracing::debug!(?crop, out_w, out_h, "crop clamped to the picture");
+  }
   let src_stride = picture.width as usize * 4;
   let dst_stride = out_w * 4;
   let mut rgba = vec![0u8; out_h * dst_stride];

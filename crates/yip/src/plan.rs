@@ -126,7 +126,9 @@ pub(crate) fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
       "-r can't convert logical coords: a display has reported no mode yet. \
        use -R (physical coords) instead",
     )?;
-    cli.region = Some(logical_to_physical(logical, scale));
+    let physical = logical_to_physical(logical, scale);
+    tracing::debug!(?logical, ?physical, scale, "region converted to physical");
+    cli.region = Some(physical);
   }
   Ok(())
 }

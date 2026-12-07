@@ -61,7 +61,7 @@ impl DaemonApp {
         crate::pipeline::BufferSink,
       )
     });
-    tracing::debug_span!("encode").in_scope(|| match cap {
+    let resp = tracing::debug_span!("encode").in_scope(|| match cap {
       Ok(Some(pic)) => write_picture(
         &pic,
         cli.destination().as_ref(),
@@ -75,7 +75,14 @@ impl DaemonApp {
         stderr: String::new(),
       },
       Err(e) => Response::err(format!("{e:#}")),
-    })
+    });
+    // the client prints the error. this keeps it in the daemon's log too
+    tracing::debug!(
+      exit_code = resp.exit_code,
+      stderr = resp.stderr.trim_end(),
+      "request served",
+    );
+    resp
   }
 }
 
@@ -141,7 +148,8 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
     .context("registering the shutdown signal handlers")?;
   thread::spawn(move || {
     // one Shutdown is enough, the main loop breaks on the first
-    if signals.forever().next().is_some() {
+    if let Some(signal) = signals.forever().next() {
+      tracing::debug!(signal, "shutdown signal received");
       // a closed channel means the main loop already exited
       let _ = tx.send(DaemonMsg::Shutdown);
     }
@@ -187,7 +195,7 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   // SAFETY: console_ctrl_handler is a valid extern "system" fn. it only
   // sends on an mpsc, safe from the handler thread
   if let Err(e) = unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), true) } {
-    tracing::warn!("console ctrl handler not installed: {e}");
+    tracing::warn!(error = %e, "console ctrl handler not installed");
   }
   Ok(())
 }
@@ -206,7 +214,7 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
   let (tx, rx) = channel::<DaemonMsg>();
   install_shutdown_signals(tx.clone())?;
   let listener = transport::listen()?;
-  tracing::info!("daemon listening on {}", transport::endpoint_display());
+  tracing::info!(endpoint = %transport::endpoint_display(), "daemon listening");
 
   // register global hotkeys where the platform supports them. a press
   // injects a request into the same mpsc the pipe feeds, so it serializes
@@ -224,7 +232,7 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
     let bindings = crate::hotkey::default_bindings();
     thread::spawn(move || {
       if let Err(e) = backend.run(bindings, sink) {
-        tracing::warn!("global hotkeys unavailable: {e}");
+        tracing::warn!(error = %e, "global hotkeys unavailable");
       }
     });
   }
@@ -238,11 +246,11 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
             // a client that hangs up mid-request is its own problem, so
             // this stays out of the daemon's default warn log
             if let Err(e) = handle_connection(stream, tx) {
-              tracing::debug!("client connection: {e:#}");
+              tracing::debug!(error = %format_args!("{e:#}"), "client connection dropped");
             }
           });
         }
-        Err(e) => tracing::error!("accept failed: {e}"),
+        Err(e) => tracing::error!(error = %e, "accepting a client failed"),
       }
     }
   });
@@ -250,12 +258,14 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
   // run the two slow startups in parallel: wgpu prewarm and the capture
   // backend connect. the first request waits on the slower one. the daemon
   // serves any request, so build the picker pipeline up front
-  let prewarm_h = start_prewarm(true);
-
-  // the capture backend re-reads its output list per request, so
-  // hot-plug just works without extra wiring
-  let capturer = yip_capture::new_for_platform()?;
-  let warmed = prewarm_h.wait()?;
+  let (capturer, warmed) = tracing::debug_span!("startup").in_scope(|| -> Result<_> {
+    let prewarm_h = start_prewarm(true);
+    // the capture backend re-reads its output list per request, so
+    // hot-plug just works without extra wiring
+    let capturer = yip_capture::new_for_platform()?;
+    Ok((capturer, prewarm_h.wait()?))
+  })?;
+  tracing::info!("daemon ready");
 
   let mut app = DaemonApp { capturer, warmed };
 
@@ -271,16 +281,18 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
         let _ = respond.send(resp);
       }
       DaemonMsg::Fire(cli) => {
+        tracing::debug!("hotkey request received");
         // no client waits on a hotkey, so the log is the only place a
         // failure can show. a cancelled picker exits 1 with no message
         let resp = app.handle_request(cli);
         if resp.exit_code != 0 && !resp.stderr.is_empty() {
-          tracing::warn!("hotkey request failed: {}", resp.stderr.trim_end());
+          tracing::warn!(error = resp.stderr.trim_end(), "hotkey request failed");
         }
       }
       DaemonMsg::Shutdown => break,
     }
   }
+  tracing::info!("daemon stopping");
   drop(app);
   transport::cleanup();
   Ok(())
@@ -290,9 +302,11 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
   let msg = match read_request(&mut stream) {
     Ok(Incoming::Message(m)) => m,
     Ok(Incoming::OtherBuild(v)) => {
+      tracing::debug!(client_version = %v, "refused a request from another build");
       return write_response(&mut stream, &Response::err(other_build_message(&v)));
     }
     Err(e) => {
+      tracing::debug!(error = %format_args!("{e:#}"), "unreadable request");
       return write_response(&mut stream, &Response::err(format!("read request: {e:#}")));
     }
   };
@@ -300,6 +314,7 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
     // `yip daemon stop`: wake the main loop so it drops the app in order
     // and exits, and ack the client so it knows the daemon is going down
     ClientMessage::Shutdown => {
+      tracing::debug!("stop requested by a client");
       // a closed channel means the main loop already exited
       let _ = tx.send(DaemonMsg::Shutdown);
       write_response(
@@ -312,6 +327,7 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
       )
     }
     ClientMessage::Screenshot(cli) => {
+      tracing::debug!("screenshot request received");
       let (resp_tx, resp_rx) = sync_channel::<Response>(1);
       if tx
         .send(DaemonMsg::Request {

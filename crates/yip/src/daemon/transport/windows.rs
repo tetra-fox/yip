@@ -235,7 +235,7 @@ fn connect_instance(handle: OwnedHandle) -> io::Result<Stream> {
 /// in-process when no daemon is reachable
 pub(crate) fn connect() -> io::Result<Stream> {
   let name = pipe_name_wide()?;
-  for _ in 0..CONNECT_RETRIES {
+  for attempt in 1..=CONNECT_RETRIES {
     // SAFETY: plain arguments. the returned handle is owned below
     let result = unsafe {
       CreateFileW(
@@ -261,6 +261,7 @@ pub(crate) fn connect() -> io::Result<Stream> {
       // then retry. any other error (no daemon -> FILE_NOT_FOUND) means
       // fall back to in-process
       Err(e) if WIN32_ERROR::from_error(&e) == Some(ERROR_PIPE_BUSY) => {
+        tracing::debug!(attempt, "daemon pipe busy, waiting");
         // a timeout or a vanished pipe shows up in the next CreateFileW
         // SAFETY: plain arguments
         let _ = unsafe { WaitNamedPipeW(&name, BUSY_WAIT_MS) };

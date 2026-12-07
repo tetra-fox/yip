@@ -13,8 +13,18 @@ use super::{ClientMessage, read_response, write_request};
 /// is reachable (caller falls back to in-process), `Err` on
 /// protocol/transport failure after a connection was established
 pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
-  let Ok(mut stream) = transport::connect() else {
-    return Ok(None);
+  let mut stream = match transport::connect() {
+    Ok(stream) => stream,
+    // a daemon endpoint this user can't use is a setup problem, unlike the
+    // usual no-daemon case
+    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+      tracing::warn!(error = %e, "daemon endpoint refused, capturing in-process");
+      return Ok(None);
+    }
+    Err(e) => {
+      tracing::debug!(error = %e, "no daemon reachable, capturing in-process");
+      return Ok(None);
+    }
   };
 
   write_request(&mut stream, &ClientMessage::Screenshot(cli.clone()))?;
@@ -24,6 +34,7 @@ pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
   let stdout = std::io::stdout();
   let mut stdout = stdout.lock();
   let resp = read_response(&mut stream, &mut stdout)?;
+  tracing::debug!(exit_code = resp.exit_code, "daemon served the request");
   if !resp.stderr.is_empty() {
     // a failed stderr write has no other stream left to report on
     let _ = std::io::stderr().write_all(resp.stderr.as_bytes());

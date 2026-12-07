@@ -11,7 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 
-use super::{Action, ActionSink, Binding, Chord, HotkeyBackend, Key};
+use super::{ActionSink, Binding, Chord, HotkeyBackend, Key};
 
 pub(crate) struct WindowsHotkeys;
 
@@ -23,7 +23,7 @@ impl HotkeyBackend for WindowsHotkeys {
     // ERROR_HOTKEY_ALREADY_REGISTERED, and one taken chord shouldn't cost
     // the rest. a failed id stays in `actions` (never fired) to keep
     // index == id
-    let mut actions: Vec<Action> = Vec::with_capacity(bindings.len());
+    let mut actions: Vec<Binding> = Vec::with_capacity(bindings.len());
     let mut registered = 0usize;
     for (i, b) in bindings.into_iter().enumerate() {
       let vk = vk_code(&b.chord.key);
@@ -31,12 +31,12 @@ impl HotkeyBackend for WindowsHotkeys {
       // are unique across the loop
       match unsafe { RegisterHotKey(None, i as i32, chord_modifiers(&b.chord), vk) } {
         Ok(()) => {
-          tracing::info!("hotkey registered: {}", b.label);
+          tracing::info!(chord = b.label, "hotkey registered");
           registered += 1;
         }
-        Err(e) => tracing::warn!("hotkey unavailable ({}): {e}", b.label),
+        Err(e) => tracing::warn!(chord = b.label, error = %e, "hotkey unavailable"),
       }
-      actions.push(b.action);
+      actions.push(b);
     }
     if registered == 0 {
       bail!("no hotkeys registered, every chord is already in use");
@@ -48,13 +48,17 @@ impl HotkeyBackend for WindowsHotkeys {
       // SAFETY: msg is a valid out-param
       let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
       // 0 = WM_QUIT, -1 = error. either way stop pumping
+      if got.0 < 0 {
+        tracing::warn!(error = %windows::core::Error::from_thread(), "hotkey message pump failed");
+      }
       if got.0 <= 0 {
         break;
       }
       if msg.message == WM_HOTKEY
-        && let Some(action) = actions.get(msg.wParam.0)
+        && let Some(binding) = actions.get(msg.wParam.0)
       {
-        sink(action);
+        tracing::debug!(chord = binding.label, "hotkey pressed");
+        sink(&binding.action);
       }
     }
 

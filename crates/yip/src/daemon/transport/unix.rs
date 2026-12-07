@@ -88,10 +88,11 @@ fn bind(dir: &Path) -> Result<Listener> {
   // that died before its cleanup
   let path = socket_path(dir);
   match std::fs::remove_file(&path) {
+    Ok(()) => tracing::debug!(path = %path.display(), "removed a stale daemon socket"),
     Err(e) if e.kind() != io::ErrorKind::NotFound => {
       return Err(e).with_context(|| format!("removing stale {}", path.display()));
     }
-    _ => {}
+    Err(_) => {}
   }
   let socket = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
   Ok(Listener {
@@ -106,7 +107,7 @@ fn bind(dir: &Path) -> Result<Listener> {
 pub(crate) fn cleanup() {
   let removed = runtime_dir().and_then(|dir| std::fs::remove_file(socket_path(&dir)));
   if let Err(e) = removed {
-    tracing::warn!("removing the daemon socket: {e}");
+    tracing::warn!(error = %e, "daemon socket not removed");
   }
 }
 

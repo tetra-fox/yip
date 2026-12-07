@@ -43,6 +43,7 @@ pub(crate) fn install() -> Result<()> {
   }
   .ok()
   .context("writing the autostart registry value")?;
+  tracing::debug!(%command, "autostart registry value written");
 
   let started = super::transport::connect().is_err();
   if started {
@@ -67,12 +68,13 @@ pub(crate) fn install() -> Result<()> {
 /// it relies on `--hidden` instead
 pub(super) fn spawn_daemon() -> Result<()> {
   let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
-  std::process::Command::new(&exe)
+  let child = std::process::Command::new(&exe)
     .arg("daemon")
     .arg("serve")
     .creation_flags(CREATE_NO_WINDOW.0)
     .spawn()
     .context("starting the daemon")?;
+  tracing::debug!(pid = child.id(), "daemon process spawned");
   Ok(())
 }
 

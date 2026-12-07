@@ -33,6 +33,11 @@ pub(crate) fn copy(picture: &Picture) -> Result<()> {
         bytes: picture.rgba.as_slice().into(),
       })
       .context("setting the clipboard image")?;
+    tracing::debug!(
+      width = picture.width,
+      height = picture.height,
+      "clipboard image set"
+    );
     Ok(())
   }
 }
@@ -93,6 +98,12 @@ fn spawn_server(picture: &Picture) -> Result<()> {
     .stderr(Stdio::null())
     .spawn()
     .context("spawning clipboard-serve helper")?;
+  tracing::debug!(
+    pid = child.id(),
+    width = picture.width,
+    height = picture.height,
+    "clipboard-serve helper spawned",
+  );
   let mut stdin = child.stdin.take().expect("stdin was piped");
   write_payload(&mut stdin, picture).context("handing image to clipboard-serve")?;
   drop(stdin);
@@ -102,6 +113,7 @@ fn spawn_server(picture: &Picture) -> Result<()> {
   let mut ready = [0u8; 1];
   std::io::Read::read_exact(child.stdout.as_mut().expect("stdout was piped"), &mut ready)
     .context("clipboard-serve helper exited before taking the clipboard")?;
+  tracing::debug!("clipboard-serve helper took the clipboard");
   // reap from a parked thread. the one-shot exits before the helper and
   // init adopts it, but the daemon lives on, and an unreaped helper
   // would sit as a zombie in its process table after every copy
