@@ -15,7 +15,6 @@
 //! [`WaylandCapturer::open_window_feed`] are where a recording picks this
 //! session or KWin's screencast (`screencast.rs`)
 
-use std::os::fd::AsFd;
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -26,9 +25,10 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
   ext_image_copy_capture_frame_v1::{ExtImageCopyCaptureFrameV1, FailureReason},
   ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
 };
-use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
 
 use crate::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
+
+use super::dmabuf::allocate_wl_buffer;
 use crate::{ModifierQuery, OutputInfo, WindowHandle};
 
 use super::screencast::{Cast, Screencast};
@@ -59,11 +59,9 @@ pub struct OutputStream<'a> {
   armed: Option<(ExtImageCopyCaptureFrameV1, usize)>,
   pub width: u32,
   pub height: u32,
-  /// format picked at open, reused when the source resizes and the
-  /// buffers reallocate
-  fourcc: u32,
-  modifiers: Vec<u64>,
-  dev: u64,
+  /// the driver's modifiers per fourcc, matched against each constraint
+  /// batch the session sends
+  modifier_query: ModifierQuery<'a>,
 }
 
 /// what [`OutputStream::wait_ready`] resolved to
@@ -92,12 +90,12 @@ pub enum Feed<'a> {
 impl WaylandCapturer {
   /// open a recording feed on `output`, the one place that picks the
   /// ext session or KWin's screencast for an output
-  pub fn open_output_feed(
-    &mut self,
+  pub fn open_output_feed<'a>(
+    &'a mut self,
     output: &OutputInfo,
-    modifier_query: ModifierQuery<'_>,
+    modifier_query: ModifierQuery<'a>,
     include_cursor: bool,
-  ) -> Result<Feed<'_>> {
+  ) -> Result<Feed<'a>> {
     match &self.bindings.output_path {
       OutputPath::Ext(_) => Ok(Feed::Ext(self.open_output_stream(
         output,
@@ -112,12 +110,12 @@ impl WaylandCapturer {
 
   /// open a recording feed on the window `handle` names, by the route its
   /// compositor keys that handle to
-  pub fn open_window_feed(
-    &mut self,
+  pub fn open_window_feed<'a>(
+    &'a mut self,
     handle: &WindowHandle,
-    modifier_query: ModifierQuery<'_>,
+    modifier_query: ModifierQuery<'a>,
     include_cursor: bool,
-  ) -> Result<Feed<'_>> {
+  ) -> Result<Feed<'a>> {
     match handle {
       WindowHandle::Hyprland { identifier, .. } => {
         let identifier = identifier.as_deref().context(
@@ -138,12 +136,12 @@ impl WaylandCapturer {
   /// open a recording stream on `output`. negotiates the session's
   /// dmabuf format against the driver's modifiers, allocates the
   /// buffer pair, and leaves the stream ready to arm
-  fn open_output_stream(
-    &mut self,
+  fn open_output_stream<'a>(
+    &'a mut self,
     output: &OutputInfo,
-    modifier_query: ModifierQuery<'_>,
+    modifier_query: ModifierQuery<'a>,
     include_cursor: bool,
-  ) -> Result<OutputStream<'_>> {
+  ) -> Result<OutputStream<'a>> {
     let resolved = self.state.resolve(std::slice::from_ref(output))?;
     let info = &resolved[0];
     let id = info.global_name;
@@ -162,12 +160,12 @@ impl WaylandCapturer {
   /// windows only get the ext path (the session model is what makes
   /// continuous capture work); hyprland-toplevel-export stays
   /// screenshot-only
-  fn open_toplevel_stream(
-    &mut self,
+  fn open_toplevel_stream<'a>(
+    &'a mut self,
     identifier: &str,
-    modifier_query: ModifierQuery<'_>,
+    modifier_query: ModifierQuery<'a>,
     include_cursor: bool,
-  ) -> Result<OutputStream<'_>> {
+  ) -> Result<OutputStream<'a>> {
     // flush any closed events so we don't use a stale handle
     self.roundtrip()?;
     let handle = self
@@ -193,18 +191,18 @@ impl WaylandCapturer {
 
   /// shared body: create the session on a source, negotiate, allocate
   /// the buffer pair
-  fn open_stream_from(
-    &mut self,
+  fn open_stream_from<'a>(
+    &'a mut self,
     make_source: impl FnOnce(&ExtCapture, &QueueHandle<State>) -> Result<ExtImageCaptureSourceV1>,
     id: u32,
-    modifier_query: ModifierQuery<'_>,
+    modifier_query: ModifierQuery<'a>,
     include_cursor: bool,
-  ) -> Result<OutputStream<'_>> {
+  ) -> Result<OutputStream<'a>> {
     let OutputPath::Ext(ext) = &self.bindings.output_path else {
-      bail!("compositor does not advertise ext-image-copy-capture-v1; recording needs it");
+      bail!("compositor lacks ext-image-copy-capture-v1, which recording needs");
     };
     if self.bindings.linux_dmabuf.is_none() {
-      bail!("compositor does not advertise linux-dmabuf; recording needs dmabuf capture");
+      bail!("compositor lacks linux-dmabuf, which recording needs");
     }
     let source = make_source(ext, &self.bindings.qh)?;
     self.state.sessions.insert(id, SessionState::default());
@@ -213,150 +211,130 @@ impl WaylandCapturer {
         .capture_mgr
         .create_session(&source, cursor_opts(include_cursor), &self.bindings.qh, id);
 
-    // negotiation: await Done, then resolve device + format the same
-    // way the one-shot dmabuf path does, minus its multi-output and
-    // shm-fallback shapes
-    let setup = (|| -> Result<[(DmabufHandle, wl_buffer::WlBuffer); STREAM_BUFFERS]> {
-      while {
-        let s = &self.state.sessions[&id];
-        !s.done && s.failed.is_none()
-      } {
-        self.event_queue.blocking_dispatch(&mut self.state)?;
-      }
-      let s = &self.state.sessions[&id];
-      if let Some(reason) = s.failed {
-        bail!("capture session failed during negotiation: {reason:?}");
-      }
-      let (width, height) = (s.width, s.height);
-      if width == 0 || height == 0 {
-        bail!("compositor advertised a zero-sized capture buffer");
-      }
-      let dev = s
-        .dmabuf_device
-        .context("compositor offered no dmabuf device for this output")?;
-      let (fourcc, modifiers) = pick_dmabuf_format(&s.dmabuf_formats, modifier_query)
-        .context("no (fourcc, modifier) overlap between compositor and driver")?;
-      allocate_pair(&self.bindings, width, height, dev, fourcc, &modifiers)
-    })();
-
-    let pairs = match setup {
-      Ok(pairs) => pairs,
+    let setup = self
+      .negotiate(id, modifier_query)
+      .and_then(|layout| Ok((allocate_pair(&self.bindings, &layout)?, layout)));
+    let (pairs, layout) = match setup {
+      Ok(setup) => setup,
       Err(e) => {
         // the stream never existed; tear the session down so a
         // fallback screenshot on this connection isn't poisoned
         session.destroy();
         source.destroy();
-        let _ = self.event_queue.roundtrip(&mut self.state);
+        let teardown = self.event_queue.roundtrip(&mut self.state);
         self.state.sessions.remove(&id);
+        // the negotiation error is what the caller needs, a teardown
+        // failure on top only goes to the log
+        if let Err(te) = teardown {
+          tracing::debug!("teardown roundtrip after a failed stream open: {te}");
+        }
         return Err(e);
       }
     };
-
-    let mut handles = Vec::with_capacity(STREAM_BUFFERS);
-    let mut buffers = Vec::with_capacity(STREAM_BUFFERS);
-    for (handle, buffer) in pairs {
-      handles.push(handle);
-      buffers.push(buffer);
-    }
-    let (width, height) = {
-      let s = &self.state.sessions[&id];
-      (s.width, s.height)
-    };
-    let (dev, fourcc, modifiers) = {
-      let s = &self.state.sessions[&id];
-      let dev = s.dmabuf_device.expect("resolved during negotiation");
-      let (fourcc, modifiers) =
-        pick_dmabuf_format(&s.dmabuf_formats, modifier_query).expect("picked above");
-      (dev, fourcc, modifiers)
-    };
+    let (handles, buffers) = split_pair(pairs);
     Ok(OutputStream {
       cap: self,
       session_id: id,
       source,
       session,
-      buffers: buffers
-        .try_into()
-        .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS buffers")),
-      handles: Some(
-        handles
-          .try_into()
-          .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS handles")),
-      ),
+      buffers,
+      handles: Some(handles),
       armed: None,
+      width: layout.width,
+      height: layout.height,
+      modifier_query,
+    })
+  }
+
+  /// wait for session `id` to finish its constraint batch, then resolve the
+  /// buffer layout the same way the one-shot dmabuf path does, minus its
+  /// multi-output and shm-fallback shapes
+  fn negotiate(&mut self, id: u32, modifier_query: ModifierQuery<'_>) -> Result<Layout> {
+    while {
+      let s = &self.state.sessions[&id];
+      !s.done && s.failed.is_none()
+    } {
+      self.event_queue.blocking_dispatch(&mut self.state)?;
+    }
+    let s = &self.state.sessions[&id];
+    if let Some(reason) = s.failed {
+      bail!("capture session failed during negotiation: {reason:?}");
+    }
+    let (width, height) = (s.width, s.height);
+    if width == 0 || height == 0 {
+      bail!("compositor advertised a zero-sized capture buffer");
+    }
+    let dev = s
+      .dmabuf_device
+      .context("compositor offered no dmabuf device for this source")?;
+    let (fourcc, modifiers) = pick_dmabuf_format(&s.dmabuf_formats, modifier_query)
+      .context("no (fourcc, modifier) overlap between compositor and driver")?;
+    Ok(Layout {
       width,
       height,
+      dev,
       fourcc,
       modifiers,
-      dev,
     })
   }
 }
 
-/// allocate the double-buffer pair: gbm dmabufs wrapped as wl_buffers,
-/// plus their import descriptions. shared by open and renegotiate
-fn allocate_pair(
-  bindings: &super::Bindings,
+/// the buffers one constraint batch asks for, with the format matched
+/// against the driver's modifiers
+struct Layout {
   width: u32,
   height: u32,
   dev: u64,
   fourcc: u32,
-  modifiers: &[u64],
+  modifiers: Vec<u64>,
+}
+
+/// allocate the double-buffer pair for `layout`: gbm dmabufs wrapped as
+/// wl_buffers, plus their import descriptions. shared by open and
+/// renegotiate
+fn allocate_pair(
+  bindings: &super::Bindings,
+  layout: &Layout,
 ) -> Result<[(DmabufHandle, wl_buffer::WlBuffer); STREAM_BUFFERS]> {
-  let allocator = Allocator::from_dev_t(dev)?;
+  let allocator = Allocator::from_dev_t(layout.dev)?;
   let linux_dmabuf = bindings
     .linux_dmabuf
     .as_ref()
     .expect("caller checked dmabuf availability");
   let mut out: Vec<(DmabufHandle, wl_buffer::WlBuffer)> = Vec::with_capacity(STREAM_BUFFERS);
   for _ in 0..STREAM_BUFFERS {
-    let bo = allocator.allocate(width, height, fourcc, modifiers)?;
-    if bo.plane_count() != 1 {
-      bail!("multi-plane buffer from gbm; recording handles single-plane only");
-    }
-    let stride = bo.stride_for_plane(0);
-    let offset = bo.offset(0);
-    let modifier: u64 = bo.modifier().into();
-    let fd_for_wayland = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
-    let fd_for_import = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
-    let params = linux_dmabuf.create_params(&bindings.qh, ());
-    params.add(
-      fd_for_wayland.as_fd(),
-      0,
-      offset,
-      stride,
-      (modifier >> 32) as u32,
-      (modifier & 0xFFFF_FFFF) as u32,
-    );
-    let buffer = params.create_immed(
-      width as i32,
-      height as i32,
-      fourcc,
-      zwp_linux_buffer_params_v1::Flags::empty(),
+    out.push(allocate_wl_buffer(
+      &allocator,
+      linux_dmabuf,
       &bindings.qh,
-      (),
-    );
-    params.destroy();
-    // wayland dupped the fd internally; the bo can go too, dmabuf
-    // memory is kernel-refcounted via the fds
-    drop(fd_for_wayland);
-    drop(bo);
-    out.push((
-      DmabufHandle {
-        fd: fd_for_import,
-        width,
-        height,
-        stride,
-        offset,
-        fourcc,
-        modifier,
-      },
-      buffer,
-    ));
+      layout.width,
+      layout.height,
+      layout.fourcc,
+      &layout.modifiers,
+    )?);
   }
   Ok(
     out
       .try_into()
       .unwrap_or_else(|_| unreachable!("built exactly STREAM_BUFFERS entries")),
+  )
+}
+
+/// split the allocated pair into the import descriptions and the wl_buffers
+fn split_pair(
+  pairs: [(DmabufHandle, wl_buffer::WlBuffer); STREAM_BUFFERS],
+) -> (
+  [DmabufHandle; STREAM_BUFFERS],
+  [wl_buffer::WlBuffer; STREAM_BUFFERS],
+) {
+  let (handles, buffers): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+  (
+    handles
+      .try_into()
+      .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS handles")),
+    buffers
+      .try_into()
+      .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS buffers")),
   )
 }
 
@@ -434,7 +412,9 @@ impl OutputStream<'_> {
           s.ready = false;
           return Ok(WaitOutcome::Resized);
         }
-        bail!("capture failed mid-recording: {reason:?} (source closed or unplugged?)");
+        bail!(
+          "capture failed mid-recording with {reason:?}, the source may have closed or been unplugged"
+        );
       }
       if s.ready {
         let (frame, index) = self.armed.take().expect("checked at entry");
@@ -459,9 +439,16 @@ impl OutputStream<'_> {
         events: libc::POLLIN,
         revents: 0,
       };
-      // SAFETY: one valid pollfd, timeout in ms; EINTR retries via
-      // the outer loop
+      // SAFETY: one valid pollfd, timeout in ms
       let n = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+      if n < 0 {
+        let err = std::io::Error::last_os_error();
+        // a signal cut the wait short, the loop polls again
+        if err.kind() == std::io::ErrorKind::Interrupted {
+          continue;
+        }
+        return Err(err).context("polling the wayland socket");
+      }
       if n > 0 {
         // events readable; a failed read means another thread won
         // the race, which can't happen on this single-threaded
@@ -476,55 +463,31 @@ impl OutputStream<'_> {
           return Err(anyhow!("wayland read: {e}"));
         }
       }
-      // n == 0 -> timeout; the loop's final pass dispatches
-      // whatever arrived and then returns None. n < 0 -> EINTR or
-      // real error; retrying surfaces persistent failures
+      // n == 0 is the timeout. the final pass dispatches whatever
+      // arrived and then returns Deadline
     }
   }
 }
 
 impl OutputStream<'_> {
   /// the source changed size: reallocate the buffer pair against the
-  /// session's new constraints and hand back fresh import
-  /// descriptions. the caller rebuilds its gpu side and re-arms
+  /// session's new constraint batch, which may name another device or
+  /// format, and hand back fresh import descriptions. the caller rebuilds
+  /// its gpu side and re-arms
   pub fn renegotiate(&mut self) -> Result<[DmabufHandle; STREAM_BUFFERS]> {
-    // the compositor sent the new constraints alongside the frame
-    // failure; a roundtrip flushes any that are still in the socket
+    // the compositor sends the new batch alongside the frame failure. a
+    // roundtrip flushes any of it still in the socket, and negotiate waits
+    // out the rest
     self.cap.event_queue.roundtrip(&mut self.cap.state)?;
-    let (width, height) = {
-      let s = &self.cap.state.sessions[&self.session_id];
-      (s.width, s.height)
-    };
-    if width == 0 || height == 0 {
-      bail!("source resized to zero; nothing to capture");
-    }
+    let layout = self.cap.negotiate(self.session_id, self.modifier_query)?;
     for buffer in &self.buffers {
       buffer.destroy();
     }
-    let pairs = allocate_pair(
-      &self.cap.bindings,
-      width,
-      height,
-      self.dev,
-      self.fourcc,
-      &self.modifiers,
-    )?;
-    let mut handles = Vec::with_capacity(STREAM_BUFFERS);
-    let mut buffers = Vec::with_capacity(STREAM_BUFFERS);
-    for (handle, buffer) in pairs {
-      handles.push(handle);
-      buffers.push(buffer);
-    }
-    self.buffers = buffers
-      .try_into()
-      .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS buffers"));
-    self.width = width;
-    self.height = height;
-    Ok(
-      handles
-        .try_into()
-        .unwrap_or_else(|_| unreachable!("exactly STREAM_BUFFERS handles")),
-    )
+    let (handles, buffers) = split_pair(allocate_pair(&self.cap.bindings, &layout)?);
+    self.buffers = buffers;
+    self.width = layout.width;
+    self.height = layout.height;
+    Ok(handles)
   }
 }
 
@@ -539,8 +502,11 @@ impl Drop for OutputStream<'_> {
     self.session.destroy();
     self.source.destroy();
     // flush destroys and let the compositor finish teardown so a
-    // fallback screenshot on this connection starts clean
-    let _ = self.cap.event_queue.roundtrip(&mut self.cap.state);
+    // fallback screenshot on this connection starts clean. drop can't
+    // return the error, and a dead connection fails the next request anyway
+    if let Err(e) = self.cap.event_queue.roundtrip(&mut self.cap.state) {
+      tracing::debug!("stream teardown roundtrip: {e}");
+    }
     self.cap.state.sessions.remove(&self.session_id);
   }
 }

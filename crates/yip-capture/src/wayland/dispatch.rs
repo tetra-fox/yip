@@ -40,7 +40,7 @@ use wayland_protocols_plasma::screencast::v1::client::{
   zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1,
 };
 
-use super::{State, ToplevelEntry};
+use super::{SessionState, State, ToplevelEntry};
 use crate::BufferTransform;
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -198,6 +198,15 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
     let Some(s) = state.sessions.get_mut(id) else {
       return;
     };
+    if matches!(
+      event,
+      ext_image_copy_capture_session_v1::Event::BufferSize { .. }
+        | ext_image_copy_capture_session_v1::Event::ShmFormat { .. }
+        | ext_image_copy_capture_session_v1::Event::DmabufDevice { .. }
+        | ext_image_copy_capture_session_v1::Event::DmabufFormat { .. }
+    ) {
+      s.constraint_arrived();
+    }
     match event {
       ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
         s.width = width;
@@ -230,6 +239,19 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
         s.failed = Some(FailureReason::Stopped);
       }
       _ => {}
+    }
+  }
+}
+
+impl SessionState {
+  /// the first constraint after done starts a new batch, which replaces the
+  /// previous one whole (a resized source, a window moved to another gpu)
+  fn constraint_arrived(&mut self) {
+    if self.done {
+      self.done = false;
+      self.formats.clear();
+      self.dmabuf_formats.clear();
+      self.dmabuf_device = None;
     }
   }
 }
@@ -403,5 +425,27 @@ impl Dispatch<ZkdeScreencastStreamUnstableV1, ()> for State {
       zkde_screencast_stream_unstable_v1::Event::Closed => Reply::Closed,
       _ => return,
     });
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::SessionState;
+
+  #[test]
+  fn a_constraint_after_done_replaces_the_batch() {
+    let mut s = SessionState::default();
+    s.constraint_arrived();
+    s.dmabuf_formats.push((1, vec![0]));
+    s.dmabuf_device = Some(7);
+    s.constraint_arrived();
+    s.dmabuf_formats.push((2, vec![0]));
+    assert_eq!(s.dmabuf_formats.len(), 2, "one batch accumulates");
+    s.done = true;
+
+    s.constraint_arrived();
+    assert!(!s.done);
+    assert_eq!(s.dmabuf_formats, []);
+    assert_eq!(s.dmabuf_device, None);
   }
 }
