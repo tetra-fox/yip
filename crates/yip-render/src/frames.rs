@@ -41,7 +41,8 @@ pub struct FrameConverter {
   uniforms: [wgpu::Buffer; 2],
   target: wgpu::Texture,
   staging: wgpu::Buffer,
-  /// wgpu row alignment padding in the staging buffer
+  /// staging buffer bytes per row, width*4 rounded up to wgpu's 256-byte
+  /// copy alignment
   bpr: u32,
   width: u32,
   height: u32,

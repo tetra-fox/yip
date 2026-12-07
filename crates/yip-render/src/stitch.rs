@@ -252,12 +252,6 @@ pub fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result
   })
 }
 
-/// build a sampleable wgpu Texture for each capture. shm sources upload
-/// their bytes; dmabuf sources import zero-copy, and a rotated or mirrored
-/// capture gets a one-shot GPU blit so downstream code sees upright views.
-/// returns the views (each Arc-holds its texture) plus the placements,
-/// with Shm sources emptied so the original bytes drop and `transform`
-/// reset
 /// placements with sources emptied, one view per placement, and the
 /// live-magnifier write targets (Some only for empty-shm placements
 /// allocated at full size)
@@ -267,6 +261,11 @@ pub(crate) type UploadedScreenshots = (
   Vec<Option<wgpu::Texture>>,
 );
 
+/// build a sampleable wgpu Texture for each capture. shm sources upload
+/// their bytes; dmabuf sources import zero-copy, and a rotated or mirrored
+/// capture gets a one-shot GPU blit so downstream code sees upright views.
+/// each view Arc-holds its texture. Shm sources are emptied so the original
+/// bytes drop, and `transform` comes back reset
 pub(crate) fn upload_screenshots(
   device: &wgpu::Device,
   queue: &wgpu::Queue,
@@ -576,8 +575,8 @@ pub fn gpu_stitch(
 /// strip buffer sized to one tile-row band; mtpng's workers compress in
 /// the background while the next strip renders.
 ///
-/// returns the dimensions written, or `None` for a sub-pixel or
-/// no-intersect rect (same conditions as gpu_stitch)
+/// returns the dimensions written, or `None` when the rect intersects no
+/// monitor (same as gpu_stitch). a sub-pixel rect rounds up to 1x1
 pub fn gpu_stitch_to_png<W: Write>(
   ctx: &StitchCtx<'_>,
   corner_a: (f64, f64),
