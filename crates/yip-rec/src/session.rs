@@ -116,10 +116,12 @@ pub(crate) fn run_recording(
   let (pool_tx, pool_rx) = channel::<Vec<u8>>();
   let (audio_tx, audio_rx) = channel::<AudioChunk>();
   // prime the pool, then move the only remaining pool sender into the encoder
-  // thread. when that thread exits (stop or max_frames) its sender drops, so
-  // the producer's `pool_rx.recv()` errors and the producer stops too
+  // thread. when that thread exits its sender drops, so a producer blocked on
+  // `pool_rx.recv()` wakes
   for _ in 0..POOL_FRAMES {
-    let _ = pool_tx.send(vec![0u8; frame_bytes]);
+    pool_tx
+      .send(vec![0u8; frame_bytes])
+      .expect("pool_rx lives until the end of run_recording");
   }
   let captured = AtomicU64::new(0);
   let encoder_done = AtomicBool::new(false);
@@ -207,6 +209,7 @@ fn capture_produce(
     // forward whatever audio arrived; the encoder muxes it
     if let Some(cap) = audio {
       while let Ok(chunk) = cap.rx.try_recv() {
+        // fails only once the encoder thread is gone, its result says why
         let _ = audio_tx.send(chunk);
       }
     }
@@ -301,7 +304,9 @@ fn encode_loop(
         match frame_rx.try_recv() {
           Ok(buf) => {
             if let Some(old) = current.replace(buf) {
-              let _ = pool_tx.send(old);
+              pool_tx
+                .send(old)
+                .expect("pool_rx lives until the end of run_recording");
             }
           }
           Err(TryRecvError::Empty) => break,
