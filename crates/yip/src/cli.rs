@@ -88,10 +88,11 @@ pub(crate) struct Cli {
 
   /// capture an explicit region in physical pixels: "x,y wxh"
   ///
-  /// each captured pixel is one pixel of the saved PNG: `-R "0,0 3840x2160"`
-  /// on a 4k panel captures the whole panel at native resolution whatever
-  /// the compositor's scale factor. use -I to pick interactively with a
-  /// physical-pixels tooltip. incompatible with -r, -i, -I, -D, -d
+  /// units are pixels at the desktop's highest scale. the saved PNG is at
+  /// the highest scale among the monitors the region covers, so
+  /// `-R "0,0 3840x2160"` on a lone 4k panel captures it at native
+  /// resolution whatever its scale factor. use -I to pick interactively
+  /// with a physical-pixels tooltip. incompatible with -r, -i, -I, -D, -d
   #[arg(
         short = 'R', long = "region-physical",
         value_name = "X,Y WxH",
