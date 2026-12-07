@@ -20,7 +20,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1
 
 use crate::capture::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
 
-use super::{Bindings, CaptureSession, State, WaylandOutput, cursor_opts};
+use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
 
 /// per-output result of a successful dmabuf capture: the dmabuf handle
 /// plus the frame's transform, so the picker can flip y-inverted captures
@@ -48,6 +48,7 @@ impl Bindings {
   /// from wgpu
   pub fn capture_outputs_dmabuf(
     &self,
+    ext: &ExtCapture,
     outputs: &[WaylandOutput],
     event_queue: &mut EventQueue<State>,
     state: &mut State,
@@ -58,7 +59,7 @@ impl Bindings {
       return Ok(None);
     }
     let opts = cursor_opts(include_cursor);
-    let sessions = self.open_output_sessions(outputs, opts, state);
+    let sessions = ext.open_output_sessions(outputs, opts, &self.qh, state);
     self.drive_dmabuf_capture(sessions, event_queue, state, driver_modifiers)
   }
 

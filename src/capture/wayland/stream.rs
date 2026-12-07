@@ -15,6 +15,7 @@ use std::os::fd::AsFd;
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
+use wayland_client::QueueHandle;
 use wayland_client::protocol::wl_buffer;
 use wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1::ExtImageCaptureSourceV1;
 use wayland_protocols::ext::image_copy_capture::v1::client::{
@@ -26,7 +27,9 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1
 use crate::capture::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
 use crate::capture::{ModifierQuery, OutputInfo};
 
-use super::{SessionState, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts};
+use super::{
+  ExtCapture, OutputPath, SessionState, State, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts,
+};
 
 /// how many buffers the compositor rotates through. two suffices for
 /// the arm-after-consume sequencing; a third would only matter if the
@@ -79,19 +82,12 @@ impl WaylandCapturer {
     modifier_query: ModifierQuery<'_>,
     include_cursor: bool,
   ) -> Result<OutputStream<'_>> {
-    let resolved = self.resolve(std::slice::from_ref(output))?;
+    let resolved = self.state.resolve(std::slice::from_ref(output))?;
     let info = &resolved[0];
     let id = info.global_name;
     let output = info.output.clone();
     self.open_stream_from(
-      |cap| {
-        Ok(
-          cap
-            .bindings
-            .source_mgr
-            .create_source(&output, &cap.bindings.qh, ()),
-        )
-      },
+      |ext, qh| Ok(ext.source_mgr.create_source(&output, qh, ())),
       id,
       modifier_query,
       include_cursor,
@@ -120,13 +116,12 @@ impl WaylandCapturer {
       .map(|t| t.handle.clone())
       .ok_or_else(|| anyhow!("toplevel {identifier:?} is no longer mapped or was never seen"))?;
     self.open_stream_from(
-      |cap| {
-        let mgr = cap
-          .bindings
+      |ext, qh| {
+        let mgr = ext
           .toplevel_source_mgr
           .as_ref()
           .ok_or_else(|| anyhow!("compositor does not advertise ext toplevel capture"))?;
-        Ok(mgr.create_source(&handle, &cap.bindings.qh, ()))
+        Ok(mgr.create_source(&handle, qh, ()))
       },
       TOPLEVEL_SESSION_ID,
       modifier_query,
@@ -138,22 +133,23 @@ impl WaylandCapturer {
   /// the buffer pair
   fn open_stream_from(
     &mut self,
-    make_source: impl FnOnce(&Self) -> Result<ExtImageCaptureSourceV1>,
+    make_source: impl FnOnce(&ExtCapture, &QueueHandle<State>) -> Result<ExtImageCaptureSourceV1>,
     id: u32,
     modifier_query: ModifierQuery<'_>,
     include_cursor: bool,
   ) -> Result<OutputStream<'_>> {
+    let OutputPath::Ext(ext) = &self.bindings.output_path else {
+      bail!("compositor does not advertise ext-image-copy-capture-v1; recording needs it");
+    };
     if self.bindings.linux_dmabuf.is_none() {
       bail!("compositor does not advertise linux-dmabuf; recording needs dmabuf capture");
     }
-    let source = make_source(self)?;
+    let source = make_source(ext, &self.bindings.qh)?;
     self.state.sessions.insert(id, SessionState::default());
-    let session = self.bindings.capture_mgr.create_session(
-      &source,
-      cursor_opts(include_cursor),
-      &self.bindings.qh,
-      id,
-    );
+    let session =
+      ext
+        .capture_mgr
+        .create_session(&source, cursor_opts(include_cursor), &self.bindings.qh, id);
 
     // negotiation: await Done, then resolve device + format the same
     // way the one-shot dmabuf path does, minus its multi-output and

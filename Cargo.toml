@@ -59,6 +59,10 @@ gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 drm-fourcc = "2"
 ash = "0.38"
 wl-clipboard-rs = "0.9"
+# kwin's ScreenShot2 interface, for stills on compositors without
+# ext-image-copy-capture. default-rt is zbus's own runtime, which
+# zbus::block_on runs
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
 # arboard covers the platforms where the OS stores clipboard contents; on
 # linux the clipboard-serve helper speaks wl-clipboard-rs directly

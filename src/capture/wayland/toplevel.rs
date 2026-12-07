@@ -10,7 +10,10 @@ use anyhow::Result;
 
 use crate::capture::{ModifierQuery, OutputCapture};
 
-use super::{CaptureSession, SessionState, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts};
+use super::{
+  CaptureSession, ExtCapture, OutputPath, SessionState, TOPLEVEL_SESSION_ID, WaylandCapturer,
+  cursor_opts,
+};
 
 impl WaylandCapturer {
   /// open one image-copy-capture session against the ext toplevel
@@ -24,7 +27,12 @@ impl WaylandCapturer {
   ) -> Result<Vec<CaptureSession>> {
     // flush any closed events so we don't try to use a stale handle
     self.roundtrip()?;
-    let Some(toplevel_source_mgr) = self.bindings.toplevel_source_mgr.as_ref() else {
+    let OutputPath::Ext(ExtCapture {
+      capture_mgr,
+      toplevel_source_mgr: Some(toplevel_source_mgr),
+      ..
+    }) = &self.bindings.output_path
+    else {
       anyhow::bail!("compositor does not advertise ext toplevel capture");
     };
     let handle = self
@@ -40,10 +48,7 @@ impl WaylandCapturer {
     let id = TOPLEVEL_SESSION_ID;
     self.state.sessions.insert(id, SessionState::default());
     let source = toplevel_source_mgr.create_source(&handle, &self.bindings.qh, ());
-    let session = self
-      .bindings
-      .capture_mgr
-      .create_session(&source, opts, &self.bindings.qh, id);
+    let session = capture_mgr.create_session(&source, opts, &self.bindings.qh, id);
     Ok(vec![(id, source, session)])
   }
 

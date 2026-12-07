@@ -18,7 +18,8 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLi
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
 
-use super::{Bindings, State, WaylandOutput};
+use super::kwin::KwinScreenshot;
+use super::{Bindings, ExtCapture, OutputPath, State, WaylandOutput};
 
 /// bind globals + roundtrip until every wl_output has its xdg-output
 /// layout, after which outputs are accessible via [`State::ready_outputs`]
@@ -36,14 +37,6 @@ pub(super) fn setup(
   let shm: wl_shm::WlShm = globals
     .bind(&qh, 1..=1, ())
     .context("compositor does not expose wl_shm")?;
-  let source_mgr: ExtOutputImageCaptureSourceManagerV1 = globals.bind(&qh, 1..=1, ()).context(
-    "compositor does not expose ext_output_image_capture_source_manager_v1 \
-             (ext-image-capture-source-v1)",
-  )?;
-  let capture_mgr: ExtImageCopyCaptureManagerV1 = globals.bind(&qh, 1..=1, ()).context(
-    "compositor does not expose ext_image_copy_capture_manager_v1 \
-         (ext-image-copy-capture-v1)",
-  )?;
   // v3 gives `add(fd, plane, offset, stride, mod_hi, mod_lo)`. the
   // per-device format/modifier events (deprecated since v4) go unused;
   // we read the per-session DmabufFormat/DmabufDevice events instead.
@@ -53,15 +46,10 @@ pub(super) fn setup(
     "compositor does not expose xdg-output-unstable-v1 (needed for accurate \
          logical layout under fractional scaling)",
   )?;
-  // optional. without either global, window-mode falls back to
-  // crop-from-desktop
+  // optional. window-mode needs it and the ext toplevel source manager,
+  // without either it falls back to crop-from-desktop
   let toplevel_list: Option<ExtForeignToplevelListV1> = globals.bind(&qh, 1..=1, ()).ok();
-  let toplevel_source_mgr: Option<ExtForeignToplevelImageCaptureSourceManagerV1> =
-    if toplevel_list.is_some() {
-      globals.bind(&qh, 1..=1, ()).ok()
-    } else {
-      None
-    };
+  let output_path = bind_output_path(&globals, &qh, toplevel_list.is_some())?;
   // Hyprland-only, preferred when present (address-based capture has no
   // metadata-matching ambiguity). other compositors use the ext path
   let hypr_export_mgr: Option<HyprlandToplevelExportManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
@@ -79,10 +67,8 @@ pub(super) fn setup(
   Ok((
     Bindings {
       shm,
-      source_mgr,
-      capture_mgr,
+      output_path,
       linux_dmabuf,
-      toplevel_source_mgr,
       hypr_export_mgr,
       qh,
     },
@@ -90,6 +76,36 @@ pub(super) fn setup(
     event_queue,
     toplevel_list,
   ))
+}
+
+/// ext-image-copy-capture when the compositor has it, else KWin's D-Bus
+/// screenshot interface. the bus is only touched when ext is missing
+fn bind_output_path(
+  globals: &GlobalList,
+  qh: &QueueHandle<State>,
+  toplevel_list_bound: bool,
+) -> Result<OutputPath> {
+  let source_mgr: Option<ExtOutputImageCaptureSourceManagerV1> = globals.bind(qh, 1..=1, ()).ok();
+  let capture_mgr: Option<ExtImageCopyCaptureManagerV1> = globals.bind(qh, 1..=1, ()).ok();
+  if let (Some(source_mgr), Some(capture_mgr)) = (source_mgr, capture_mgr) {
+    let toplevel_source_mgr: Option<ExtForeignToplevelImageCaptureSourceManagerV1> =
+      if toplevel_list_bound {
+        globals.bind(qh, 1..=1, ()).ok()
+      } else {
+        None
+      };
+    return Ok(OutputPath::Ext(ExtCapture {
+      source_mgr,
+      capture_mgr,
+      toplevel_source_mgr,
+    }));
+  }
+  let kwin = KwinScreenshot::connect().context(
+    "compositor exposes neither ext-image-copy-capture-v1 \
+     (ext_output_image_capture_source_manager_v1 + ext_image_copy_capture_manager_v1) \
+     nor KWin's org.kde.KWin.ScreenShot2 D-Bus interface",
+  )?;
+  Ok(OutputPath::Kwin(kwin))
 }
 
 fn bind_outputs(

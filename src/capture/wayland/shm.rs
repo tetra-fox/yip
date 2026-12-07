@@ -19,7 +19,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 use crate::NAME;
 use crate::image::Picture;
 
-use super::{Bindings, CaptureSession, State, WaylandOutput, cursor_opts};
+use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
 
 impl Bindings {
   /// capture every passed output in parallel: create all sessions up
@@ -28,13 +28,14 @@ impl Bindings {
   /// `max(per-monitor)` rather than the sum
   pub fn capture_outputs_shm(
     &self,
+    ext: &ExtCapture,
     outputs: &[WaylandOutput],
     event_queue: &mut EventQueue<State>,
     state: &mut State,
     include_cursor: bool,
   ) -> Result<Vec<Picture>> {
     let opts = cursor_opts(include_cursor);
-    let sessions = self.open_output_sessions(outputs, opts, state);
+    let sessions = ext.open_output_sessions(outputs, opts, &self.qh, state);
     self.drive_shm_capture(sessions, event_queue, state)
   }
 

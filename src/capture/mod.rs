@@ -219,9 +219,9 @@ pub type ModifierQuery<'a> = &'a dyn Fn(u32) -> Vec<u64>;
 /// picks the protocol path to satisfy it; the caller picks the variant from
 /// whether it has a warmed gpu to import into
 pub enum OutputDelivery<'a> {
-  /// CPU-side RGBA via wl_shm. always available, no gpu needed. used by
-  /// the single-output fast path where the bytes go straight to the
-  /// encoder
+  /// CPU-side RGBA (wl_shm, or the pipe on KWin's ScreenShot2 path).
+  /// always available, no gpu needed. used by the single-output fast path
+  /// where the bytes go straight to the encoder
   Cpu,
   /// prefer a zero-copy dmabuf the caller imports into wgpu, falling back
   /// to shm when dmabuf can't be negotiated. `ModifierQuery` reports the

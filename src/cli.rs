@@ -166,8 +166,9 @@ pub struct Cli {
   /// off by default; the picker draws its own UI and the OS cursor is
   /// rarely what you want in a screenshot. uses the capture protocol's
   /// cursor option (`paint_cursors` on ext-image-copy-capture-v1,
-  /// `overlay_cursor` on hyprland-toplevel-export-v1); windows composites
-  /// it via GetCursorInfo + DrawIconEx after the DDA grab
+  /// `overlay_cursor` on hyprland-toplevel-export-v1, `include-cursor` on
+  /// KWin's ScreenShot2); windows composites it via GetCursorInfo +
+  /// DrawIconEx after the DDA grab
   #[arg(long, visible_alias = "cursor")]
   pub include_cursor: bool,
 
