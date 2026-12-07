@@ -32,7 +32,7 @@ pub(crate) enum PickerInput {
   },
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PickerKey {
   Escape,
   /// window-mode toggle (macOS-style snap to the hovered toplevel)

@@ -146,6 +146,7 @@ pub(crate) fn run(
     let (ox, oy) = cap.logical_origin;
     let (w, h) = cap.physical_size;
     let hwnd = create_overlay(hinstance, ox, oy, w, h)?;
+    tracing::debug!(output = ?cap.name, x = ox, y = oy, w, h, "picker overlay created");
     overlays.0.push(hwnd);
     // stash the window index so the wndproc can tag pointer events for
     // the VD-coordinate translation in `drain_events`
@@ -301,9 +302,9 @@ fn drain_events(picker: &mut PickerState, wheel: &mut WheelSteps) -> Option<Pick
         // is the absolute VD position across the contiguous desktop
         let placement = &picker.placements[picker.windows[window].placement_index];
         let (ox, oy) = placement.logical_origin;
-        PickerInput::PointerMoved {
-          position: (ox as f64 + x as f64, oy as f64 + y as f64),
-        }
+        let position = (ox as f64 + x as f64, oy as f64 + y as f64);
+        tracing::trace!(window, ?position, "picker pointer moved");
+        PickerInput::PointerMoved { position }
       }
       RawEvent::Button { pressed } => PickerInput::PointerButton {
         button: PickerButton::Left,

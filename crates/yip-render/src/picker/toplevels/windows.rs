@@ -63,14 +63,21 @@ fn window_rect(hwnd: HWND) -> Option<WindowRect> {
   if w <= 0 || h <= 0 {
     return None;
   }
-  Some(WindowRect {
+  let rect = WindowRect {
     rect: yip_capture::Rect::from_xywh(b.left as f64, b.top as f64, w as f64, h as f64),
     app_id: window_class(hwnd),
     title: window_title(hwnd),
     handle: Some(WindowHandle::Win32 {
       hwnd: hwnd.0 as isize,
     }),
-  })
+  };
+  tracing::trace!(
+    class = %rect.app_id,
+    title = %rect.title,
+    rect = ?rect.rect,
+    "win32 window",
+  );
+  Some(rect)
 }
 
 /// checks whether the alt-tab switcher would list `hwnd`
@@ -131,6 +138,7 @@ fn frame_bounds(hwnd: HWND) -> Option<RECT> {
   if dwm.is_ok() {
     return Some(rect);
   }
+  tracing::trace!(hwnd = ?hwnd.0, "no dwm frame bounds, using the window rect");
   // SAFETY: rect is a valid out-param
   unsafe { GetWindowRect(hwnd, &mut rect) }
     .ok()

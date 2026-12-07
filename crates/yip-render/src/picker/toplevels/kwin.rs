@@ -43,7 +43,12 @@ pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
   let advertised = globals
     .contents()
     .with_list(|list| list.iter().any(|g| g.interface == WINDOW_MANAGEMENT));
-  advertised.then(|| Box::new(KwinSource { globals, queue }) as Box<dyn WindowSource>)
+  if !advertised {
+    tracing::debug!("no {WINDOW_MANAGEMENT} global, no window source");
+    return None;
+  }
+  tracing::debug!("window source is kwin");
+  Some(Box::new(KwinSource { globals, queue }))
 }
 
 /// the queue owns the connection detect() opened
@@ -99,6 +104,12 @@ impl WindowSource for KwinSource {
       .filter(|d| d.active)
       .map(|d| d.id.as_str())
       .collect();
+    tracing::debug!(
+      windows = state.windows.len(),
+      ?active_desktops,
+      ?activity,
+      "kwin window state read",
+    );
     let rects = visible_topmost_first(
       state.windows,
       &state.stacking,

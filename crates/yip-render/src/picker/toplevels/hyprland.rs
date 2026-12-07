@@ -65,6 +65,7 @@ impl HyprlandSource {
   }
 
   fn query(&self, cmd: &str) -> Result<Vec<u8>> {
+    tracing::trace!(cmd, "hyprland query");
     let mut stream = UnixStream::connect(&self.socket_path)
       .with_context(|| format!("connecting to {}", self.socket_path.display()))?;
     stream.write_all(cmd.as_bytes())?;
@@ -75,6 +76,7 @@ impl HyprlandSource {
       .context("half-closing the hyprland socket")?;
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf)?;
+    tracing::trace!(cmd, bytes = buf.len(), "hyprland reply");
     Ok(buf)
   }
 
@@ -86,8 +88,9 @@ impl HyprlandSource {
 
 impl WindowSource for HyprlandSource {
   fn list(self: Box<Self>) -> Result<Vec<WindowRect>> {
-    let mut paired: Vec<(i64, WindowRect)> = self
-      .clients()?
+    let clients = self.clients()?;
+    let total = clients.len();
+    let mut paired: Vec<(i64, WindowRect)> = clients
       .into_iter()
       .filter(|c| c.visible && c.mapped && !c.hidden && c.size[0] > 0 && c.size[1] > 0)
       .map(|c| {
@@ -109,6 +112,7 @@ impl WindowSource for HyprlandSource {
     // stand-in for z-order. cosmetic for tiled clients (no overlap),
     // meaningful for floating and fullscreen
     paired.sort_by_key(|(id, _)| *id);
+    tracing::debug!(total, visible = paired.len(), "hyprland windows");
     Ok(paired.into_iter().map(|(_, r)| r).collect())
   }
 }
@@ -144,7 +148,10 @@ impl HyprlandSource {
 
 pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
   match HyprlandSource::from_env() {
-    Ok(source) => source.map(|s| Box::new(s) as Box<dyn WindowSource>),
+    Ok(source) => source.map(|s| {
+      tracing::debug!(socket = %s.socket_path.display(), "window source is hyprland");
+      Box::new(s) as Box<dyn WindowSource>
+    }),
     Err(e) => {
       tracing::debug!("hyprland window list unavailable: {e:#}");
       None

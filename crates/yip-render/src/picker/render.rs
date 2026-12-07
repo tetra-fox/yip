@@ -228,7 +228,7 @@ pub(crate) struct DragClamp {
 ///
 /// Drag <-> Window toggle with Space. Display is its own entry point (no
 /// toggle), launched with -D
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PickerMode {
   /// click-and-drag a rectangle
   Drag,
@@ -435,6 +435,11 @@ impl TooltipTexture {
     let tip = crate::ui::tooltip(&refs, scale);
     let have = self.texture.size();
     if tip.width > have.width || tip.height > have.height {
+      tracing::trace!(
+        width = tip.width,
+        height = tip.height,
+        "tooltip texture grown"
+      );
       *self = Self::new(
         device,
         layout,
@@ -676,6 +681,7 @@ pub(crate) fn create_picker_state(
   initial_mode: PickerMode,
   base: PickerBase,
 ) -> Result<PickerState> {
+  let _span = tracing::debug_span!("picker_setup", surfaces = surfaces.len()).entered();
   let freeze = matches!(base, PickerBase::Frozen);
   let live_mag = matches!(base, PickerBase::Live { magnifier: true });
   // wgpu handles are Arc-backed. cloning yields handles to the same
@@ -706,6 +712,7 @@ pub(crate) fn create_picker_state(
     tooltip_layout,
     pipeline: prewarmed_pipeline,
   } = warmed.picker_resources.clone().unwrap_or_else(|| {
+    tracing::debug!("picker pipeline not prewarmed, building it");
     build_picker_resources(&device, &bind_group_layout, warmed.pipeline_cache.as_ref())
   });
 
@@ -838,6 +845,15 @@ pub(crate) fn create_picker_state(
       // frame is pure input lag
       desired_maximum_frame_latency: 1,
     };
+    tracing::debug!(
+      placement_index,
+      ?format,
+      ?present_mode,
+      alpha_mode = ?config.alpha_mode,
+      width = config.width,
+      height = config.height,
+      "picker surface configured",
+    );
     surface.configure(&device, &config);
     let pixel_size = surface_pixel_size(&config);
 
@@ -875,6 +891,7 @@ pub(crate) fn create_picker_state(
       pipeline = Some(if format == PREWARMED_SURFACE_FORMAT {
         prewarmed_pipeline.clone()
       } else {
+        tracing::debug!(?format, "picker pipeline rebuilt for the surface format");
         build_picker_pipeline(
           &device,
           &pipeline_layout,
@@ -967,12 +984,14 @@ fn acquire_texture(
       // hidden, or the compositor still holds every buffer. the next
       // pump after an event tries again
       wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+        tracing::trace!("picker surface not ready for a frame");
         return Ok(None);
       }
       // the swapchain no longer matches the surface. configure it again
       // from the current config, once per frame so a surface that stays
       // outdated can't spin here
       wgpu::CurrentSurfaceTexture::Outdated if !reconfigured => {
+        tracing::trace!("picker surface outdated, reconfiguring");
         win.surface.configure(device, &win.config);
         reconfigured = true;
       }
@@ -989,6 +1008,12 @@ fn acquire_texture(
 /// the backend mutates `windows[idx].config` first
 pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
   let win = &state.windows[idx];
+  tracing::debug!(
+    window = idx,
+    width = win.config.width,
+    height = win.config.height,
+    "picker surface reconfigured",
+  );
   win.surface.configure(&state.device, &win.config);
 }
 
@@ -1035,6 +1060,7 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<bool>
 
   state.queue.submit(std::iter::once(encoder.finish()));
   state.queue.present(surface_texture);
+  tracing::trace!(window = idx, "picker frame presented");
   Ok(true)
 }
 

@@ -119,6 +119,39 @@ pub fn pick(
   if captures.is_empty() {
     bail!("no captures supplied to picker");
   }
+  let _span = tracing::debug_span!(
+    "picker",
+    outputs = captures.len(),
+    toplevels = toplevels.len()
+  )
+  .entered();
+  tracing::info!(?initial_mode, freeze, "picker opened");
+  let picked = run_backend(
+    captures,
+    warmed,
+    tooltip_space,
+    initial_mode,
+    toplevels,
+    freeze,
+  );
+  match &picked {
+    Ok(Some(p)) => tracing::info!(rect = ?p.rect, window = p.handle.is_some(), "picker selected"),
+    Ok(None) => tracing::info!("picker cancelled"),
+    // the caller reports the error
+    Err(_) => {}
+  }
+  picked
+}
+
+/// runs the platform's picker backend
+fn run_backend(
+  captures: Vec<OutputCapture>,
+  warmed: &Prewarmed,
+  tooltip_space: CoordinateSpace,
+  initial_mode: InitialMode,
+  toplevels: Vec<ToplevelInfo>,
+  freeze: bool,
+) -> Result<Option<Picked>> {
   #[cfg(target_os = "linux")]
   {
     wayland::run(

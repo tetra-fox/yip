@@ -83,6 +83,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       // inside the bounds. a press in the recording inset lands on its edge
       let b = state.drag_bounds();
       state.drag_start = Some((vd.0.clamp(b.min_x, b.max_x), vd.1.clamp(b.min_y, b.max_y)));
+      tracing::trace!(anchor = ?state.drag_start, mode = ?state.mode, "picker press");
       invalidate(state);
       PickerOutcome::Continue
     }
@@ -110,6 +111,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       match state.current_rect() {
         Some(rect) => {
           if rect.width() < MIN_DRAG_LOGICAL_PX || rect.height() < MIN_DRAG_LOGICAL_PX {
+            tracing::debug!(?rect, "picker drag too small, ignored");
             state.drag_start = None;
             invalidate(state);
             return PickerOutcome::Continue;
@@ -121,12 +123,14 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             let h = (rect.height() * c.ry).round();
             let min = f64::from(super::MIN_RECORD_SIDE_PX);
             if w < min || h < min {
+              tracing::debug!(w, h, "picker drag below the encoder minimum, ignored");
               state.drag_start = None;
               invalidate(state);
               return PickerOutcome::Continue;
             }
           }
           let Some(out) = intended_output(&state.placements, rect) else {
+            tracing::debug!(?rect, "picker selection misses every output, ignored");
             state.drag_start = None;
             invalidate(state);
             return PickerOutcome::Continue;
@@ -165,6 +169,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
         let dx = position.0 - start.0;
         let dy = position.1 - start.1;
         if dx.hypot(dy) > WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX {
+          tracing::debug!("picker window-mode press became a drag");
           state.mode = PickerMode::Drag;
         }
       }
@@ -196,6 +201,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       let new_v =
         (cur + step).clamp(MIN_MAGNIFIER_VIEWPORT as i32, MAX_MAGNIFIER_VIEWPORT as i32) as u32;
       if new_v != state.magnifier_viewport_pixels {
+        tracing::trace!(viewport = new_v, "picker magnifier zoomed");
         state.magnifier_viewport_pixels = new_v;
         invalidate(state);
       }
@@ -524,6 +530,7 @@ fn fill_magnifier(
 }
 
 fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
+  tracing::trace!(?key, mode = ?state.mode, "picker key");
   match key {
     PickerKey::Escape => {
       match state.mode {
@@ -545,6 +552,7 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
     }
     PickerKey::Tab => {
       state.hud_visible = !state.hud_visible;
+      tracing::debug!(visible = state.hud_visible, "picker hud toggled");
       invalidate(state);
       PickerOutcome::Continue
     }
@@ -570,6 +578,7 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
         }
         PickerMode::Display => return PickerOutcome::Continue,
       }
+      tracing::debug!(mode = ?state.mode, "picker mode changed");
       invalidate(state);
       PickerOutcome::Continue
     }

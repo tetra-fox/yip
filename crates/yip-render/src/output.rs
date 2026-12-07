@@ -81,7 +81,9 @@ pub fn resolve_output_path(p: &Path) -> Result<PathBuf> {
   } else {
     p.to_path_buf()
   };
-  std::path::absolute(&expanded).context("resolving output path")
+  let resolved = std::path::absolute(&expanded).context("resolving output path")?;
+  tracing::debug!(path = %resolved.display(), "output path resolved");
+  Ok(resolved)
 }
 
 /// encodes `picture` as PNG and writes it to `output`

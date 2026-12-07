@@ -26,13 +26,13 @@ pub(crate) struct WindowRect {
   /// with `title`, the key [`merge_identifiers`] pairs a hyprland rect with
   /// a wayland toplevel on
   #[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only linux code reads it")
+    not(any(target_os = "linux", target_os = "windows")),
+    expect(dead_code, reason = "only the linux and windows backends read it")
   )]
   pub app_id: String,
   #[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only linux code reads it")
+    not(any(target_os = "linux", target_os = "windows")),
+    expect(dead_code, reason = "only the linux and windows backends read it")
   )]
   pub title: String,
   /// handle the picker passes to `capture_toplevel` when the rect is clicked

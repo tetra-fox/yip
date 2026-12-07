@@ -251,6 +251,14 @@ pub(crate) fn run(
   let fractional_mgr: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
   let virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
   let screencopy_mgr: Option<ZwlrScreencopyManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
+  tracing::debug!(
+    ?host,
+    viewporter = viewporter.is_some(),
+    fractional_scale = fractional_mgr.is_some(),
+    virtual_pointer = virtual_pointer_mgr.is_some(),
+    screencopy = screencopy_mgr.is_some(),
+    "picker globals bound",
+  );
 
   let event_loop: EventLoop<AppState> =
     EventLoop::try_new().context("creating calloop event loop")?;
@@ -309,6 +317,7 @@ pub(crate) fn run(
   // changing content regardless. unchanged captures are skipped by a
   // byte compare, so idle polls cost one tiny region copy
   if state.screencopy_mgr.is_some() && !freeze {
+    tracing::debug!("live magnifier on, through wlr-screencopy");
     state
       .loop_handle
       .insert_source(
@@ -363,6 +372,11 @@ pub(crate) fn run(
       layer.wl_surface().set_buffer_scale(scale as i32);
       Scaling::Integer { scale }
     };
+    tracing::debug!(
+      output = cap_name,
+      fractional = matches!(scaling, Scaling::Fractional { .. }),
+      "picker layer surface created",
+    );
 
     layer.commit();
 
@@ -412,6 +426,7 @@ pub(crate) fn run(
   // join the toplevel enumeration started at run() entry. missing/failed
   // -> empty list -> window-mode falls back to per-monitor
   let toplevels = toplevels_handle.join().unwrap_or_default();
+  tracing::debug!(count = toplevels.len(), "picker toplevels");
 
   let base = if freeze {
     super::render::PickerBase::Frozen
@@ -579,6 +594,7 @@ fn request_mag_capture(state: &mut AppState) {
   let Some(region) = square.intersect(&Rect::from_xywh(0.0, 0.0, mon.width(), mon.height())) else {
     return;
   };
+  tracing::trace!(window = idx, ?region, "magnifier capture requested");
   let Some(wl_output) = state
     .output
     .outputs()
@@ -646,6 +662,7 @@ fn finish_mag_capture(state: &mut AppState) {
     .as_ref()
     .is_some_and(|(i, o, prev)| (*i, *o) == key && *prev == rgba)
   {
+    tracing::trace!("magnifier capture unchanged");
     return;
   }
   let Some(Some(texture)) = picker.live_textures.get(cap.window_idx) else {
@@ -760,6 +777,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
       }
       zwlr_screencopy_frame_v1::Event::Ready { .. } => finish_mag_capture(state),
       zwlr_screencopy_frame_v1::Event::Failed => {
+        tracing::trace!("magnifier capture failed, retrying on the next paint");
         if let Some(cap) = state.mag_capture.take() {
           cap.frame.destroy();
           // transient (output redrawing during a mode change).
@@ -780,6 +798,7 @@ fn copy_mag_buffer(state: &mut AppState) {
   };
   let Some((w, h, stride, format)) = cap.shm_params else {
     // the compositor offered no shm format we accept
+    tracing::trace!("magnifier capture offered no decodable shm format");
     cap.frame.destroy();
     state.mag_capture = None;
     return;
@@ -890,6 +909,15 @@ fn apply_scaling_change(state: &mut AppState, idx: usize) {
 
   let win = &state.windows[idx];
   let (phys_w, phys_h) = win.physical_size();
+  tracing::debug!(
+    window = idx,
+    logical_w = win.logical_w,
+    logical_h = win.logical_h,
+    scale_120,
+    phys_w,
+    phys_h,
+    "picker surface scaled",
+  );
   if let Scaling::Fractional { viewport, .. } = &win.scaling {
     viewport.set_destination(win.logical_w as i32, win.logical_h as i32);
   }
@@ -937,6 +965,7 @@ impl CompositorHandler for AppState {
     // stale and dirty, and pump_dirty after this batch renders them and
     // asks for the next callback
     if let Some(&idx) = self.surface_to_window.get(&surface.id()) {
+      tracing::trace!(window = idx, "picker frame callback");
       self.windows[idx].frame_pending = false;
     }
     self.mag_frame_armed = false;
@@ -984,7 +1013,10 @@ impl SeatHandler for AppState {
           cursor_surface,
           ThemeSpec::default(),
         ) {
-          Ok(p) => self.pointer = Some(p),
+          Ok(p) => {
+            tracing::debug!("picker pointer bound");
+            self.pointer = Some(p);
+          }
           Err(e) => tracing::warn!("themed pointer init failed: {e}"),
         }
       }
@@ -1004,7 +1036,10 @@ impl SeatHandler for AppState {
             }
           }),
         ) {
-          Ok(k) => self.keyboard = Some(k),
+          Ok(k) => {
+            tracing::debug!("picker keyboard bound");
+            self.keyboard = Some(k);
+          }
           Err(e) => tracing::warn!("keyboard init failed: {e}"),
         }
         // same seat gets the virtual pointer for arrow-key nudges.
@@ -1014,6 +1049,7 @@ impl SeatHandler for AppState {
         if self.virtual_pointer.is_none()
           && let Some(mgr) = &self.virtual_pointer_mgr
         {
+          tracing::debug!("picker virtual pointer created for arrow-key nudges");
           self.virtual_pointer = Some(mgr.create_virtual_pointer(Some(&seat), qh, ()));
         }
       }
@@ -1127,6 +1163,7 @@ impl PointerHandler for AppState {
       match ev.kind {
         PointerEventKind::Enter { .. } => {
           let Some(idx) = win_idx else { continue };
+          tracing::trace!(window = idx, "picker pointer entered");
           self.pointer_focus = Some(idx);
           // the compositor resets the cursor to default on every
           // surface crossing, so re-set it on each enter
@@ -1138,6 +1175,7 @@ impl PointerHandler for AppState {
           send_pointer_moved(self, idx, ev.position.0, ev.position.1);
         }
         PointerEventKind::Leave { .. } if self.pointer_focus == win_idx => {
+          tracing::trace!(window = ?win_idx, "picker pointer left");
           self.pointer_focus = None;
           self.wheel.reset();
         }
@@ -1207,11 +1245,13 @@ fn send_pointer_moved(state: &mut AppState, window: usize, surface_x: f64, surfa
     placement.logical_origin.0 as f64 + surface_x,
     placement.logical_origin.1 as f64 + surface_y,
   );
+  tracing::trace!(window, ?position, "picker pointer moved");
   route_input(state, PickerInput::PointerMoved { position });
 }
 
 impl LayerShellHandler for AppState {
   fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+    tracing::debug!("picker layer surface closed by the compositor");
     self.outcome = Some(PickerOutcome::Cancelled);
     self.loop_signal.stop();
   }

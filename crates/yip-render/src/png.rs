@@ -50,7 +50,7 @@ impl Compression {
 /// which a stitch with gaps isn't (gaps have alpha 0). the big-stitch streaming
 /// path always passes `Rgba`, since there the repack would land on the critical
 /// path the parallel encode otherwise hides
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub enum PngColor {
   Rgb,
   Rgba,
@@ -122,6 +122,7 @@ where
   W: Write,
   F: FnOnce(&mut mtpng::encoder::Encoder<'_, W>) -> Result<()>,
 {
+  let _span = tracing::debug_span!("png_encode", width, height, %compression, ?color).entered();
   let header = png_header(width, height, color)?;
   let options = png_options(compression)?;
   let mut encoder = mtpng::encoder::Encoder::new(writer, &options);
@@ -175,6 +176,7 @@ pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: 
     Some(rgb) => (PngColor::Rgb, rgb.as_slice()),
     None => (PngColor::Rgba, picture.rgba.as_slice()),
   };
+  tracing::debug!(?color, "png color type chosen");
   write_png_streaming(
     picture.width,
     picture.height,

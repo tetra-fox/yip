@@ -268,6 +268,7 @@ pub(crate) fn build_stitch_resources(
 /// full-desktop and explicit-region paths. the picker uses
 /// `create_picker_state`, which adds its own pipeline and windows
 pub fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Stitch> {
+  let _span = tracing::debug_span!("stitch_upload", outputs = captures.len()).entered();
   let device = warmed.device.clone();
   let queue = warmed.queue.clone();
   let (placements, screenshot_views, _) =
@@ -340,6 +341,11 @@ pub(crate) fn upload_screenshots(
         // texture satisfies the shared bind-group layout and the shader never
         // shows it
         if rgba.is_empty() {
+          tracing::debug!(
+            output = ?placement.name,
+            live_write_target = live_write_targets,
+            "screenshot texture empty",
+          );
           let (w, h) = if live_write_targets {
             placement.physical_size
           } else {
@@ -380,6 +386,11 @@ pub(crate) fn upload_screenshots(
           placements_out.push(placement);
           continue;
         }
+        tracing::debug!(
+          output = ?placement.name,
+          size = ?placement.physical_size,
+          "screenshot texture uploaded from shm",
+        );
         let texture = rgba8_texture(
           device,
           "screenshot",
@@ -411,6 +422,12 @@ pub(crate) fn upload_screenshots(
       #[cfg(target_os = "linux")]
       OutputSource::Dmabuf(handle) => {
         let imported = yip_capture::import_to_wgpu(device, handle, "screenshot-dmabuf")?;
+        tracing::debug!(
+          output = ?placement.name,
+          size = ?placement.physical_size,
+          transform = ?placement.transform,
+          "screenshot texture imported from dmabuf",
+        );
         if placement.transform == BufferTransform::Normal {
           imported.create_view(&wgpu::TextureViewDescriptor::default())
         } else {
@@ -538,6 +555,22 @@ pub(crate) struct IntendedOutput {
   pub(crate) bounds: Rect,
 }
 
+impl IntendedOutput {
+  /// logs the stitch plan at debug
+  fn log(&self, tile_size: u32) {
+    let (width, height) = self.dims;
+    tracing::debug!(
+      width,
+      height,
+      max_scale = self.max_scale,
+      outputs = ?self.intersecting,
+      tiles_wide = width.div_ceil(tile_size),
+      tiles_tall = height.div_ceil(tile_size),
+      "stitch planned",
+    );
+  }
+}
+
 /// plans the stitch of `bounds`
 ///
 /// `None` when the rect intersects no monitor
@@ -577,11 +610,14 @@ pub(crate) fn intended_output(
 /// tiles rendered sequentially, each readback writing into its slot in the
 /// final RGBA buffer. the common case is a single tile
 pub fn gpu_stitch(ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<Picture>> {
+  let _span = tracing::debug_span!("gpu_stitch", ?rect).entered();
   let Some(plan) = intended_output(ctx.placements, rect) else {
+    tracing::debug!("stitch rect misses every output");
     return Ok(None);
   };
   let (out_w, out_h) = plan.dims;
   let tile_size = ctx.device.limits().max_texture_dimension_2d;
+  plan.log(tile_size);
 
   // bail before the rgba allocation commits pages we don't have. the picker
   // path pre-checks earlier, but the explicit-region and full-desktop entries
@@ -621,11 +657,14 @@ pub fn gpu_stitch_to_png<W: Write>(
   compression: crate::png::Compression,
   open: impl FnOnce() -> Result<W>,
 ) -> Result<Option<(u32, u32)>> {
+  let _span = tracing::debug_span!("gpu_stitch_to_png", ?rect, %compression).entered();
   let Some(plan) = intended_output(ctx.placements, rect) else {
+    tracing::debug!("stitch rect misses every output");
     return Ok(None);
   };
   let (out_w, out_h) = plan.dims;
   let tile_size = ctx.device.limits().max_texture_dimension_2d;
+  plan.log(tile_size);
   let tiles_tall = out_h.div_ceil(tile_size);
 
   // strip buffer covers one tile-row band, so peak rgba memory is
@@ -767,6 +806,7 @@ fn submit_tile(
     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
   );
   let tile_view = tile_tex.create_view(&wgpu::TextureViewDescriptor::default());
+  tracing::trace!(tile_w, tile_h, ?tile_vd, "stitch tile submitted");
 
   // one quad per intersecting monitor that overlaps this tile. each bind group
   // holds an Arc ref to its uniform buffer, so the buffers stay alive through
@@ -980,6 +1020,7 @@ pub(crate) fn ensure_alloc_fits(width: u32, height: u32) -> Result<()> {
   // u128 because u32::MAX squared times 4 overflows u64
   let bytes_needed = u128::from(width) * u128::from(height) * 4;
   let Some(available) = available_memory_bytes() else {
+    tracing::debug!("available memory unknown, skipping the stitch size check");
     return Ok(());
   };
   if bytes_needed * 2 > u128::from(available) {

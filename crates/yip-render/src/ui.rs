@@ -416,6 +416,7 @@ impl GlyphCache {
 /// to whole pixels both ways. the smooth target runs the v40 interpreter,
 /// which leaves vertical stems straddling pixels and reads soft at these sizes
 fn hinter(font: &Font, ppem: f32) -> HintingInstance {
+  tracing::trace!(ppem, "ui font hinter built");
   let size = Size::new(ppem);
   let options = |engine| HintingOptions {
     engine,

@@ -151,6 +151,15 @@ impl FrameConverter {
       wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
     let bpr = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    tracing::debug!(
+      ?buffer_size,
+      ?transform,
+      ?crop,
+      width,
+      height,
+      letterbox = fit.is_some(),
+      "frame converter built",
+    );
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
       label: Some("rec-frame-staging"),
       size: u64::from(bpr) * u64::from(height),

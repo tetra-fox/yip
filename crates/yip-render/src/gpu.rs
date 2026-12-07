@@ -80,9 +80,11 @@ impl StagingBufferPool {
         .min_by_key(|(_, b)| b.size())
         .map(|(idx, _)| idx);
       if let Some(idx) = best {
+        tracing::trace!(size, "staging buffer reused");
         return free.remove(idx);
       }
     }
+    tracing::trace!(size, "staging buffer allocated");
     self.device.create_buffer(&wgpu::BufferDescriptor {
       label: Some("stitch-staging-pooled"),
       size,
@@ -107,6 +109,7 @@ impl StagingBufferPool {
 }
 
 pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
+  let _span = tracing::debug_span!("gpu_prewarm", needs_picker).entered();
   pollster::block_on(async {
     let instance_desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     #[cfg(target_os = "windows")]
@@ -137,6 +140,15 @@ pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
       })
       .await
       .context("no compatible gpu adapter found")?;
+    let info = adapter.get_info();
+    tracing::debug!(
+      name = %info.name,
+      backend = ?info.backend,
+      device_type = ?info.device_type,
+      driver = %info.driver,
+      driver_info = %info.driver_info,
+      "gpu adapter chosen",
+    );
 
     // keep the optional features the adapter actually has: PIPELINE_CACHE
     // persists driver-compiled pipelines across runs,
@@ -146,6 +158,12 @@ pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
     // capture falls back to shm
     let required_features = adapter.features()
       & (wgpu::Features::PIPELINE_CACHE | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
+    tracing::debug!(
+      pipeline_cache = required_features.contains(wgpu::Features::PIPELINE_CACHE),
+      dmabuf_import = required_features.contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF),
+      max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d,
+      "gpu device features",
+    );
     // full adapter limits: big stitch outputs need
     // max_texture_dimension_2d above wgpu's downlevel default
     let device_desc = wgpu::DeviceDescriptor {
@@ -266,10 +284,20 @@ fn load_pipeline_cache(
   adapter: &wgpu::Adapter,
 ) -> Option<wgpu::PipelineCache> {
   if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+    tracing::debug!("pipeline cache unsupported by the device");
     return None;
   }
-  let path = pipeline_cache_path(adapter)?;
+  let Some(path) = pipeline_cache_path(adapter) else {
+    tracing::debug!("pipeline cache has no path");
+    return None;
+  };
+  // a missing or unreadable file only means a cold cache
   let data = std::fs::read(&path).ok();
+  tracing::debug!(
+    path = %path.display(),
+    bytes = data.as_ref().map_or(0, Vec::len),
+    "pipeline cache loaded",
+  );
   // SAFETY: `data` is either bytes we wrote via `get_data()` in a previous run
   // on this machine, or `None`. wgpu/Vulkan validates the header and, with
   // `fallback: true`, falls back to an empty cache on mismatch. the worst case
@@ -296,6 +324,7 @@ pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::A
   let Some(path) = pipeline_cache_path(adapter) else {
     return;
   };
+  tracing::debug!(path = %path.display(), bytes = data.len(), "pipeline cache saving");
   std::thread::spawn(move || {
     let written = path
       .parent()
