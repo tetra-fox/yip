@@ -17,7 +17,7 @@ use smithay_client_toolkit::{
   registry_handlers,
 };
 use wayland_client::{
-  Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop,
+  Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
   protocol::{wl_buffer, wl_output},
 };
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
@@ -62,11 +62,19 @@ impl OutputHandler for State {
   }
 
   fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
-    tracing::debug!(output = %output.id(), "wl_output bound");
+    let info = self
+      .outputs
+      .info(&output)
+      .expect("sctk announces outputs after done");
+    tracing::debug!(output = info.id, name = ?info.name, "output ready");
   }
 
   fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
-    tracing::trace!(output = %output.id(), "wl_output updated");
+    let info = self
+      .outputs
+      .info(&output)
+      .expect("sctk announces outputs after done");
+    tracing::trace!(output = info.id, name = ?info.name, "output updated");
   }
 
   fn output_destroyed(
@@ -75,7 +83,12 @@ impl OutputHandler for State {
     _: &QueueHandle<Self>,
     output: wl_output::WlOutput,
   ) {
-    tracing::debug!(output = %output.id(), "wl_output removed");
+    // an output removed before its first done has no info to name it by
+    if let Some(info) = self.outputs.info(&output) {
+      tracing::debug!(output = info.id, name = ?info.name, "output removed");
+    } else {
+      tracing::debug!("output removed before it advertised itself");
+    }
   }
 }
 
@@ -92,7 +105,11 @@ impl ForeignToplevelListHandler for State {
     _: &QueueHandle<Self>,
     toplevel: ExtForeignToplevelHandleV1,
   ) {
-    tracing::trace!(toplevel = %toplevel.id(), "toplevel mapped");
+    let info = self
+      .toplevels
+      .info(&toplevel)
+      .expect("sctk announces toplevels after done");
+    tracing::trace!(identifier = %info.identifier, app_id = %info.app_id, "toplevel mapped");
   }
 
   fn update_toplevel(
@@ -109,7 +126,12 @@ impl ForeignToplevelListHandler for State {
     _: &QueueHandle<Self>,
     toplevel: ExtForeignToplevelHandleV1,
   ) {
-    tracing::trace!(toplevel = %toplevel.id(), "toplevel closed");
+    // a toplevel closed before its first done has no info to name it by
+    if let Some(info) = self.toplevels.info(&toplevel) {
+      tracing::trace!(identifier = %info.identifier, "toplevel closed");
+    } else {
+      tracing::trace!("toplevel closed before it advertised itself");
+    }
   }
 }
 
