@@ -153,15 +153,15 @@ pub(crate) fn spawn(spec: UiSpec) -> UiHandle {
 
 // ui element sizes in logical units so apparent size holds across
 // display densities; scaled to physical once at geometry build
-const PANEL_W: u32 = 148;
-const PANEL_H: u32 = 32;
+const PANEL_W: f64 = 148.0;
+const PANEL_H: f64 = 32.0;
 /// gap between the ring and the panel
-const PANEL_GAP: u32 = 6;
-const TEXT_AREA_W: u32 = 88;
-const STOP_RECT: (u32, u32, u32, u32) = (88, 4, 26, 24);
-const ABORT_RECT: (u32, u32, u32, u32) = (118, 4, 26, 24);
-const OVERLAY_W: u32 = 260;
-const OVERLAY_H: u32 = 104;
+const PANEL_GAP: f64 = 6.0;
+const TEXT_AREA_W: f64 = 88.0;
+const STOP_RECT: (f64, f64, f64, f64) = (88.0, 4.0, 26.0, 24.0);
+const ABORT_RECT: (f64, f64, f64, f64) = (118.0, 4.0, 26.0, 24.0);
+const OVERLAY_W: f64 = 260.0;
+const OVERLAY_H: f64 = 104.0;
 
 const COLOR_WHITE: u32 = 0xFFFF_FFFF;
 const COLOR_LIGHT_BLUE: u32 = 0xFF7A_B8F5;
@@ -185,6 +185,13 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
+  const ZERO: Self = Self {
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+  };
+
   const fn contains(&self, px: f64, py: f64) -> bool {
     px >= self.x as f64
       && px < (self.x + self.w as i32) as f64
@@ -203,6 +210,13 @@ struct Geom {
   /// buffer px per physical px: 1.0 on the viewport path, larger on
   /// the integer-scale fallback
   ratio: f64,
+  /// ring line thickness
+  border: u32,
+  /// air between the target and the ring. zero on the viewport path
+  /// (buffer pixels are hardware pixels, nothing can bleed). one border
+  /// width on the fallback, where the compositor's downsampling can smear
+  /// a fraction of the line into the neighboring physical pixel
+  gap: u32,
   ring: Vec<Rect>,
   panel: Option<Rect>,
   stop: Rect,
@@ -219,49 +233,152 @@ fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exact: bool) -
   } else {
     (f64::from(logical.0.max(1)) * scale.ceil()) / f64::from(out.physical_width)
   };
-  let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
-  let border = u(1);
-  // air between crop and ring. zero on the viewport path (buffer
-  // pixels are hardware pixels, nothing can bleed); one border width
-  // on the fallback, where the compositor's downsampling can smear a
-  // fraction of the line into the neighboring physical pixel
-  let gap = if exact { 0 } else { border };
-
-  let to_rect = |c: &Crop| Rect {
-    x: c.x as i32,
-    y: c.y as i32,
-    w: c.w,
-    h: c.h,
+  let border = to_phys(1.0, scale);
+  let (ow, oh) = (to_phys(OVERLAY_W, scale), to_phys(OVERLAY_H, scale));
+  let mut geom = Geom {
+    scale,
+    ratio,
+    border,
+    gap: if exact { 0 } else { border },
+    ring: Vec::new(),
+    panel: None,
+    stop: Rect::ZERO,
+    abort: Rect::ZERO,
+    overlay: Rect {
+      x: (out_w - ow as i32) / 2,
+      y: (out_h - oh as i32) / 2,
+      w: ow,
+      h: oh,
+    },
   };
   let target = match &spec.mode {
-    UiMode::Region { crop } => Some(to_rect(crop)),
+    UiMode::Region { crop } => Some(Rect {
+      x: crop.x as i32,
+      y: crop.y as i32,
+      w: crop.w,
+      h: crop.h,
+    }),
     UiMode::Window { rect, .. } => Some(*rect),
     UiMode::Fullscreen => None,
   };
-  let (ring, panel) = if let Some(target) = target {
+  if let Some(target) = target {
     let allow_overlap = matches!(spec.mode, UiMode::Window { .. });
-    (
-      ring_rects(&target, border, gap),
-      place_panel(&target, scale, out_w, out_h, allow_overlap),
-    )
-  } else {
-    (Vec::new(), None)
-  };
-  let (stop, abort) = button_rects(panel.as_ref(), scale);
-  let overlay = Rect {
-    x: (out_w - u(OVERLAY_W) as i32) / 2,
-    y: (out_h - u(OVERLAY_H) as i32) / 2,
-    w: u(OVERLAY_W),
-    h: u(OVERLAY_H),
-  };
-  Geom {
-    scale,
-    ratio,
-    ring,
-    panel,
-    stop,
-    abort,
-    overlay,
+    geom.ring = geom.ring_around(&target);
+    geom.panel = geom.panel_for(&target, out_w, out_h, allow_overlap);
+    (geom.stop, geom.abort) = geom.buttons(geom.panel.as_ref());
+  }
+  geom
+}
+
+/// a logical length in physical px, never below one so a hairline
+/// survives any scale
+fn to_phys(logical: f64, scale: f64) -> u32 {
+  ((logical * scale).round() as u32).max(1)
+}
+
+impl Geom {
+  fn px(&self, logical: f64) -> u32 {
+    to_phys(logical, self.scale)
+  }
+
+  /// the four ring strips around a target rect: horizontals span the
+  /// corners, verticals fill between them
+  fn ring_around(&self, target: &Rect) -> Vec<Rect> {
+    let (border, gap) = (self.border, self.gap);
+    let (cx, cy) = (target.x, target.y);
+    let (cw, ch) = (target.w, target.h);
+    let off = (gap + border) as i32;
+    let long_w = cw + 2 * (gap + border);
+    let long_h = ch + 2 * (gap + border);
+    vec![
+      Rect {
+        x: cx - off,
+        y: cy - off,
+        w: long_w,
+        h: border,
+      },
+      Rect {
+        x: cx - off,
+        y: cy + ch as i32 + gap as i32,
+        w: long_w,
+        h: border,
+      },
+      Rect {
+        x: cx - off,
+        y: cy - off,
+        w: border,
+        h: long_h,
+      },
+      Rect {
+        x: cx + cw as i32 + gap as i32,
+        y: cy - off,
+        w: border,
+        h: long_h,
+      },
+    ]
+  }
+
+  /// panel position for a target rect: below it right-aligned, else
+  /// above. when overlap is allowed (window recording: the capture is
+  /// the window's own buffer, so chrome can't land in it) the panel
+  /// clamps inside the target's bottom-right instead of vanishing,
+  /// tooltip-style. region recording keeps outside-only, because there
+  /// the capture is the screen and an overlapping panel would be in the
+  /// frames. either way the panel stays within the output
+  fn panel_for(&self, target: &Rect, out_w: i32, out_h: i32, allow_overlap: bool) -> Option<Rect> {
+    let (cx, cy) = (target.x, target.y);
+    // clear of the ring's outer edge
+    let off = (self.gap + self.border) as i32;
+    let (pw, ph) = (self.px(PANEL_W), self.px(PANEL_H));
+    let gap = self.px(PANEL_GAP) as i32;
+    let px = (cx + target.w as i32 - pw as i32).clamp(0, (out_w - pw as i32).max(0));
+    let below = cy + target.h as i32 + off + gap;
+    let above = cy - off - gap - ph as i32;
+    let py = if below + ph as i32 <= out_h {
+      Some(below)
+    } else if above >= 0 {
+      Some(above)
+    } else if allow_overlap {
+      // inside the target's bottom-right corner, clamped on-screen
+      Some((cy + target.h as i32 - ph as i32 - gap).clamp(0, (out_h - ph as i32).max(0)))
+    } else {
+      None
+    };
+    py.map(|py| Rect {
+      x: px,
+      y: py,
+      w: pw,
+      h: ph,
+    })
+  }
+
+  /// move the ring and panel to a followed window's new rect on `out`.
+  /// returns the rects they left, or `None` when nothing moved
+  fn follow(&mut self, window: &Rect, out: &OutputInfo) -> Option<Vec<Rect>> {
+    let (out_w, out_h) = (out.physical_width as i32, out.physical_height as i32);
+    // window mode by definition here. overlap is safe
+    let panel = self.panel_for(window, out_w, out_h, true);
+    let ring = self.ring_around(window);
+    if panel == self.panel && ring == self.ring {
+      return None;
+    }
+    (self.stop, self.abort) = self.buttons(panel.as_ref());
+    let mut vacated = std::mem::replace(&mut self.ring, ring);
+    vacated.extend(std::mem::replace(&mut self.panel, panel));
+    Some(vacated)
+  }
+
+  /// the stop and abort hit boxes inside `panel`, empty without one
+  fn buttons(&self, panel: Option<&Rect>) -> (Rect, Rect) {
+    let button = |r: (f64, f64, f64, f64)| {
+      panel.map_or(Rect::ZERO, |p| Rect {
+        x: p.x + self.px(r.0) as i32,
+        y: p.y + self.px(r.1) as i32,
+        w: self.px(r.2),
+        h: self.px(r.3),
+      })
+    };
+    (button(STOP_RECT), button(ABORT_RECT))
   }
 }
 
@@ -328,43 +445,6 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
   Ok(())
 }
 
-/// the four ring strips around a target rect: horizontals span the
-/// corners, verticals fill between them. shared by geometry build and
-/// the window tracker
-fn ring_rects(target: &Rect, border: u32, gap: u32) -> Vec<Rect> {
-  let (cx, cy) = (target.x, target.y);
-  let (cw, ch) = (target.w, target.h);
-  let off = (gap + border) as i32;
-  let long_w = cw + 2 * (gap + border);
-  let long_h = ch + 2 * (gap + border);
-  vec![
-    Rect {
-      x: cx - off,
-      y: cy - off,
-      w: long_w,
-      h: border,
-    },
-    Rect {
-      x: cx - off,
-      y: cy + ch as i32 + gap as i32,
-      w: long_w,
-      h: border,
-    },
-    Rect {
-      x: cx - off,
-      y: cy - off,
-      w: border,
-      h: long_h,
-    },
-    Rect {
-      x: cx + cw as i32 + gap as i32,
-      y: cy - off,
-      w: border,
-      h: long_h,
-    },
-  ]
-}
-
 /// clicks outside the panel fall through to the desktop; the panel
 /// itself takes pointer input (and keyboard focus when clicked).
 /// re-run whenever the panel moves
@@ -392,66 +472,6 @@ fn apply_input_region(state: &mut UiState) -> Result<()> {
     .set_input_region(Some(region.wl_region()));
   layer.commit();
   Ok(())
-}
-
-/// panel position for a target rect: below it right-aligned, else
-/// above. when overlap is allowed (window recording: the capture is
-/// the window's own buffer, so chrome can't land in it) the panel
-/// clamps inside the target's bottom-right instead of vanishing,
-/// tooltip-style; region recording keeps outside-only, because there
-/// the capture is the screen and an overlapping panel would be in the
-/// frames. either way the panel stays within the output
-fn place_panel(
-  target: &Rect,
-  scale: f64,
-  out_w: i32,
-  out_h: i32,
-  allow_overlap: bool,
-) -> Option<Rect> {
-  let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
-  let (cx, cy) = (target.x, target.y);
-  let off = (u(1) + u(1)) as i32;
-  let (pw, ph) = (u(PANEL_W), u(PANEL_H));
-  let gap = u(PANEL_GAP) as i32;
-  let px = (cx + target.w as i32 - pw as i32).clamp(0, (out_w - pw as i32).max(0));
-  let below = cy + target.h as i32 + off + gap;
-  let above = cy - off - gap - ph as i32;
-  let py = if below + ph as i32 <= out_h {
-    Some(below)
-  } else if above >= 0 {
-    Some(above)
-  } else if allow_overlap {
-    // inside the target's bottom-right corner, clamped on-screen
-    Some((cy + target.h as i32 - ph as i32 - gap).clamp(0, (out_h - ph as i32).max(0)))
-  } else {
-    None
-  };
-  py.map(|py| Rect {
-    x: px,
-    y: py,
-    w: pw,
-    h: ph,
-  })
-}
-
-fn button_rects(panel: Option<&Rect>, scale: f64) -> (Rect, Rect) {
-  let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
-  let button = |r: (u32, u32, u32, u32), p: &Rect| Rect {
-    x: p.x + u(r.0) as i32,
-    y: p.y + u(r.1) as i32,
-    w: u(r.2),
-    h: u(r.3),
-  };
-  let zero = Rect {
-    x: 0,
-    y: 0,
-    w: 0,
-    h: 0,
-  };
-  (
-    panel.map_or(zero, |p| button(STOP_RECT, p)),
-    panel.map_or(zero, |p| button(ABORT_RECT, p)),
-  )
 }
 
 /// follow the recorded window: poll its geometry (hyprland ipc or KWin's
@@ -518,24 +538,12 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
     w: (ww * s).round() as u32,
     h: (wh * s).round() as u32,
   };
-  let out_w = out.physical_width as i32;
-  let out_h = out.physical_height as i32;
-  // window mode by definition here; overlap is safe
-  let new_panel = place_panel(&rect, s, out_w, out_h, true);
-  let u = |v: u32| ((f64::from(v) * s).round() as u32).max(1);
-  let new_ring = ring_rects(&rect, u(1), u(1));
-  if new_panel == geom.panel && new_ring == geom.ring {
+  let Some(vacated) = geom.follow(&rect, out) else {
     return;
-  }
+  };
   // blank everything at its old spot on the next draw and repaint at
-  // the new one; the input region moves with the panel
-  state.clear_rects.extend(geom.ring.iter().copied());
-  state.clear_rects.extend(geom.panel);
-  let (stop, abort) = button_rects(new_panel.as_ref(), s);
-  geom.ring = new_ring;
-  geom.panel = new_panel;
-  geom.stop = stop;
-  geom.abort = abort;
+  // the new one. the input region moves with the panel
+  state.clear_rects.extend(vacated);
   state.drawn = (u8::MAX, u32::MAX);
   state.input_region_stale = true;
 }
@@ -890,8 +898,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         damage.push(*r);
       }
       if let Some(panel) = &geom.panel {
-        let u = |v: f64| ((v * geom.scale).round() as u32).max(1);
-        let corner = u(5.0);
+        let corner = geom.px(5.0);
         // hairline outline: outline-colored rounded rect with the
         // bg inset one physical px inside it
         p.rounded_rect(panel, corner, COLOR_PANEL_OUTLINE);
@@ -903,10 +910,10 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         };
         p.rounded_rect(&inner, corner.saturating_sub(1), COLOR_PANEL_BG);
 
-        let area = ((f64::from(TEXT_AREA_W) * geom.scale).round() as u32).min(panel.w);
+        let area = geom.px(TEXT_AREA_W).min(panel.w);
         if phase == PHASE_COUNTDOWN {
           // the digit alone, larger: it's the whole message
-          let font = u(3.0);
+          let font = geom.px(3.0);
           let text = format!("{countdown_left}");
           let tx = panel.x as u32 + area.saturating_sub(text_width(&text, font)) / 2;
           let ty = panel.y as u32 + (panel.h.saturating_sub(7 * font)) / 2;
@@ -926,12 +933,12 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
               e.subsec_millis() / 100
             )
           };
-          let font = u(2.0);
+          let font = geom.px(2.0);
           // pulsing record dot + elapsed, the pair centered in
           // the area left of the buttons. the pulse breathes at
           // ~1hz, quantized by the 10hz redraw tick
-          let dot_r = u(3.0);
-          let dot_gap = u(4.0);
+          let dot_r = geom.px(3.0);
+          let dot_gap = geom.px(4.0);
           let tw = text_width(&text, font);
           let total_w = 2 * dot_r + dot_gap + tw;
           let x0 = panel.x as u32 + area.saturating_sub(total_w) / 2;
@@ -955,10 +962,10 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
           // grayed during countdown: nothing to save yet
           COLOR_GRAY
         };
-        let icon = u(10.0);
+        let icon = geom.px(10.0);
         for (rect, is_stop) in [(&geom.stop, true), (&geom.abort, false)] {
           if hovered(rect) {
-            p.rounded_rect(rect, u(4.0), COLOR_HOVER);
+            p.rounded_rect(rect, geom.px(4.0), COLOR_HOVER);
           }
           // icons centered in their hit boxes
           let ix = (rect.x as u32 + rect.w / 2).saturating_sub(icon / 2);
@@ -972,7 +979,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
                 w: icon,
                 h: icon,
               },
-              u(2.0),
+              geom.px(2.0),
               stop_color,
             );
           } else {
@@ -984,7 +991,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     }
     UiMode::Fullscreen => {
       let ov = &geom.overlay;
-      let corner = ((8.0 * geom.scale).round() as u32).max(1);
+      let corner = geom.px(8.0);
       p.rounded_rect(ov, corner, COLOR_PANEL_OUTLINE);
       let inner = Rect {
         x: ov.x + 1,
@@ -994,9 +1001,9 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
       };
       p.rounded_rect(&inner, corner.saturating_sub(1), COLOR_PANEL_BG);
       let digit = format!("{countdown_left}");
-      let dfont = ((8.0 * geom.scale).round() as u32).max(1);
-      let hfont = ((2.0 * geom.scale).round() as u32).max(1);
-      let pad = ((8.0 * geom.scale).round() as u32).max(1);
+      let dfont = geom.px(8.0);
+      let hfont = geom.px(2.0);
+      let pad = geom.px(8.0);
       let dx = ov.x as u32 + ov.w.saturating_sub(text_width(&digit, dfont)) / 2;
       p.text(&digit, dx, ov.y as u32 + pad, dfont, COLOR_TEXT);
       let hint = "CTRL-C TO STOP";
@@ -1452,3 +1459,46 @@ delegate_registry!(UiState);
 delegate_shm!(UiState);
 delegate_noop!(UiState: WpViewporter);
 delegate_noop!(UiState: WpViewport);
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn window_spec(rect: Rect) -> UiSpec {
+    UiSpec {
+      outputs: vec![OutputInfo {
+        id: 0,
+        name: Some("DP-1".into()),
+        logical_x: 0,
+        logical_y: 0,
+        logical_width: 2560,
+        logical_height: 1440,
+        physical_width: 3840,
+        physical_height: 2160,
+      }],
+      primary: 0,
+      mode: UiMode::Window {
+        rect,
+        handle: yip_capture::WindowHandle::Kwin {
+          uuid: "window".into(),
+        },
+      },
+      countdown: 3,
+    }
+  }
+
+  #[test]
+  fn follow_keeps_the_configured_chrome_for_a_still_window() {
+    let rect = Rect {
+      x: 300,
+      y: 200,
+      w: 1200,
+      h: 800,
+    };
+    let spec = window_spec(rect);
+    for exact in [true, false] {
+      let mut geom = build_geom(&spec, 0, (2560, 1440), exact);
+      assert_eq!(geom.follow(&rect, &spec.outputs[0]), None, "exact {exact}");
+    }
+  }
+}

@@ -370,13 +370,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
         Some(c) if (c.w, c.h) != (buf_w, buf_h) => ui::UiMode::Region { crop: c },
         _ => ui::UiMode::Fullscreen,
       };
-      (
-        video,
-        crop,
-        ui_mode,
-        output,
-        screencast,
-      )
+      (video, crop, ui_mode, output, screencast)
     }
     Setup::Window(handle, output, rect) => {
       let feed = capturer.open_window_feed(&handle, &query, !rec.no_cursor)?;
