@@ -54,7 +54,8 @@ pub(crate) trait WindowSource {
 
 /// `None` when no compositor backend matches the env, leaving window-mode
 /// on the per-monitor fallback. each linux backend's `detect()` sniffs its
-/// own env var or socket. win32 always has a source
+/// own env var or socket. win32 always has a source, and other platforms
+/// have no backend
 #[cfg_attr(
   target_os = "windows",
   expect(
@@ -70,6 +71,10 @@ pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
   #[cfg(target_os = "windows")]
   {
     Some(windows::detect())
+  }
+  #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+  {
+    None
   }
 }
 
