@@ -180,10 +180,10 @@ impl Allocator {
 fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
   let dir = Path::new("/dev/dri");
   for entry in std::fs::read_dir(dir).context("reading /dev/dri")? {
-    let entry = entry?;
-    let Ok(meta) = entry.metadata() else {
-      continue;
-    };
+    let entry = entry.context("reading /dev/dri")?;
+    let meta = entry
+      .metadata()
+      .with_context(|| format!("stat {}", entry.path().display()))?;
     if meta.rdev() == dev {
       return Ok(entry.path());
     }
