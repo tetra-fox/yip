@@ -25,13 +25,18 @@ use yip_capture::NAME;
 use cli::{Cli, CompletionShell};
 use yip_render::output::{Destination, output_summary, write_outputs};
 
-/// the whole grammar: bare `yip [flags]` screenshots, everything else
-/// is a subcommand. screenshot flags and subcommands are mutually
-/// exclusive so `yip -c rec` errors instead of silently screenshotting
+/// the whole command-line grammar
+///
+/// bare `yip [flags]` screenshots, everything else is a subcommand.
+/// screenshot flags and subcommands are mutually exclusive so `yip -c
+/// rec` errors instead of silently screenshotting
 #[derive(Parser)]
 #[command(
     name = env!("CARGO_PKG_NAME"),
     about,
+    // the doc comment above is for readers of this code. without this its
+    // detail paragraph would become the --help text
+    long_about = None,
     args_conflicts_with_subcommands = true,
 )]
 // advertise the daemon subcommand only where a transport exists
@@ -76,7 +81,8 @@ enum Command {
   /// a terminal gets a figlet banner with a random italic tagline. piped
   /// or redirected output gets the bare `yip <version>`
   Version,
-  /// internal: serve a clipboard payload from stdin until replaced.
+  /// internal: serve a clipboard payload from stdin until replaced
+  ///
   /// spawned by `-c`
   #[cfg(target_os = "linux")]
   #[command(hide = true)]
