@@ -1,21 +1,20 @@
-//! the platform-neutral half of a recording: the countdown, and the
-//! producer/consumer loop that keeps capture at the display's refresh rate.
-//! platform fronts (record.rs on linux, record_windows.rs on windows)
-//! construct the capture source, the stop signal, and the encoder params,
-//! then hand everything here. this file is the part that must never fork per
-//! platform: it encodes the hard-won invariants (wall-clock pacing,
-//! repeat-frame catch-up, finalize policy).
+//! the platform-neutral half of a recording: the countdown and the CFR loop
+//!
+//! the platform fronts (`record.rs` on linux, `record_windows.rs` on windows)
+//! build the capture source, the stop signal and the encoder params, then
+//! hand them here. the invariants live here so no platform forks them:
+//! wall-clock pacing, repeat-frame catch-up and the finalize policy
 //!
 //! the loop is two threads joined by a bounded frame pool. a capture producer
-//! runs the source on this thread, converting each present into a pooled
-//! buffer and handing it off; an encoder-pacer thread owns the ffmpeg encoder,
-//! paces itself to the wall clock, and encodes the newest handed-off frame
-//! each tick (repeating the last when none arrived). decoupling encode from
-//! capture is what lets capture hit the refresh rate: neither waits on the
-//! other, so a tick is capture-wait *or* encode, not their sum.
+//! runs the source on the calling thread, converting each present into a
+//! pooled buffer and handing it off. an encoder-pacer thread owns the ffmpeg
+//! encoder, paces itself to the wall clock, and encodes the newest handed-off
+//! frame each tick, repeating the last when none arrived. capture runs at the
+//! source's present rate, and the producer waits on the encoder only when all
+//! `POOL_FRAMES` buffers are queued
 //!
-//! [`UiControl`] lives here rather than in the chrome because both threads
-//! consume it; a platform without chrome still shares the flags
+//! [`UiControl`] lives here because both threads read it, and a platform
+//! without chrome still uses its flags
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -36,8 +35,10 @@ pub(crate) const PHASE_COUNTDOWN: u8 = 0;
 pub(crate) const PHASE_RECORDING: u8 = 1;
 pub(crate) const PHASE_DONE: u8 = 2;
 
-/// shared state between the recording loop (writes `phase`) and the ui
-/// thread (writes the request flags)
+/// flags shared by the recording loop and the chrome
+///
+/// the recording front writes `phase` and the chrome writes the request
+/// flags. the loop sets `countdown_end` and `recording_start`
 pub(crate) struct UiControl {
   pub phase: AtomicU8,
   /// countdown-phase esc or abort: cancel, no file
@@ -73,8 +74,9 @@ pub(crate) fn announce(output: &OutputInfo, width: u32, height: u32, fps: u32, c
   );
 }
 
-/// tick the countdown, watching every way out (signal, esc, abort).
-/// errors mean cancelled: the encoder isn't open yet, no file exists
+/// runs the countdown, watching the signal, Esc and abort
+///
+/// an error means cancelled: the encoder isn't open yet and no file exists
 pub(crate) fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) -> Result<()> {
   let end = *control
     .countdown_end
@@ -100,8 +102,10 @@ pub(crate) fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) 
   }
 }
 
-/// how the encoder-pacer thread opens the encoder (which it owns, so ffmpeg's
-/// non-Send context never crosses a thread boundary) and when to stop
+/// what the encoder-pacer thread opens the encoder with, and when it stops
+///
+/// the thread owns the encoder, so ffmpeg's non-Send context never crosses a
+/// thread boundary
 pub(crate) struct RecordParams {
   pub choice: EncoderChoice,
   pub output: PathBuf,
@@ -113,15 +117,18 @@ pub(crate) struct RecordParams {
   pub max_frames: Option<i64>,
 }
 
-/// how many pooled frame buffers cycle between the producer and the encoder.
-/// enough to smooth a little jitter without a large uncompressed backlog (each
-/// is width*height*4, ~33 MB at 4k)
+/// pooled frame buffers cycling between producer and encoder
+///
+/// enough to smooth a little jitter without a large uncompressed backlog
+/// (each is width*height*4 bytes, about 33 MB at 4k)
 const POOL_FRAMES: usize = 4;
 
-/// run a recording to completion. the capture producer runs `source` on this
-/// thread; an encoder-pacer thread owns the encoder and finalizes the file.
-/// an error from either side still finalizes what was muxed, then returns
-/// the failure that stopped the recording
+/// runs a recording to completion
+///
+/// the capture producer runs `source` on this thread. an encoder-pacer thread
+/// owns the encoder and finalizes the file. an error from either side still
+/// finalizes what was muxed, then returns the failure that stopped the
+/// recording
 pub(crate) fn run_recording(
   source: &mut dyn FrameSource,
   params: RecordParams,
@@ -169,9 +176,9 @@ pub(crate) fn run_recording(
       &captured,
       &encoder_done,
     );
-    // producer stopped; drop the frame sender so a blocked encoder recv
-    // wakes. the audio backend stops before its queue is forwarded, so
-    // the encoder's final drain gets the audio up to the stop
+    // producer stopped. dropping the frame sender wakes a blocked encoder
+    // recv. the audio backend stops before its queue is forwarded, so the
+    // encoder's final drain gets the audio up to the stop
     drop(frame_tx);
     if let Some(mut cap) = audio {
       cap.stop();
@@ -192,9 +199,11 @@ pub(crate) fn run_recording(
   )
 }
 
-/// whether a stop was requested, and how: `Some(true)` aborts (finalize, then
-/// delete), `Some(false)` stops and keeps the file. the flags are only ever
-/// set, so a later read never loses an earlier request
+/// whether a stop was requested, and how
+///
+/// `Some(true)` aborts (finalize, then delete), `Some(false)` stops and keeps
+/// the file. the flags are only ever set, so a later read never loses an
+/// earlier request
 fn requested_end(control: &UiControl, hard_stop: &AtomicBool) -> Option<bool> {
   if hard_stop.load(Ordering::Acquire) || control.stop.load(Ordering::Acquire) {
     Some(false)
@@ -205,11 +214,12 @@ fn requested_end(control: &UiControl, hard_stop: &AtomicBool) -> Option<bool> {
   }
 }
 
-/// the capture producer: convert each present into a pooled buffer and hand it
-/// to the encoder. runs unpaced (the source's `next_frame` blocks for the next
-/// present) so the per-frame convert + copy never lands on the encoder's
-/// pacing path. exits on a stop flag or once the encoder is done, and errors
-/// when the source fails
+/// converts each present into a pooled buffer for the encoder
+///
+/// runs unpaced (the source's `next_frame` blocks for the next present) so
+/// the per-frame convert and copy stay off the encoder's pacing path. exits on
+/// a stop flag or once the encoder is done, and errors when the source or
+/// desktop audio capture fails
 #[allow(clippy::too_many_arguments)]
 fn capture_produce(
   source: &mut dyn FrameSource,
@@ -229,7 +239,6 @@ fn capture_produce(
     if requested_end(control, hard_stop).is_some() || encoder_done.load(Ordering::Acquire) {
       return Ok(());
     }
-    // forward whatever audio arrived; the encoder muxes it
     if let Some(cap) = audio {
       loop {
         match cap.rx.try_recv() {
@@ -262,11 +271,12 @@ fn capture_produce(
   }
 }
 
-/// the encoder-pacer: own the encoder, CFR-pace to the wall clock, and encode
-/// the newest handed-off frame each tick (repeating the last when none
-/// arrived). the wall-clock `due` count keeps the output realtime instead of a
-/// timelapse when encode falls behind. finalizes the file before returning,
-/// and errors only when the encoder fails to open
+/// owns the encoder and CFR-paces it to the wall clock
+///
+/// each tick encodes the newest handed-off frame, repeating the last when none
+/// arrived. when encode falls behind, the wall-clock `due` count repeats
+/// frames for the missed ticks, so the output stays realtime. finalizes the
+/// file before returning, and errors only when the encoder fails to open
 #[allow(clippy::too_many_arguments)]
 fn encode_loop(
   params: &RecordParams,
@@ -348,7 +358,7 @@ fn encode_loop(
       }
       // encode up to the frame count the wall clock says should exist by
       // now, repeating `current` for missed ticks. repeats compress to
-      // near-zero bitrate. nothing to encode until the first frame lands
+      // near-zero bitrate
       if let Some(buf) = current.as_deref() {
         let due = (start.elapsed().as_secs_f64() * f64::from(params.fps)).floor() as i64 + 1;
         let due = params.max_frames.map_or(due, |max| due.min(max));
@@ -356,8 +366,8 @@ fn encode_loop(
           enc.push_rgba(buf)?;
         }
       }
-      // sleep to the next frame boundary; if we're behind, loop straight
-      // back to catch up
+      // sleep to the next frame boundary. when behind, loop straight back to
+      // catch up
       let next = start + frame_dur.mul_f64(enc.frames_pushed() as f64);
       let now = Instant::now();
       if next > now {
@@ -405,8 +415,9 @@ struct Finished {
   codec: &'static str,
 }
 
-/// print the outcome, delete the file after an abort, and merge the
-/// producer's and the encoder's failures into the recording's result
+/// prints the outcome and merges the producer's and encoder's failures
+///
+/// deletes the file after an abort
 fn report(
   params: &RecordParams,
   finished: Finished,
@@ -460,10 +471,12 @@ fn report(
   }
 }
 
-/// lines the audio track up with the video clock: the first samples land
-/// against the epoch, captured-before-it dropped and a late start padded
-/// with silence. from then on the encoder counts samples, so audio and
-/// video share an origin without depending on how fast chunks get here
+/// lines the audio track up with the video clock
+///
+/// the first samples land against the epoch: samples captured before it are
+/// dropped and a late start is padded with silence. from then on the encoder
+/// counts samples, so audio and video share an origin however fast chunks
+/// arrive
 struct AudioAlign {
   epoch: Instant,
   aligned: bool,
@@ -484,7 +497,7 @@ impl AudioAlign {
     let channels = CHANNELS as usize;
     let frames = chunk.samples.len() / channels;
     match audio_lead(self.epoch, chunk.received, frames, RATE) {
-      // the whole chunk predates the epoch; the next one may straddle it
+      // the whole chunk predates the epoch. the next one may straddle it
       Lead::Drop(n) if n >= frames => Ok(()),
       Lead::Drop(n) => {
         self.aligned = true;
