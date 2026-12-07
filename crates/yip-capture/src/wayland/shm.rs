@@ -9,7 +9,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use anyhow::{Context, Result, bail};
 use drm_fourcc::DrmFourcc;
-use memmap2::MmapMut;
+use memmap2::Mmap;
 use rayon::prelude::*;
 use wayland_client::{
   EventQueue,
@@ -115,7 +115,10 @@ impl Bindings {
       let size = (stride as usize) * (height as usize);
 
       let fd = create_memfd(&format!("{NAME}-frame"), size)?;
-      let mmap = unsafe { MmapMut::map_mut(&fd)? };
+      // SAFETY: the fd is a fresh memfd shared only with the compositor,
+      // which writes it only between capture() and ready. the map is read
+      // only after every frame is ready
+      let mmap = unsafe { Mmap::map(&fd)? };
       let pool = self.shm.create_pool(fd.as_fd(), size as i32, &self.qh, ());
       let buffer = pool.create_buffer(
         0,
@@ -202,7 +205,7 @@ struct PerShmCapture {
   stride: u32,
   format: wl_shm::Format,
   size: usize,
-  mmap: MmapMut,
+  mmap: Mmap,
   pool: wl_shm_pool::WlShmPool,
   buffer: wl_buffer::WlBuffer,
   frame: ExtImageCopyCaptureFrameV1,
@@ -228,11 +231,14 @@ fn shm_format(fourcc: u32) -> wl_shm::Format {
 
 pub(super) fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
   let cname = CString::new(name)?;
+  // SAFETY: cname is a valid nul-terminated string that outlives the call
   let raw = unsafe { libc::memfd_create(cname.as_ptr(), libc::MFD_CLOEXEC) };
   if raw < 0 {
     bail!("memfd_create: {}", std::io::Error::last_os_error());
   }
+  // SAFETY: raw is a just-created fd that nothing else owns
   let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+  // SAFETY: fd is a valid open fd for the whole call
   let r = unsafe { libc::ftruncate(fd.as_raw_fd(), size as libc::off_t) };
   if r < 0 {
     bail!("ftruncate: {}", std::io::Error::last_os_error());
