@@ -1,6 +1,6 @@
 //! backend-agnostic toplevel enumeration. no portable wayland protocol
 //! gives window bounds, so each compositor/host gets its own sibling
-//! module here (today: hyprland). [`detect`] is the fan-out
+//! module here (today: hyprland, kwin). [`detect`] is the fan-out
 
 use anyhow::Result;
 
@@ -8,6 +8,8 @@ use crate::capture::WindowHandle;
 
 #[cfg(target_os = "linux")]
 mod hyprland;
+#[cfg(target_os = "linux")]
+mod kwin;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -44,7 +46,7 @@ impl WindowRect {
 pub(crate) trait WindowSource {
   /// called once at picker entry; the picker freezes the UI under a
   /// screenshot, so re-querying mid-session is pointless
-  fn list(&self) -> Result<Vec<WindowRect>>;
+  fn list(self: Box<Self>) -> Result<Vec<WindowRect>>;
 }
 
 /// `None` when no compositor backend matches the env, leaving window-mode
@@ -54,6 +56,9 @@ pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
   #[cfg(target_os = "linux")]
   {
     if let Some(src) = hyprland::detect() {
+      return Some(src);
+    }
+    if let Some(src) = kwin::detect() {
       return Some(src);
     }
   }

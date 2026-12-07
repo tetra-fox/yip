@@ -198,10 +198,14 @@ pub enum WindowHandle {
     address: String,
     identifier: Option<String>,
   },
-  /// a KWin window by its internal uuid, the key KWin's window
-  /// management, ScreenShot2 and screencast interfaces share
+  /// a KWin window by its internal uuid, braced (`{...}`) as KWin sends
+  /// it. the key KWin's window management, ScreenShot2 and screencast
+  /// interfaces share
   #[cfg(target_os = "linux")]
-  #[expect(dead_code, reason = "no window source produces kwin handles yet")]
+  #[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "capture_toplevel doesn't take kwin handles yet")
+  )]
   Kwin { uuid: String },
   /// a win32 HWND as an isize address, grabbed with PrintWindow
   #[cfg(target_os = "windows")]

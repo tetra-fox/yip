@@ -26,7 +26,7 @@ pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
 struct Win32Windows;
 
 impl WindowSource for Win32Windows {
-  fn list(&self) -> Result<Vec<WindowRect>> {
+  fn list(self: Box<Self>) -> Result<Vec<WindowRect>> {
     let mut rects: Vec<WindowRect> = Vec::new();
     // SAFETY: EnumWindows invokes the callback synchronously for each
     // top-level window in z-order before returning. the LPARAM carries a

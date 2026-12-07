@@ -59,7 +59,7 @@ impl HyprlandSource {
 }
 
 impl WindowSource for HyprlandSource {
-  fn list(&self) -> Result<Vec<WindowRect>> {
+  fn list(self: Box<Self>) -> Result<Vec<WindowRect>> {
     let raw = self.query("j/clients").context("hyprctl j/clients")?;
     let clients: Vec<HyprClient> =
       serde_json::from_slice(&raw).context("parse hyprland clients JSON")?;
