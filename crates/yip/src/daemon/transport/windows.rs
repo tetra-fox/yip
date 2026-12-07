@@ -14,11 +14,12 @@
 
 use std::cell::Cell;
 use std::io::{self, Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{
-  CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
-  INVALID_HANDLE_VALUE, LocalFree,
+  ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
+  INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
   ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -38,7 +39,7 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{
   GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{HSTRING, PWSTR};
 
 use yip_capture::NAME;
 
@@ -53,20 +54,15 @@ const BUSY_WAIT_MS: u32 = 200;
 
 /// a connected pipe end, on either side
 ///
-/// Read/Write go through ReadFile/WriteFile on the raw handle
+/// Read/Write go through ReadFile/WriteFile on the raw handle. dropping it
+/// closes the handle, which disconnects the instance
 pub(crate) struct Stream {
-  handle: HANDLE,
+  handle: OwnedHandle,
 }
 
-// SAFETY: a pipe handle is a kernel object usable from any thread, and Stream
-// owns its handle alone. the daemon hands each accepted stream to a worker
-// thread
-#[allow(clippy::non_send_fields_in_send_ty)]
-unsafe impl Send for Stream {}
-
 impl Stream {
-  const fn new(handle: HANDLE) -> Self {
-    Self { handle }
+  fn raw(&self) -> HANDLE {
+    raw(&self.handle)
   }
 }
 
@@ -79,7 +75,7 @@ impl Read for Stream {
     // SAFETY: handle is a live pipe end, buf is a valid slice and read is a
     // valid out-param. a broken or closed peer surfaces as an Err, which
     // read_exact turns into a failed request, same as a socket reset
-    unsafe { ReadFile(self.handle, Some(buf), Some(&mut read), None) }
+    unsafe { ReadFile(self.raw(), Some(buf), Some(&mut read), None) }
       .map(|()| read as usize)
       .map_err(|e| io::Error::other(e.to_string()))
   }
@@ -93,7 +89,7 @@ impl Write for Stream {
     let mut written = 0u32;
     // SAFETY: handle is a live pipe end, buf is a valid slice and written is
     // a valid out-param
-    unsafe { WriteFile(self.handle, Some(buf), Some(&mut written), None) }
+    unsafe { WriteFile(self.raw(), Some(buf), Some(&mut written), None) }
       .map(|()| written as usize)
       .map_err(|e| io::Error::other(e.to_string()))
   }
@@ -102,17 +98,7 @@ impl Write for Stream {
     // block until the peer drains the pipe, so a fully-written response is
     // delivered before the stream drops and closes the handle
     // SAFETY: handle is a live pipe end
-    unsafe { FlushFileBuffers(self.handle) }.map_err(|e| io::Error::other(e.to_string()))
-  }
-}
-
-impl Drop for Stream {
-  fn drop(&mut self) {
-    // a drop has no caller to hand a close failure to, and the handle is
-    // unusable either way
-    // SAFETY: handle came from CreateFileW / CreateNamedPipeW and is owned
-    // by this Stream. closing disconnects the instance
-    let _ = unsafe { CloseHandle(self.handle) };
+    unsafe { FlushFileBuffers(self.raw()) }.map_err(|e| io::Error::other(e.to_string()))
   }
 }
 
@@ -123,14 +109,13 @@ impl Drop for Stream {
 /// `yip daemon` fails fast and clients always find an instance from `listen`
 /// onward
 pub(crate) struct Listener {
-  name: Vec<u16>,
+  name: HSTRING,
   security: UserOnlySecurity,
-  first: Cell<Option<HANDLE>>,
+  first: Cell<Option<OwnedHandle>>,
 }
 
-// SAFETY: the pipe HANDLE and the LocalAlloc'd descriptor have no thread
-// affinity, and the Listener owns both alone. the daemon moves it onto the
-// accept thread
+// SAFETY: the LocalAlloc'd descriptor has no thread affinity, and the
+// Listener owns it alone. the daemon moves it onto the accept thread
 #[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for Listener {}
 
@@ -162,16 +147,12 @@ struct UserOnlySecurity(PSECURITY_DESCRIPTOR);
 impl UserOnlySecurity {
   fn new() -> io::Result<Self> {
     // P: protected, nothing inherited. GA: generic all, for the user alone
-    let sddl: Vec<u16> = format!("D:P(A;;GA;;;{})", current_user_sid()?)
-      .encode_utf16()
-      .chain(std::iter::once(0))
-      .collect();
+    let sddl = HSTRING::from(format!("D:P(A;;GA;;;{})", current_user_sid()?));
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: sddl is a valid null-terminated wide string. the descriptor
-    // is LocalAlloc'd, and Drop frees it
+    // SAFETY: the descriptor is LocalAlloc'd, and Drop frees it
     unsafe {
       ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        PCWSTR(sddl.as_ptr()),
+        &sddl,
         SDDL_REVISION_1,
         &mut descriptor,
         None,
@@ -201,19 +182,23 @@ impl Drop for UserOnlySecurity {
 ///
 /// `first` sets FIRST_PIPE_INSTANCE so the call fails if another daemon
 /// already owns the name
-fn create_instance(name: &[u16], security: &UserOnlySecurity, first: bool) -> io::Result<HANDLE> {
+fn create_instance(
+  name: &HSTRING,
+  security: &UserOnlySecurity,
+  first: bool,
+) -> io::Result<OwnedHandle> {
   let open_mode = if first {
     PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
   } else {
     PIPE_ACCESS_DUPLEX
   };
   let attributes = security.attributes();
-  // SAFETY: name is a valid null-terminated wide string. attributes points
-  // at a descriptor that outlives the call. byte read and wait mode are
-  // zero, so byte type plus the remote-client rejection is the pipe mode
+  // SAFETY: attributes points at a descriptor that outlives the call. byte
+  // read and wait mode are zero, so byte type plus the remote-client
+  // rejection is the pipe mode
   let handle = unsafe {
     CreateNamedPipeW(
-      PCWSTR(name.as_ptr()),
+      name,
       open_mode,
       PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
       PIPE_UNLIMITED_INSTANCES,
@@ -226,25 +211,21 @@ fn create_instance(name: &[u16], security: &UserOnlySecurity, first: bool) -> io
   if handle == INVALID_HANDLE_VALUE {
     return Err(io::Error::last_os_error());
   }
-  Ok(handle)
+  // SAFETY: a fresh, valid pipe handle that nothing else owns
+  Ok(unsafe { OwnedHandle::from_raw_handle(handle.0) })
 }
 
 /// blocks until a client connects to `handle`, wrapping it as a Stream
-fn connect_instance(handle: HANDLE) -> io::Result<Stream> {
+///
+/// a failed connect drops, and so closes, the abandoned instance
+fn connect_instance(handle: OwnedHandle) -> io::Result<Stream> {
   // SAFETY: handle is a fresh pipe instance not yet connected. None means a
   // blocking connect
-  match unsafe { ConnectNamedPipe(handle, None) } {
-    Ok(()) => Ok(Stream::new(handle)),
+  match unsafe { ConnectNamedPipe(raw(&handle), None) } {
+    Ok(()) => Ok(Stream { handle }),
     // a client that raced in between create and connect is already on
-    Err(e) if win32_code(&e) == ERROR_PIPE_CONNECTED.0 => Ok(Stream::new(handle)),
-    Err(e) => {
-      // the connect error below is what the caller needs. a close failure
-      // on the abandoned instance adds nothing to it
-      // SAFETY: this function owns handle and never wraps it after a failed
-      // connect
-      let _ = unsafe { CloseHandle(handle) };
-      Err(io::Error::other(e.to_string()))
-    }
+    Err(e) if WIN32_ERROR::from_error(&e) == Some(ERROR_PIPE_CONNECTED) => Ok(Stream { handle }),
+    Err(e) => Err(io::Error::other(e.to_string())),
   }
 }
 
@@ -255,11 +236,10 @@ fn connect_instance(handle: HANDLE) -> io::Result<Stream> {
 pub(crate) fn connect() -> io::Result<Stream> {
   let name = pipe_name_wide()?;
   for _ in 0..CONNECT_RETRIES {
-    // SAFETY: name is a valid null-terminated wide string. the out handle is
-    // owned by the returned Stream
+    // SAFETY: plain arguments. the returned handle is owned below
     let result = unsafe {
       CreateFileW(
-        PCWSTR(name.as_ptr()),
+        &name,
         GENERIC_READ.0 | GENERIC_WRITE.0,
         FILE_SHARE_MODE(0),
         None,
@@ -270,17 +250,20 @@ pub(crate) fn connect() -> io::Result<Stream> {
     };
     match result {
       Ok(handle) => {
-        let stream = Stream::new(handle);
-        check_server_user(stream.handle)?;
+        // SAFETY: a fresh, valid pipe handle that nothing else owns
+        let stream = Stream {
+          handle: unsafe { OwnedHandle::from_raw_handle(handle.0) },
+        };
+        check_server_user(stream.raw())?;
         return Ok(stream);
       }
       // all instances are serving other clients: wait for one to free,
       // then retry. any other error (no daemon -> FILE_NOT_FOUND) means
       // fall back to in-process
-      Err(e) if win32_code(&e) == ERROR_PIPE_BUSY.0 => {
+      Err(e) if WIN32_ERROR::from_error(&e) == Some(ERROR_PIPE_BUSY) => {
         // a timeout or a vanished pipe shows up in the next CreateFileW
-        // SAFETY: name is a valid null-terminated wide string
-        let _ = unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), BUSY_WAIT_MS) };
+        // SAFETY: plain arguments
+        let _ = unsafe { WaitNamedPipeW(&name, BUSY_WAIT_MS) };
       }
       Err(e) => return Err(io::Error::other(e.to_string())),
     }
@@ -321,24 +304,13 @@ fn pipe_name_string() -> io::Result<String> {
   Ok(format!(r"\\.\pipe\{NAME}.{}", current_user_sid()?))
 }
 
-fn pipe_name_wide() -> io::Result<Vec<u16>> {
-  Ok(
-    pipe_name_string()?
-      .encode_utf16()
-      .chain(std::iter::once(0))
-      .collect(),
-  )
+fn pipe_name_wide() -> io::Result<HSTRING> {
+  Ok(HSTRING::from(pipe_name_string()?))
 }
 
-/// a kernel handle closed on drop
-struct OwnedHandle(HANDLE);
-
-impl Drop for OwnedHandle {
-  fn drop(&mut self) {
-    // a drop has no caller to hand a close failure to
-    // SAFETY: the handle is owned here and closed once
-    let _ = unsafe { CloseHandle(self.0) };
-  }
+/// borrows an owned handle as the windows crate's HANDLE
+fn raw(handle: &OwnedHandle) -> HANDLE {
+  HANDLE(handle.as_raw_handle())
 }
 
 /// a process's TOKEN_USER, in a buffer aligned for it
@@ -360,17 +332,18 @@ fn token_user(process: HANDLE) -> io::Result<TokenUserBuffer> {
   // SAFETY: process is a handle with query access. token is a valid
   // out-param, owned below
   unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }?;
-  let token = OwnedHandle(token);
+  // SAFETY: OpenProcessToken succeeded, so token is valid and ours alone
+  let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
   let mut len = 0u32;
   // the sizing call fails with ERROR_INSUFFICIENT_BUFFER by design. a real
   // failure shows up in the second call
   // SAFETY: a null buffer with length 0 only asks for the size
-  let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut len) };
+  let _ = unsafe { GetTokenInformation(raw(&token), TokenUser, None, 0, &mut len) };
   let mut buf = vec![0u64; (len as usize).div_ceil(size_of::<u64>())];
   // SAFETY: buf holds at least len bytes, aligned for TOKEN_USER
   unsafe {
     GetTokenInformation(
-      token.0,
+      raw(&token),
       TokenUser,
       Some(buf.as_mut_ptr().cast()),
       len,
@@ -405,8 +378,10 @@ fn check_server_user(pipe: HANDLE) -> io::Result<()> {
   // SAFETY: pipe is a connected client end. pid is a valid out-param
   unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }?;
   // SAFETY: plain query access to a pid, owned below
-  let server = OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }?);
-  let theirs = token_user(server.0)?;
+  let server = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }?;
+  // SAFETY: OpenProcess succeeded, so server is valid and ours alone
+  let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
+  let theirs = token_user(raw(&server))?;
   // SAFETY: the pseudo-handle needs no closing
   let ours = token_user(unsafe { GetCurrentProcess() })?;
   // SAFETY: both SIDs point into buffers that outlive the call
@@ -416,13 +391,4 @@ fn check_server_user(pipe: HANDLE) -> io::Result<()> {
       "the daemon pipe is served by another user",
     )
   })
-}
-
-/// returns the win32 error code inside a FACILITY_WIN32 HRESULT
-///
-/// the low word of such an HRESULT is the original win32 error code.
-/// windows-rs wraps GetLastError as `HRESULT_FROM_WIN32`, so this recovers the
-/// code to compare against `WIN32_ERROR` constants
-const fn win32_code(e: &windows::core::Error) -> u32 {
-  e.code().0 as u32 & 0xffff
 }
