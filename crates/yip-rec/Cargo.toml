@@ -1,6 +1,6 @@
 [package]
 name = "yip-rec"
-description = "yip's screen recorder: capture streams to H.265 MP4"
+description = "yip's screen recorder: capture streams and desktop audio to H.265 MP4"
 version.workspace = true
 license.workspace = true
 edition.workspace = true

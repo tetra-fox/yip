@@ -1,8 +1,9 @@
-//! screen recording (`yip rec`): region or monitor to H.265 MP4.
-//! recording has its own flag namespace and runs standalone (the daemon
-//! stays screenshot-only): its long-lived stateful loop doesn't fit the
-//! one-shot request/response IPC, and wgpu cold start is round-off
-//! error against a seconds-to-minutes recording
+//! screen recording (`yip rec`): a region, window or monitor to H.265 MP4
+//!
+//! desktop audio goes into an AAC track with `--audio`. recording has its own
+//! flag namespace and runs standalone (the daemon stays screenshot-only): its
+//! long-lived stateful loop doesn't fit the one-shot request/response IPC, and
+//! wgpu cold start is negligible next to a recording of seconds to minutes
 
 use std::path::PathBuf;
 
