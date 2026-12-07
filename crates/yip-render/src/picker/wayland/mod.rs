@@ -1,8 +1,9 @@
-//! Wayland picker backend. `wlr-layer-shell` on OVERLAY so tiling
-//! compositors leave us out of their layout. built on sctk; we hand-bind
-//! `wp_fractional_scale_v1` + `wp_viewporter`, which sctk doesn't ship.
-//! each `run` opens its own `wl_display` connection (not the daemon's
-//! capture connection) for clean teardown
+//! wayland picker backend. a `wlr-layer-shell` OVERLAY surface per output
+//! keeps tiling compositors from laying it out. built on sctk, with
+//! `wp_fractional_scale_v1`, `wp_viewporter`, wlr-virtual-pointer and
+//! wlr-screencopy bound by hand since sctk has no modules for them. each
+//! `run` opens a `wl_display` connection separate from the daemon's
+//! capture connection, for clean teardown
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -124,7 +125,6 @@ impl Window {
 }
 
 struct AppState {
-  // sctk-managed
   registry: RegistryState,
   output: OutputState,
   compositor: CompositorState,
@@ -132,7 +132,6 @@ struct AppState {
   shm: Shm,
   layer_shell: LayerShell,
 
-  // hand-bound (sctk has no fractional-scale module)
   viewporter: Option<WpViewporter>,
   fractional_mgr: Option<WpFractionalScaleManagerV1>,
   /// wlr-virtual-pointer-v1 for arrow-key nudges that warp the OS cursor
@@ -364,12 +363,11 @@ pub(crate) fn run(
     !s.windows.iter().all(|w| w.configured) && s.outcome.is_none()
   })?;
   if let Some(o) = state.outcome.take() {
-    // early-setup bail before any window configured: Cancelled or
-    // Error, never Selected
+    // a layer surface closed before every window configured, which is
+    // always Cancelled
     return finish(state, &conn, o);
   }
 
-  // build wgpu surfaces from the now-configured layer surfaces
   let display_handle = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
     NonNull::new(display_ptr).ok_or_else(|| anyhow!("null wl_display ptr"))?,
   ));
@@ -1252,7 +1250,7 @@ delegate_layer!(AppState);
 delegate_registry!(AppState);
 delegate_shm!(AppState);
 
-// factory globals never emit events
+// these interfaces define no events
 delegate_noop!(AppState: WpViewporter);
 delegate_noop!(AppState: WpViewport);
 delegate_noop!(AppState: WpFractionalScaleManagerV1);
