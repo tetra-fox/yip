@@ -24,7 +24,9 @@ enum DaemonMsg {
   /// the response is dropped. the clipboard and file side effects happen
   /// inside `handle_request`
   Fire(Cli),
-  /// SIGINT or SIGTERM caught by the signal waiter thread
+  /// request to stop the daemon
+  ///
+  /// from `yip daemon stop`, SIGINT or SIGTERM, or a windows console event
   ///
   /// breaks the main loop so `DaemonApp` and its wgpu state drop in order
   /// before exit
