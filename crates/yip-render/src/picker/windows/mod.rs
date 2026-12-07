@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use raw_window_handle::{
   RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_FAILED, WPARAM};
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::INFINITE;
@@ -61,8 +61,11 @@ impl OsCursorWarp for WindowsCursorWarp {
     if unsafe { GetCursorPos(&mut pt) }.is_ok() {
       let x = pt.x + dx_logical.round() as i32;
       let y = pt.y + dy_logical.round() as i32;
-      // SAFETY: no preconditions; a bad coord just clamps to the desktop
-      let _ = unsafe { SetCursorPos(x, y) };
+      // SAFETY: no preconditions. a bad coord just clamps to the desktop
+      if let Err(e) = unsafe { SetCursorPos(x, y) } {
+        // the pointer stays put and the next real motion resyncs cursor_vd
+        tracing::debug!("SetCursorPos: {e}");
+      }
     }
   }
 }
@@ -123,6 +126,7 @@ pub(crate) fn run(
   _capturer_toplevels: Vec<ToplevelInfo>,
   freeze: bool,
 ) -> Result<Option<Picked>> {
+  // SAFETY: None asks for this executable's own module handle
   let hmodule = unsafe { GetModuleHandleW(None) }.context("GetModuleHandleW")?;
   let hinstance = HINSTANCE(hmodule.0);
   register_class(hinstance)?;
@@ -138,6 +142,7 @@ pub(crate) fn run(
     overlays.0.push(hwnd);
     // stash the window index so the wndproc can tag pointer events for
     // the VD-coordinate translation in `drain_events`
+    // SAFETY: hwnd is a live window this thread created
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, i as isize) };
 
     let mut win = Win32WindowHandle::new(
@@ -197,6 +202,8 @@ pub(crate) fn run(
   // on the now-visible window, then render before moving on: the window's
   // first composited frame is the fade=0 scene rather than a black buffer
   for (idx, &hwnd) in overlays.0.iter().enumerate() {
+    // the return is the previous visibility, not an error
+    // SAFETY: hwnd is a live window this thread created
     let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
     reconfigure_surface(&mut picker, idx);
     render_window(&mut picker, idx)?;
@@ -205,10 +212,17 @@ pub(crate) fn run(
   // pull keyboard focus to an overlay so key events (esc/arrows/space/tab)
   // arrive regardless of which monitor the pointer is over
   if let Some(&first) = overlays.0.first() {
-    unsafe {
-      let _ = SetForegroundWindow(first);
-      let _ = SetFocus(Some(first));
+    // SAFETY: first is a live window this thread created
+    if !unsafe { SetForegroundWindow(first) }.as_bool() {
+      tracing::warn!(
+        "couldn't take keyboard focus (another app holds the foreground lock). click an overlay \
+         to give it the keyboard"
+      );
     }
+    // a null return means either no previous focus or a failure, and a
+    // failure here follows the foreground refusal already warned about
+    // SAFETY: first is a live window this thread created
+    let _ = unsafe { SetFocus(Some(first)) };
   }
 
   // the overlays drop when this returns, so they're gone before the
@@ -237,13 +251,22 @@ fn event_loop(picker: &mut PickerState) -> Result<PickerOutcome> {
   let mut wheel = WheelSteps::default();
   loop {
     let timeout = if picker.animating() { 16 } else { INFINITE };
-    unsafe {
-      MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    // SAFETY: no handles are passed, the call only waits on this thread's
+    // message queue
+    let wait =
+      unsafe { MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+    if wait == WAIT_FAILED {
+      return Err(windows::core::Error::from_thread()).context("MsgWaitForMultipleObjectsEx");
     }
 
     let mut msg = MSG::default();
+    // SAFETY: msg is a valid out-param
     while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+      // SAFETY: msg was just filled by PeekMessageW. DispatchMessageW runs
+      // wndproc synchronously on this thread, and wndproc only borrows
+      // EVENTS for the length of one push, so no borrow is held across it
       unsafe {
+        // the return says whether a char message was posted, not an error
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
       }
@@ -308,6 +331,7 @@ fn pump_dirty(picker: &mut PickerState) -> Result<()> {
 }
 
 fn register_class(hinstance: HINSTANCE) -> Result<()> {
+  // SAFETY: IDC_CROSS is a system cursor id, loaded with no module
   let cursor = unsafe { LoadCursorW(None, IDC_CROSS) }.context("load crosshair cursor")?;
   let wc = WNDCLASSW {
     lpfnWndProc: Some(wndproc),
@@ -316,16 +340,20 @@ fn register_class(hinstance: HINSTANCE) -> Result<()> {
     hCursor: cursor,
     // opaque black background avoids a one-frame flash before the first
     // wgpu present
+    // SAFETY: stock objects are system-owned and never freed
     hbrBackground: HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0),
     ..Default::default()
   };
   // 0 also comes back for ERROR_CLASS_ALREADY_EXISTS (a repeat in-process
-  // invocation); CreateWindowExW surfaces a real failure, so don't bail here
+  // invocation). CreateWindowExW surfaces a real failure, so don't bail here
+  // SAFETY: wc and the static class name it points to outlive the call
   let _ = unsafe { RegisterClassW(&wc) };
   Ok(())
 }
 
 fn create_overlay(hinstance: HINSTANCE, x: i32, y: i32, w: u32, h: u32) -> Result<HWND> {
+  // SAFETY: the class was registered above with this hinstance, and the
+  // name strings are static
   unsafe {
     CreateWindowExW(
       WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -350,6 +378,8 @@ fn create_overlay(hinstance: HINSTANCE, x: i32, y: i32, w: u32, h: u32) -> Resul
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
   match msg {
     WM_MOUSEMOVE => {
+      // SAFETY: hwnd is the window this message is for, and `run` set its
+      // userdata to the window index before showing it
       let window = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as usize;
       push_event(RawEvent::Moved {
         window,
@@ -360,14 +390,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     WM_LBUTTONDOWN => {
       // capture so a drag keeps reporting after the pointer leaves this
-      // window (onto another monitor)
+      // window (onto another monitor). the return is the previous capture
+      // window, not an error
+      // SAFETY: hwnd is the window this message is for
       unsafe { SetCapture(hwnd) };
       push_event(RawEvent::Modifiers(current_modifiers()));
       push_event(RawEvent::Button { pressed: true });
       LRESULT(0)
     }
     WM_LBUTTONUP => {
-      let _ = unsafe { ReleaseCapture() };
+      // SAFETY: no preconditions
+      if let Err(e) = unsafe { ReleaseCapture() } {
+        // nothing held capture, the end state is the same
+        tracing::debug!("ReleaseCapture: {e}");
+      }
       push_event(RawEvent::Button { pressed: false });
       LRESULT(0)
     }
@@ -394,6 +430,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
       } else {
         // unhandled key: let the system act on it (alt+f4 etc.), which
         // is why WM_SYSKEYDOWN must reach DefWindowProc
+        // SAFETY: forwards this message's own arguments unchanged
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
       }
     }
@@ -402,17 +439,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         push_event(RawEvent::Modifiers(current_modifiers()));
         LRESULT(0)
       } else {
+        // SAFETY: forwards this message's own arguments unchanged
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
       }
     }
     WM_PAINT => {
+      // SAFETY: as in WM_MOUSEMOVE
       let window = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as usize;
       // we paint via wgpu, so just clear the invalid region and ask the
-      // loop to re-render this window
+      // loop to re-render this window. ValidateRect fails only for an
+      // invalid hwnd, and this one is the message's own
+      // SAFETY: hwnd is the window this message is for
       let _ = unsafe { ValidateRect(Some(hwnd), None) };
       push_event(RawEvent::Redraw(window));
       LRESULT(0)
     }
+    // SAFETY: forwards this message's own arguments unchanged
     _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
   }
 }
@@ -455,5 +497,6 @@ fn current_modifiers() -> Modifiers {
 
 /// true if the virtual key's high-order bit is set (currently pressed)
 fn key_down(vk: VIRTUAL_KEY) -> bool {
+  // SAFETY: no preconditions, any virtual-key code is accepted
   (unsafe { GetKeyState(vk.0 as i32) } as u16 & 0x8000) != 0
 }
