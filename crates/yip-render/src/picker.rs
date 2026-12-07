@@ -1,10 +1,10 @@
 //! interactive region picker
 //!
-//! backend-neutral state and input handling live in `state`, `app`, `geom`,
-//! `input` and `toplevels`, and the GPU drawing in `render`. per-platform glue
-//! (windowing, event loop, native input) lives in `wayland` and `windows`. the GPU stitch the picker hands its
-//! selection to lives in [`crate::stitch`], shared with the non-picker
-//! capture paths
+//! backend-neutral state and input handling live in `state`, `app`, `geom`, `input` and
+//! `toplevels`. `render` derives each frame's uniforms and tooltip and draws them on the GPU.
+//! per-platform glue (windowing, event loop, native input) lives in `wayland` and `windows`. the
+//! GPU stitch the picker hands its selection to lives in [`crate::stitch`], shared with the
+//! non-picker capture paths
 
 use anyhow::{Result, bail};
 

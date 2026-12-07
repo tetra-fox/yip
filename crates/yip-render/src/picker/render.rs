@@ -4,12 +4,12 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::Prewarmed;
-use yip_capture::OutputCapture;
+use yip_capture::{OutputCapture, Rect};
 
 use super::app::mark_window_dirty;
-use super::geom::Modifiers;
-use super::state::{DEFAULT_MAGNIFIER_VIEWPORT, PickerMode, PickerState};
-use crate::stitch::{StitchResources, upload_screenshots};
+use super::geom::{Modifiers, local_uv_for_selection};
+use super::state::{DEFAULT_MAGNIFIER_VIEWPORT, MAGNIFIER_REGION_PAD, PickerMode, PickerState};
+use crate::stitch::{StitchResources, intended_output, upload_screenshots};
 
 /// backend-supplied raw handles for one picker window
 ///
@@ -25,26 +25,26 @@ pub(crate) struct BackendSurface {
 pub(crate) struct WindowState {
   pub(crate) surface: wgpu::Surface<'static>,
   pub(crate) config: wgpu::SurfaceConfiguration,
-  pub(super) bind_group: wgpu::BindGroup,
-  pub(super) uniform_buffer: wgpu::Buffer,
+  bind_group: wgpu::BindGroup,
+  uniform_buffer: wgpu::Buffer,
   pub(super) placement_index: usize,
-  pub(super) last_uniforms: Option<Uniforms>,
+  last_uniforms: Option<Uniforms>,
   /// the picker state changed since `last_uniforms` was computed
   pub(super) stale: bool,
-  pub(super) tooltip: TooltipTexture,
+  tooltip: TooltipTexture,
 }
 
 /// the tooltip as drawn on the CPU, uploaded for the shader to blend
 ///
 /// redrawn and uploaded only when its text or scale changes. the texture
 /// only grows. the drawn part sits in its top-left corner
-pub(super) struct TooltipTexture {
+struct TooltipTexture {
   texture: wgpu::Texture,
-  pub(super) bind_group: wgpu::BindGroup,
+  bind_group: wgpu::BindGroup,
   /// the lines and scale of the drawn tooltip
   drawn: Option<(Vec<String>, f32)>,
   /// the drawn part's size in physical px
-  pub(super) size: (u32, u32),
+  size: (u32, u32),
 }
 
 impl TooltipTexture {
@@ -83,7 +83,7 @@ impl TooltipTexture {
   /// draws `lines` at `scale` and uploads them, unless they're already up
   ///
   /// returns the tooltip's size in physical px
-  pub(super) fn update(
+  fn update(
     &mut self,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -139,7 +139,7 @@ impl TooltipTexture {
 }
 
 /// 1.0 / the surface's physical size, the `pixel_size` uniform
-pub(super) fn surface_pixel_size(config: &wgpu::SurfaceConfiguration) -> [f32; 2] {
+fn surface_pixel_size(config: &wgpu::SurfaceConfiguration) -> [f32; 2] {
   [
     1.0 / config.width.max(1) as f32,
     1.0 / config.height.max(1) as f32,
@@ -148,47 +148,47 @@ pub(super) fn surface_pixel_size(config: &wgpu::SurfaceConfiguration) -> [f32; 2
 
 #[repr(C)]
 #[derive(Copy, Clone, PartialEq, Pod, Zeroable)]
-pub(super) struct Uniforms {
-  pub(super) selection_min: [f32; 2],
-  pub(super) selection_max: [f32; 2],
-  pub(super) has_selection: u32,
+struct Uniforms {
+  selection_min: [f32; 2],
+  selection_max: [f32; 2],
+  has_selection: u32,
   // which rect edges are real selection edges, not clipped at this
   // monitor's boundary: bit 0 = left, 1 = right, 2 = top, 3 = bottom
-  pub(super) edges: u32,
+  edges: u32,
   // 1.0 / window physical size, for a true 1-pixel border and for
   // converting tooltip dims between window-pixel and UV in the shader
-  pub(super) pixel_size: [f32; 2],
+  pixel_size: [f32; 2],
   // the tooltip texture's drawn part near the cursor, origin + size in UV
   // (0..1). visible=0 skips it
-  pub(super) tooltip_origin: [f32; 2],
-  pub(super) tooltip_size: [f32; 2],
-  pub(super) tooltip_visible: u32,
+  tooltip_origin: [f32; 2],
+  tooltip_size: [f32; 2],
+  tooltip_visible: u32,
   // magnifier: nearest-neighbor zoom around the cursor. 1 only on the
   // window under the cursor, else 0 and the shader skips it
-  pub(super) magnifier_visible: u32,
+  magnifier_visible: u32,
   // source square side in source pixels (9 -> 9x9). scroll-wheel adjusts
   // it. the CPU clamps the range
-  pub(super) magnifier_viewport_pixels: u32,
+  magnifier_viewport_pixels: u32,
   // magnifier_origin is a vec2, 8-byte aligned in WGSL
-  pub(super) _pad: u32,
+  _pad: u32,
   // box position on screen in window UV (top-left, then size)
-  pub(super) magnifier_origin: [f32; 2],
-  pub(super) magnifier_size: [f32; 2],
+  magnifier_origin: [f32; 2],
+  magnifier_size: [f32; 2],
   // cursor in screenshot-texture pixel coords. the shader floors it to
   // the center texel and offsets per cell
-  pub(super) magnifier_cursor_px: [f32; 2],
+  magnifier_cursor_px: [f32; 2],
   // 1 = frozen capture base, 0 = live desktop base
-  pub(super) freeze: u32,
+  freeze: u32,
   // whole-overlay fade-in 0..1 on Windows, 1.0 elsewhere
-  pub(super) fade: f32,
+  fade: f32,
   // palette colors as linear rgb + straight alpha. vec4s, which the fields
   // above leave 16-byte aligned
-  pub(super) border_color: [f32; 4],
-  pub(super) dim_color: [f32; 4],
+  border_color: [f32; 4],
+  dim_color: [f32; 4],
 }
 
 impl Uniforms {
-  pub(super) fn empty(pixel_size: [f32; 2], freeze: bool) -> Self {
+  fn empty(pixel_size: [f32; 2], freeze: bool) -> Self {
     let border_color = crate::ui::palette::WHITE.to_linear();
     let dim_color = crate::ui::palette::DIM.to_linear();
     Self {
@@ -214,6 +214,230 @@ impl Uniforms {
       dim_color,
     }
   }
+}
+
+/// recomputes the stale windows' uniforms and marks the changed ones dirty
+///
+/// the backends call it right before rendering. `ready` says whether a window
+/// can take a frame now. one that can't stays stale for a later call
+pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) -> bool) {
+  if !state
+    .windows
+    .iter()
+    .enumerate()
+    .any(|(i, w)| w.stale && ready(i))
+  {
+    return;
+  }
+  let sel_rect = state.animated_rect();
+  let cursor_vd = state.cursor_vd;
+  let magnifier_viewport = state.magnifier_viewport_pixels;
+  let fade = state.fade_value();
+  for (i, win) in state.windows.iter_mut().enumerate() {
+    if !win.stale || !ready(i) {
+      continue;
+    }
+    win.stale = false;
+    let pixel_size = surface_pixel_size(&win.config);
+    let placement = &state.placements[win.placement_index];
+    let sel = sel_rect.and_then(|r| local_uv_for_selection(r, placement));
+
+    let mut uniforms = Uniforms::empty(pixel_size, state.freeze);
+    uniforms.fade = fade;
+    if let Some(sel) = sel {
+      uniforms.selection_min = sel.min_uv.into();
+      uniforms.selection_max = sel.max_uv.into();
+      uniforms.has_selection = 1;
+      uniforms.edges = sel.edges_mask;
+    }
+    if let Some(cv) = cursor_vd
+      && state.hud_visible
+    {
+      // live magnifier: the tooltip and box must clear the capture
+      // region around the cursor, or they'd be captured into their
+      // own zoom. frozen picker keeps the tight default
+      let chrome_clear = if state.live_mag {
+        (state.magnifier_viewport_pixels / 2 + MAGNIFIER_REGION_PAD + 4) as f32
+      } else {
+        0.0
+      };
+      if let Some(lines) = tooltip_lines(
+        cv,
+        sel_rect,
+        placement,
+        &state.placements,
+        state.tooltip_space,
+      ) {
+        let scale = placement.physical_per_logical().0 as f32;
+        let size = win.tooltip.update(
+          &state.device,
+          &state.queue,
+          &state.tooltip_layout,
+          &lines,
+          scale,
+        );
+        place_tooltip(&mut uniforms, size, cv, placement, pixel_size, chrome_clear);
+      }
+      if state.freeze || state.live_mag {
+        fill_magnifier(
+          &mut uniforms,
+          cv,
+          placement,
+          pixel_size,
+          magnifier_viewport,
+          chrome_clear,
+        );
+      }
+    }
+    if win.last_uniforms == Some(uniforms) {
+      continue;
+    }
+    win.last_uniforms = Some(uniforms);
+    state
+      .queue
+      .write_buffer(&win.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
+    mark_window_dirty(&mut state.dirty, i);
+  }
+}
+
+/// returns the tooltip's text lines, `None` when the cursor is elsewhere
+///
+/// the tooltip shows on the monitor whose logical rect contains the cursor
+fn tooltip_lines(
+  cursor_vd: (f64, f64),
+  sel: Option<Rect>,
+  placement: &OutputCapture,
+  all_placements: &[OutputCapture],
+  tooltip_space: yip_capture::CoordinateSpace,
+) -> Option<Vec<String>> {
+  if !placement.logical_rect().contains(cursor_vd) {
+    return None;
+  }
+
+  // the readout is in `tooltip_space`. internal math stays logical, and
+  // physical multiplies by scale. line 1 is the cursor. line 2, shown whenever
+  // a rect is, is the selection size, at the stitch's scale so it matches
+  // what gpu_stitch writes. a rect over no monitor stitches nothing, so it
+  // reads in -R units
+  let global_scale = OutputCapture::global_scale(all_placements);
+  let coord_scale = match tooltip_space {
+    yip_capture::CoordinateSpace::Logical => 1.0,
+    yip_capture::CoordinateSpace::Physical => global_scale,
+  };
+  let mut lines = vec![format!(
+    "{}, {}",
+    (cursor_vd.0 * coord_scale).round() as i64,
+    (cursor_vd.1 * coord_scale).round() as i64,
+  )];
+  lines.extend(sel.map(|sel| {
+    let size_scale = match tooltip_space {
+      yip_capture::CoordinateSpace::Logical => 1.0,
+      yip_capture::CoordinateSpace::Physical => {
+        intended_output(all_placements, sel).map_or(global_scale, |plan| plan.max_scale)
+      }
+    };
+    let w = (sel.width() * size_scale).round() as i64;
+    let h = (sel.height() * size_scale).round() as i64;
+    format!("{w} x {h}")
+  }));
+  Some(lines)
+}
+
+/// places a tooltip of `size` physical px beside the cursor
+///
+/// the cursor is over `placement`
+fn place_tooltip(
+  uniforms: &mut Uniforms,
+  size: (u32, u32),
+  cursor_vd: (f64, f64),
+  placement: &OutputCapture,
+  pixel_size: [f32; 2],
+  chrome_clear_px: f32,
+) {
+  let mon = placement.logical_rect();
+  let rel_x = cursor_vd.0 - mon.min_x;
+  let rel_y = cursor_vd.1 - mon.min_y;
+  let (tw_px, th_px) = (size.0 as f32, size.1 as f32);
+
+  let win_w_px = 1.0 / pixel_size[0];
+  let win_h_px = 1.0 / pixel_size[1];
+  let cursor_px_x = (rel_x / mon.width()) as f32 * win_w_px;
+  let cursor_px_y = (rel_y / mon.height()) as f32 * win_h_px;
+
+  let display_scale = placement.physical_per_logical().0 as f32;
+  let offset = (8.0 * display_scale).max(chrome_clear_px);
+  // a whole-pixel origin puts each tooltip texel on one screen pixel
+  let origin_x = (cursor_px_x + offset)
+    .clamp(0.0, (win_w_px - tw_px).max(0.0))
+    .round();
+  let origin_y = (cursor_px_y + offset)
+    .clamp(0.0, (win_h_px - th_px).max(0.0))
+    .round();
+
+  uniforms.tooltip_origin = [origin_x / win_w_px, origin_y / win_h_px];
+  uniforms.tooltip_size = [tw_px / win_w_px, th_px / win_h_px];
+  uniforms.tooltip_visible = 1;
+}
+
+/// fills the magnifier fields on `uniforms`
+///
+/// only when the cursor is over this monitor. the on-screen footprint stays
+/// roughly constant across viewport sizes, so cell size shrinks/grows with
+/// the source rect
+fn fill_magnifier(
+  uniforms: &mut Uniforms,
+  cursor_vd: (f64, f64),
+  placement: &OutputCapture,
+  pixel_size: [f32; 2],
+  viewport_pixels: u32,
+  chrome_clear_px: f32,
+) {
+  let mon = placement.logical_rect();
+  if !mon.contains(cursor_vd) {
+    return;
+  }
+  let rel_x = cursor_vd.0 - mon.min_x;
+  let rel_y = cursor_vd.1 - mon.min_y;
+
+  // cursor in screenshot-texture (physical) pixel coords
+  let (px_per_lx, py_per_ly) = placement.physical_per_logical();
+  let cursor_phys_x = (rel_x * px_per_lx) as f32;
+  let cursor_phys_y = (rel_y * py_per_ly) as f32;
+
+  // box size: target ~180 logical pixels per side, snapped so each
+  // source pixel maps to an integer number of screen pixels
+  let display_scale = px_per_lx as f32;
+  const TARGET_LOGICAL: f32 = 180.0;
+  let cell_size = ((TARGET_LOGICAL * display_scale) / viewport_pixels as f32)
+    .round()
+    .max(1.0);
+  let mag_size_px = cell_size * viewport_pixels as f32;
+
+  let win_w_px = 1.0 / pixel_size[0];
+  let win_h_px = 1.0 / pixel_size[1];
+  let cursor_px_x = (rel_x / mon.width()) as f32 * win_w_px;
+  let cursor_px_y = (rel_y / mon.height()) as f32 * win_h_px;
+
+  let offset = (8.0 * display_scale).max(chrome_clear_px);
+  // prefer upper-right of the cursor. flip below when there's no room
+  // above. a partially-overlapping magnifier near the edge beats one
+  // shoved off-screen
+  let mut origin_y = cursor_px_y - offset - mag_size_px;
+  if origin_y < 0.0 {
+    origin_y = cursor_px_y + offset;
+  }
+  let origin_x = (cursor_px_x + offset)
+    .clamp(0.0, (win_w_px - mag_size_px).max(0.0))
+    .round();
+  let origin_y = origin_y
+    .clamp(0.0, (win_h_px - mag_size_px).max(0.0))
+    .round();
+
+  uniforms.magnifier_visible = 1;
+  uniforms.magnifier_viewport_pixels = viewport_pixels;
+  uniforms.magnifier_origin = [origin_x / win_w_px, origin_y / win_h_px];
+  uniforms.magnifier_size = [mag_size_px / win_w_px, mag_size_px / win_h_px];
+  uniforms.magnifier_cursor_px = [cursor_phys_x, cursor_phys_y];
 }
 
 pub(crate) const PICKER_SHADER: &str = include_str!("../shaders/picker.wgsl");

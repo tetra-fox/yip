@@ -51,12 +51,12 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 use crate::gpu::Prewarmed;
 use yip_capture::OutputCapture;
 
-use super::app::{
-  PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty, refresh_uniforms,
-};
+use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
 use super::geom::Modifiers;
 use super::input::{PickerInput, WheelSteps};
-use super::render::{BackendSurface, create_picker_state, reconfigure_surface, render_window};
+use super::render::{
+  BackendSurface, create_picker_state, reconfigure_surface, refresh_uniforms, render_window,
+};
 use super::state::{OsCursorWarp, PickerMode, PickerState};
 use magnifier::{MagCapture, request_mag_capture};
 use yip_capture::ToplevelInfo;

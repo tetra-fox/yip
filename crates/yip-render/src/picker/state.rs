@@ -22,13 +22,13 @@ const FADE_DURATION: Duration = Duration::from_millis(250);
 /// live only in a snap mode (window or display) while the rect is
 /// mid-flight. cleared once it settles
 pub(super) struct Tween {
-  pub(super) start: Rect,
-  pub(super) end: Rect,
-  pub(super) started: Instant,
+  start: Rect,
+  end: Rect,
+  started: Instant,
 }
 
 impl Tween {
-  pub(super) fn at(&self, now: Instant) -> Rect {
+  fn at(&self, now: Instant) -> Rect {
     let elapsed = now.duration_since(self.started);
     if elapsed >= TWEEN_DURATION {
       return self.end;
@@ -45,7 +45,7 @@ impl Tween {
     }
   }
 
-  pub(super) fn done(&self, now: Instant) -> bool {
+  fn done(&self, now: Instant) -> bool {
     now.duration_since(self.started) >= TWEEN_DURATION
   }
 }
@@ -305,6 +305,63 @@ impl PickerState {
     cursor: (f64, f64),
   ) -> Option<&crate::picker::toplevels::WindowRect> {
     self.toplevels.iter().find(|w| w.rect.contains(cursor))
+  }
+
+  /// the selection rect as shown, through the snap-mode tween
+  ///
+  /// in window and display mode it returns the eased rect, starting or
+  /// rebasing a tween as the target moves. in drag mode it passes
+  /// `current_rect` through and clears any leftover tween
+  pub(super) fn animated_rect(&mut self) -> Option<Rect> {
+    let target = self.current_rect();
+    if self.mode == PickerMode::Drag {
+      // clear any in-flight tween and reset last-shown, so re-entering a
+      // snap mode starts fresh on the first hovered rect
+      self.tween = None;
+      self.last_window_rect = None;
+      return target;
+    }
+    let Some(target) = target else {
+      self.tween = None;
+      self.last_window_rect = None;
+      return None;
+    };
+    let now = Instant::now();
+    let display = match self.tween.take() {
+      Some(t) if t.end == target => {
+        if t.done(now) {
+          target
+        } else {
+          let here = t.at(now);
+          self.tween = Some(t);
+          here
+        }
+      }
+      Some(t) => {
+        // target moved mid-flight. rebase from the currently-visible
+        // position so the rect doesn't jump
+        let from = t.at(now);
+        self.tween = Some(Tween {
+          start: from,
+          end: target,
+          started: now,
+        });
+        from
+      }
+      None => match self.last_window_rect {
+        Some(last) if last != target => {
+          self.tween = Some(Tween {
+            start: last,
+            end: target,
+            started: now,
+          });
+          last
+        }
+        _ => target,
+      },
+    };
+    self.last_window_rect = Some(display);
+    Some(display)
   }
 
   /// drops the picker UI state and keeps only what the stitch needs

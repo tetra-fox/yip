@@ -39,12 +39,13 @@ use windows::core::w;
 use crate::gpu::Prewarmed;
 use crate::picker::Picked;
 use crate::picker::app::{
-  PickerOutcome, handle_picker_input, invalidate, mark_window_dirty, refresh_uniforms, tick_tween,
+  PickerOutcome, handle_picker_input, invalidate, mark_window_dirty, tick_tween,
 };
 use crate::picker::geom::Modifiers;
 use crate::picker::input::{PickerButton, PickerInput, PickerKey, WheelSteps};
 use crate::picker::render::{
-  BackendSurface, PickerBase, create_picker_state, reconfigure_surface, render_window,
+  BackendSurface, PickerBase, create_picker_state, reconfigure_surface, refresh_uniforms,
+  render_window,
 };
 use crate::picker::state::{OsCursorWarp, PickerMode, PickerState};
 use yip_capture::{OutputCapture, ToplevelInfo};
