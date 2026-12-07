@@ -225,8 +225,8 @@ fn stop_fails_when_the_daemon_refuses() {
   use std::io::{Read, Write};
   use std::os::unix::net::UnixListener;
 
-  // a daemon from another build can't decode the stop and keeps running.
-  // stop has to report that, not exit 0 as if it stopped
+  // a daemon built before the layout header can't decode the stop, so it refuses and keeps
+  // running. stop then fails with the daemon's message
   let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("daemon-refuses-stop");
   // a socket left by an aborted run would fail the bind. none is fine too
   let _ = std::fs::remove_dir_all(&dir);
