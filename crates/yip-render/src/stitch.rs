@@ -23,6 +23,8 @@ use yip_capture::{OutputCapture, OutputSource, Picture};
 
 use crate::gpu::Prewarmed;
 
+/// WGSL source of the stitch shader
+///
 /// `pub(crate)` so `gpu::pipeline_cache_path` can hash it alongside the picker
 /// shader. the on-disk cache must invalidate when either shader's source changes
 pub(crate) const STITCH_SHADER: &str = include_str!("shaders/stitch.wgsl");
@@ -103,9 +105,10 @@ impl StitchUniforms {
     }
   }
 
-  /// a quad over `dst_clip` that shows `screen_rect` of a buffer with
-  /// `transform`, upright. `screen_rect` is (left, top, right, bottom) in
-  /// 0..1 of the image as it shows on screen
+  /// builds a quad over `dst_clip` that shows `screen_rect` of a buffer upright
+  ///
+  /// the buffer is turned by `transform`. `screen_rect` is (left, top, right,
+  /// bottom) in 0..1 of the image as it shows on screen
   #[cfg(target_os = "linux")]
   pub(crate) const fn transformed(
     transform: BufferTransform,
@@ -140,8 +143,9 @@ impl StitchUniforms {
 
 #[cfg(all(test, target_os = "linux"))]
 impl StitchUniforms {
-  /// the source uv the vertex shader interpolates to at `corner`, a point of
-  /// the quad in 0..1 from its top-left
+  /// returns the source uv the vertex shader interpolates to at `corner`
+  ///
+  /// `corner` is a point of the quad in 0..1 from its top-left
   pub(crate) fn sample_at(&self, corner: (f32, f32)) -> (f32, f32) {
     let (cx, cy) = if self.swap_axes != 0 {
       (corner.1, corner.0)
@@ -965,10 +969,10 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
     target[start..start + tile_h_usize * row_bytes]
       .copy_from_slice(&mapped[..tile_h_usize * src_stride]);
   } else {
-    // per-row scatter, rayon-parallel. the read side is the host-
-    // mapped staging buffer, often write-combined/uncached on the cpu,
-    // so single-thread reads are slow; splitting rows across cores
-    // lifts the read bandwidth
+    // per-row scatter, rayon-parallel. the read side is the host-mapped
+    // staging buffer, often write-combined/uncached on the cpu, so
+    // single-thread reads are slow. splitting rows across cores lifts the read
+    // bandwidth
     let dst_start = row_start * row_stride_bytes;
     let dst_end = dst_start + tile_h_usize * row_stride_bytes;
     let dst_sub = &mut target[dst_start..dst_end];

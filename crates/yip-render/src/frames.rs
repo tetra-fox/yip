@@ -57,8 +57,9 @@ pub struct FrameConverter {
   pipeline: wgpu::RenderPipeline,
   sampler: wgpu::Sampler,
   bind_group_layout: wgpu::BindGroupLayout,
-  /// the source transform this converter undoes. a frame with another one
-  /// needs a new converter
+  /// the source transform this converter undoes
+  ///
+  /// a frame with another one needs a new converter
   transform: BufferTransform,
   uniforms: wgpu::Buffer,
   target: wgpu::Texture,

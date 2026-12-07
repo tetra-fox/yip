@@ -131,8 +131,8 @@ pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
         force_fallback_adapter: false,
-        // limit bucketing is a browser fingerprinting mitigation;
-        // big stitch outputs want the adapter's real limits
+        // limit bucketing is a browser fingerprinting mitigation. big stitch
+        // outputs want the adapter's real limits
         apply_limit_buckets: false,
       })
       .await
