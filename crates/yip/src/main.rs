@@ -1,3 +1,5 @@
+use std::process::ExitCode;
+
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
@@ -108,16 +110,27 @@ fn emit_completions(shell: CompletionShell) {
   }
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
+  // one error format for every path, matching the daemon's responses
+  match run() {
+    Ok(code) => code,
+    Err(e) => {
+      eprintln!("{NAME}: {e:#}");
+      ExitCode::FAILURE
+    }
+  }
+}
+
+fn run() -> Result<ExitCode> {
   let top = TopCli::parse();
   if top.version {
     cli::print_version();
-    return Ok(());
+    return Ok(ExitCode::SUCCESS);
   }
   let Some(command) = top.command else {
     return screenshot(top.shot);
   };
-  match command {
+  let done = match command {
     #[cfg(feature = "rec")]
     Command::Rec(rec_cli) => {
       log::init(rec_cli.verbose);
@@ -162,7 +175,8 @@ fn main() -> Result<()> {
     }
     #[cfg(target_os = "linux")]
     Command::ClipboardServe => clipboard::serve(),
-  }
+  };
+  done.map(|()| ExitCode::SUCCESS)
 }
 
 /// what the one-shot holds once the capture is done
@@ -173,7 +187,7 @@ enum Finished {
   Buffered(yip_capture::Picture),
 }
 
-fn screenshot(mut cli: Cli) -> Result<()> {
+fn screenshot(mut cli: Cli) -> Result<ExitCode> {
   log::init(cli.verbose);
   // require an explicit destination. a pipe/redirect on stdout counts,
   // a TTY does not. avoids dumping binary bytes into the user's prompt
@@ -194,7 +208,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     && !ext.eq_ignore_ascii_case("png")
   {
     bail!(
-      "yip writes PNG (.{ext} would lie about its contents). \
+      "the output is PNG, so .{ext} would lie about its contents. \
              for another format, pipe: `yip -o - | magick - shot.{ext}`"
     );
   }
@@ -207,7 +221,8 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   // in-process capture
   #[cfg(any(unix, windows))]
   if let Some(code) = daemon::client::try_dispatch(&cli)? {
-    std::process::exit(code);
+    // the daemon sends 0 or 1. anything else still reports failure
+    return Ok(u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from));
   }
 
   #[cfg(yip_prof)]
@@ -288,7 +303,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   };
   // picker cancellation: exit 1, matching the daemon path
   let Some(finished) = finished else {
-    std::process::exit(1);
+    return Ok(ExitCode::FAILURE);
   };
   #[cfg(yip_prof)]
   let t_capture = std::time::Instant::now();
@@ -325,7 +340,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
     "{}",
     output_summary(width, height, dest.as_ref(), cli.clipboard)
   );
-  Ok(())
+  Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

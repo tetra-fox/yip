@@ -2,10 +2,11 @@
 //! built binary via `CARGO_BIN_EXE_yip` (cargo wires this env var up for
 //! integration tests) and asserts exit code + stderr/stdout.
 //!
-//! every case here fails in argument parsing, so none reaches the capture
-//! backend. a case that parses would capture the screen of whoever runs it,
-//! since `Command::output` pipes stdout and that counts as a destination.
-//! parse successes are asserted in main.rs with `TopCli::try_parse_from`.
+//! every case here fails in argument parsing or the output path checks, so
+//! none reaches the daemon or the capture backend. a case that gets further
+//! would capture the screen of whoever runs it, since `Command::output`
+//! pipes stdout and that counts as a destination. parse successes are
+//! asserted in main.rs with `TopCli::try_parse_from`.
 
 use std::process::Command;
 
@@ -91,6 +92,23 @@ fn rejects_display_picker_combined_with_explicit_region() {
     .expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
   assert!(!out.stderr.is_empty(), "expected stderr message");
+}
+
+#[test]
+fn errors_print_the_cause_chain_on_one_line() {
+  // the daemon formats its errors the same way, so a failure reads the
+  // same whether or not a daemon served the request
+  let out = yip()
+    .args(["-o", "snap-%!.png"])
+    .output()
+    .expect("spawn yip");
+  assert!(!out.status.success(), "expected non-zero exit");
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    stderr.starts_with("yip: expanding strftime") && stderr.contains("unrecognized specifier"),
+    "got: {stderr}"
+  );
+  assert_eq!(stderr.lines().count(), 1, "got: {stderr}");
 }
 
 #[test]

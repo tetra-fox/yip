@@ -43,11 +43,11 @@ impl DaemonApp {
     #[cfg(yip_prof)]
     let t1 = std::time::Instant::now();
     if let Err(e) = crate::plan::normalize(&mut cli, &outputs) {
-      return Response::err(e.to_string());
+      return Response::err(format!("{e:#}"));
     }
     let plan = match crate::plan::plan(&cli, &outputs) {
       Ok(p) => p,
-      Err(e) => return Response::err(e.to_string()),
+      Err(e) => return Response::err(format!("{e:#}")),
     };
     // the daemon always buffers: it encodes into the IPC stdout payload
     // (a Vec<u8>), so the streaming PNG sink would have nowhere to stream
@@ -74,7 +74,7 @@ impl DaemonApp {
         stdout: Vec::new(),
         stderr: String::new(),
       },
-      Err(e) => Response::err(e.to_string()),
+      Err(e) => Response::err(format!("{e:#}")),
     };
     #[cfg(yip_prof)]
     {
@@ -101,10 +101,10 @@ fn write_picture(
 ) -> Response {
   let mut stdout_bytes: Vec<u8> = Vec::new();
   if let Err(e) = write_outputs(picture, dest, compression, &mut stdout_bytes) {
-    return Response::err(e.to_string());
+    return Response::err(format!("{e:#}"));
   }
   if clipboard && let Err(e) = crate::clipboard::copy(picture) {
-    return Response::err(e.to_string());
+    return Response::err(format!("{e:#}"));
   }
   Response {
     exit_code: 0,
@@ -358,7 +358,7 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
   let msg: ClientMessage = match read_msg(&mut stream) {
     Ok(m) => m,
     Err(e) => {
-      return write_response(&mut stream, &Response::err(format!("read request: {e}")));
+      return write_response(&mut stream, &Response::err(format!("read request: {e:#}")));
     }
   };
   match msg {
