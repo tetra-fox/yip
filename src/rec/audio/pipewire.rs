@@ -93,10 +93,12 @@ fn capture_thread(
                 let n_bytes = data.chunk().size() as usize;
                 if let Some(bytes) = data.data() {
                     let n = (n_bytes / 4).min(bytes.len() / 4);
-                    let mut samples = Vec::with_capacity(n);
-                    for chunk in bytes[..n * 4].chunks_exact(4) {
-                        samples.push(f32::from_le_bytes(chunk.try_into().expect("4-byte chunk")));
-                    }
+                    let samples: Vec<f32> = bytes[..n * 4]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from_le_bytes(*c))
+                        .collect();
                     // send fails when the recording loop is gone; the
                     // stop signal is already on its way then
                     let _ = sender.send(samples);

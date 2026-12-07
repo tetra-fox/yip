@@ -185,7 +185,7 @@ fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
     rgba.par_chunks(CHUNK_PIXELS * 4)
         .zip(rgb.par_chunks_mut(CHUNK_PIXELS * 3))
         .for_each(|(src, dst)| {
-            for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+            for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<3>().0) {
                 d[0] = s[0];
                 d[1] = s[1];
                 d[2] = s[2];

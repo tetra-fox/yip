@@ -103,8 +103,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
                 state
                     .cursor_vd
                     .and_then(|c| state.window_mode_rect_and_id_at(c))
-                    .map(|(_, h)| h)
-                    .unwrap_or_default()
+                    .map_or_else(crate::capture::WindowHandles::default, |(_, h)| h)
             } else {
                 crate::capture::WindowHandles::default()
             };
@@ -310,8 +309,8 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
         let mut uniforms = Uniforms::empty(pixel_size, state.freeze);
         uniforms.fade = fade;
         if let Some(sel) = sel {
-            uniforms.selection_min = [sel.min_uv.0, sel.min_uv.1];
-            uniforms.selection_max = [sel.max_uv.0, sel.max_uv.1];
+            uniforms.selection_min = sel.min_uv.into();
+            uniforms.selection_max = sel.max_uv.into();
             uniforms.has_selection = 1;
             uniforms.edges = sel.edges_mask;
         }

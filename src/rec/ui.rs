@@ -1018,8 +1018,8 @@ fn lerp_color(a: u32, b: u32, t: f32) -> u32 {
 }
 
 fn fill(canvas: &mut [u8], color: u32) {
-    for px in canvas.chunks_exact_mut(4) {
-        px.copy_from_slice(&color.to_le_bytes());
+    for px in canvas.as_chunks_mut::<4>().0 {
+        *px = color.to_le_bytes();
     }
 }
 
@@ -1032,8 +1032,8 @@ fn fill_rect(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32, w: u32, h: u32, c
         let Some(slice) = canvas.get_mut(start..end) else {
             continue;
         };
-        for px in slice.chunks_exact_mut(4) {
-            px.copy_from_slice(&bytes);
+        for px in slice.as_chunks_mut::<4>().0 {
+            *px = bytes;
         }
     }
 }

@@ -208,8 +208,10 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
             }
             ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers } => {
                 let mods: Vec<u64> = modifiers
-                    .chunks_exact(8)
-                    .map(|c| u64::from_ne_bytes(c.try_into().unwrap()))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|c| u64::from_ne_bytes(*c))
                     .collect();
                 s.dmabuf_formats.push((format, mods));
             }
