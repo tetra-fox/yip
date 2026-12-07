@@ -2,8 +2,8 @@
 //!
 //! a `wlr-layer-shell` OVERLAY surface per output keeps tiling compositors
 //! from laying it out. built on sctk, with `wp_fractional_scale_v1`,
-//! `wp_viewporter`, wlr-virtual-pointer and wlr-screencopy bound by hand
-//! since sctk has no modules for them. each `run` opens a `wl_display`
+//! `wp_viewporter`, wlr-virtual-pointer, KWin fake input and wlr-screencopy
+//! bound by hand since sctk has no modules for them. each `run` opens a `wl_display`
 //! connection separate from the daemon's capture connection, for clean
 //! teardown
 
