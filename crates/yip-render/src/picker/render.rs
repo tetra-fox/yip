@@ -333,13 +333,12 @@ pub(crate) struct WindowState {
   pub(super) last_uniforms: Option<Uniforms>,
 }
 
-impl WindowState {
-  pub(super) fn pixel_size(&self) -> [f32; 2] {
-    [
-      1.0 / self.config.width.max(1) as f32,
-      1.0 / self.config.height.max(1) as f32,
-    ]
-  }
+/// 1.0 / the surface's physical size, the `pixel_size` uniform
+pub(super) fn surface_pixel_size(config: &wgpu::SurfaceConfiguration) -> [f32; 2] {
+  [
+    1.0 / config.width.max(1) as f32,
+    1.0 / config.height.max(1) as f32,
+  ]
 }
 
 #[repr(C)]
@@ -682,7 +681,7 @@ pub(crate) fn create_picker_state(
       desired_maximum_frame_latency: 1,
     };
     surface.configure(&device, &config);
-    let pixel_size = [1.0 / config.width as f32, 1.0 / config.height as f32];
+    let pixel_size = surface_pixel_size(&config);
 
     let texture_view = &screenshot_views[placement_index];
 

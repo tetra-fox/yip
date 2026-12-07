@@ -4,7 +4,7 @@ use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
 use super::render::{
   Corners, DragClamp, MAGNIFIER_REGION_PAD, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT,
-  PickerMode, PickerState, Tween, Uniforms,
+  PickerMode, PickerState, Tween, Uniforms, surface_pixel_size,
 };
 use crate::stitch::{ensure_alloc_fits, intended_output};
 
@@ -306,7 +306,7 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
   let fade = state.fade_value();
   for i in 0..state.windows.len() {
     let win = &mut state.windows[i];
-    let pixel_size = win.pixel_size();
+    let pixel_size = surface_pixel_size(&win.config);
     let placement = &state.placements[win.placement_index];
     let sel = corners.and_then(|(a, b)| local_uv_for_selection(a, b, placement));
 
@@ -431,7 +431,7 @@ fn fill_tooltip(
   // raw value scales by the display's physical/logical ratio (then
   // rounds) so apparent size holds across HiDPI panels
   const BASE_LOGICAL: f32 = 1.5;
-  let display_scale = (placement.physical_size.0 as f32) / (placement.logical_size.0 as f32);
+  let display_scale = placement.physical_per_logical().0 as f32;
   let font_scale = (BASE_LOGICAL * display_scale).round().max(1.0);
   let glyph_w = 5.0 * font_scale;
   let glyph_h = 7.0 * font_scale;
@@ -497,7 +497,7 @@ fn fill_magnifier(
 
   // box size: target ~180 logical pixels per side, snapped so each
   // source pixel maps to an integer number of screen pixels
-  let display_scale = (placement.physical_size.0 as f32) / (placement.logical_size.0 as f32);
+  let display_scale = px_per_lx as f32;
   const TARGET_LOGICAL: f32 = 180.0;
   let cell_size = ((TARGET_LOGICAL * display_scale) / viewport_pixels as f32)
     .round()
