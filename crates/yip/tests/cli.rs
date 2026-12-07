@@ -2,8 +2,10 @@
 //! built binary via `CARGO_BIN_EXE_yip` (cargo wires this env var up for
 //! integration tests) and asserts exit code + stderr/stdout.
 //!
-//! only covers paths that fire before capture-backend init -- everything
-//! beyond that needs a wayland compositor and is out of scope for CI.
+//! every case here fails in argument parsing, so none reaches the capture
+//! backend. a case that parses would capture the screen of whoever runs it,
+//! since `Command::output` pipes stdout and that counts as a destination.
+//! parse successes are asserted in main.rs with `TopCli::try_parse_from`.
 
 use std::process::Command;
 
@@ -89,38 +91,6 @@ fn rejects_display_picker_combined_with_explicit_region() {
     .expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
   assert!(!out.stderr.is_empty(), "expected stderr message");
-}
-
-#[test]
-fn list_displays_is_exclusive_with_other_args() {
-  // --list-displays is exclusive: clap rejects combos at parse
-  // time. the actual listing path needs a wayland compositor so we
-  // can't run it end-to-end in CI, but the conflict check fires
-  // before any backend init
-  let out = yip()
-    .args(["--list-displays", "-o", "foo.png"])
-    .output()
-    .expect("spawn yip");
-  assert!(!out.status.success(), "expected non-zero exit");
-  assert!(!out.stderr.is_empty(), "expected stderr message");
-}
-
-#[test]
-fn d_accepts_name_form() {
-  // `-d <name>` parses as a DisplaySelector::Name. the error we
-  // hit here is the "no destination at TTY" guard, which fires
-  // AFTER CLI parsing -- proves the name parsed cleanly through
-  // clap's validation. (we can't test the actual lookup without a
-  // wayland compositor)
-  let out = yip().args(["-d", "DP-1"]).output().expect("spawn yip");
-  let stderr = String::from_utf8_lossy(&out.stderr);
-  // either the destination guard fires (TTY with no -o/-c) or the
-  // wayland connect path errors before display lookup. either way,
-  // we should NOT see a clap parse error
-  assert!(
-    !stderr.contains("invalid value"),
-    "clap rejected the name form: {stderr}"
-  );
 }
 
 #[test]

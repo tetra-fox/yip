@@ -330,6 +330,21 @@ mod tests {
   }
 
   #[test]
+  fn d_accepts_name_form() {
+    let top = parse(&["-d", "DP-1"]).unwrap();
+    assert!(matches!(
+      top.shot.display,
+      Some(yip_capture::DisplaySelector::Name(ref n)) if n == "DP-1"
+    ));
+  }
+
+  #[test]
+  fn screenshot_flags_conflict_with_subcommands() {
+    // otherwise `yip -o shot.png displays` lists displays and drops -o
+    assert!(parse(&["-o", "shot.png", "displays"]).is_err());
+  }
+
+  #[test]
   fn version_flag_parses() {
     assert!(parse(&["--version"]).unwrap().version);
     assert!(parse(&["-V"]).unwrap().version);
