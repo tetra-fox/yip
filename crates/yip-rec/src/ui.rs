@@ -653,8 +653,9 @@ struct UiState {
 
   /// last drawn (phase, animation step), to skip no-op redraws
   drawn: (u8, u32),
-  /// chrome pixels to blank on the next draw (the window-follow ring
-  /// and panel moved away from here)
+  /// chrome pixels to blank on the next draw
+  ///
+  /// the window-follow ring and panel moved away from here
   clear_rects: Vec<Rect>,
   /// the input region no longer matches the panel position
   input_region_stale: bool,
@@ -758,8 +759,10 @@ impl UiState {
   }
 }
 
-/// the redraw cadence: the elapsed readout at 0.1s precision and the
-/// countdown ring animation both step at it
+/// the redraw cadence
+///
+/// the elapsed readout at 0.1s precision and the countdown ring animation
+/// both step at it
 const TICK: Duration = Duration::from_millis(100);
 /// how long the compositor gets to configure the first surface
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1215,8 +1218,9 @@ fn fill_rect(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32, w: u32, h: u32, c
   }
 }
 
-/// paints physical-pixel shapes into a buffer, routing coordinates
-/// through the buffer ratio (1.0 on the viewport path)
+/// paints physical-pixel shapes into a buffer
+///
+/// coordinates go through the buffer ratio (1.0 on the viewport path)
 struct Painter<'a> {
   canvas: &'a mut [u8],
   width: u32,

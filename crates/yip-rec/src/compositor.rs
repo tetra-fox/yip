@@ -1,13 +1,14 @@
-//! compositor introspection that no wayland protocol covers: which output
-//! the user is on, where a window is. compositors that expose an ipc for
-//! these get an impl, and callers treat `None` or an `Err` as "this
-//! compositor doesn't say", degrading to their documented fallbacks
-//! (--fullscreen errors toward -d, the recording chrome stays where the
-//! window was picked).
+//! compositor introspection that no wayland protocol covers
 //!
-//! today: hyprland, found by its env var, and KWin, found by its D-Bus
-//! service. both answer window geometry. the windows port answers both
-//! from win32 in its own backend rather than through this detection
+//! which output the user is on and where a window is. compositors that
+//! expose an ipc for these get an impl, and callers treat `None` or an `Err`
+//! as "this compositor doesn't say", degrading to their documented fallbacks
+//! (--fullscreen errors toward -d, the recording chrome stays where the
+//! window was picked)
+//!
+//! implemented for hyprland, found by its env var, and KWin, found by its
+//! D-Bus service. both answer window geometry. the windows port answers both
+//! from win32 in its own backend instead of through this detection
 
 use std::collections::HashMap;
 
