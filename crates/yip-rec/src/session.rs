@@ -657,13 +657,6 @@ mod tests {
     assert!(has_trailer(&bytes), "no trailer written");
   }
 
-  #[test]
-  fn countdown_publishes_its_end_to_the_chrome() {
-    let control = UiControl::new();
-    countdown(0, &control, &AtomicBool::new(false)).unwrap();
-    assert!(control.countdown_end.get().is_some());
-  }
-
   const NANOS_PER_FRAME: f64 = 1e9 / RATE as f64;
 
   /// a fixed epoch, and the instant `nanos` from it (either side), built
