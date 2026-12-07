@@ -55,30 +55,38 @@ pub struct Picture {
   pub height: u32,
 }
 
-/// backend-neutral output metadata in compositor logical (VD) pixels
+/// backend-neutral output metadata
+///
+/// placement is in compositor logical pixels, the mode size in physical
+/// pixels
 #[derive(Clone, Debug)]
 pub struct OutputInfo {
-  /// stable per-session opaque id. (Wayland: `wl_registry` global_name.
-  /// Windows: `HMONITOR` cast.) don't compare across backends or persist
+  /// opaque id, stable for the session
+  ///
+  /// the `wl_registry` global name on wayland, the `HMONITOR` on windows.
+  /// not comparable across backends or sessions
   pub id: u64,
   pub name: Option<String>,
   pub logical_x: i32,
   pub logical_y: i32,
   pub logical_width: i32,
   pub logical_height: i32,
-  /// panel mode dimensions in physical pixels. zero when the backend
-  /// advertised no current mode; treat as scale-unknown and skip
-  /// scale-dependent optimizations
+  /// mode width in physical pixels
+  ///
+  /// zero when the backend reports no current mode. the scale is then
+  /// unknown, so scale-dependent optimizations don't apply
   pub physical_width: u32,
+  /// mode height in physical pixels
+  ///
+  /// zero when the backend reports no current mode
   pub physical_height: u32,
 }
 
 impl OutputInfo {
-  /// this output's bounds projected into the physical max-scale space,
-  /// `(x, y, w, h)`. `scale` is the desktop's global physical/logical
-  /// ratio. the planner works in this space (`-R` units, the PNG's
-  /// pixels), so both the single-output fast-path check and the
-  /// region-intersection filter derive each output's footprint here
+  /// returns `(x, y, w, h)` in the physical max-scale space
+  ///
+  /// `scale` is the desktop's global physical/logical ratio. the physical
+  /// max-scale space is the unit of `-R` and of the saved PNG's pixels
   pub fn physical_bounds(&self, scale: f64) -> (f64, f64, f64, f64) {
     (
       self.logical_x as f64 * scale,
@@ -88,9 +96,10 @@ impl OutputInfo {
     )
   }
 
-  /// whether the global logical point `(x, y)` lies on this output. the
-  /// right and bottom edges are exclusive, so a point on the seam between
-  /// two side-by-side outputs belongs to one of them
+  /// returns whether the global logical point `(x, y)` lies on this output
+  ///
+  /// the right and bottom edges are exclusive, so a point on a seam belongs
+  /// to the output that starts there
   pub fn contains_logical(&self, x: f64, y: f64) -> bool {
     x >= f64::from(self.logical_x)
       && x < f64::from(self.logical_x + self.logical_width)
@@ -99,13 +108,13 @@ impl OutputInfo {
   }
 }
 
-/// render `outputs` as a table to `writer`, for `yip displays`.
-/// columns: index, name, logical position, logical size, scale
-/// (physical/logical).
+/// writes `outputs` to `writer` as a table, one row per output
 ///
-/// `aligned` false: tab-separated (cut/awk-friendly for pipes). true:
-/// space-padded to the widest cell per column (readable on a tty). the
-/// caller decides based on whether stdout is a terminal
+/// columns: index, name, logical position, logical size, scale
+/// (physical/logical)
+///
+/// `aligned` pads each column to its widest cell for a terminal. otherwise
+/// cells are tab-separated for pipes
 pub fn write_display_list<W: std::io::Write>(
   writer: &mut W,
   outputs: &[OutputInfo],
@@ -137,7 +146,6 @@ pub fn write_display_list<W: std::io::Write>(
         *w = (*w).max(cell.len());
       }
     }
-    // trailing column unpadded so there's no rightward whitespace
     write_row(writer, &headers, &widths)?;
     for row in &rows {
       let cells: [&str; 5] = std::array::from_fn(|i| row[i].as_str());
@@ -157,8 +165,7 @@ fn write_row<W: std::io::Write>(
   cells: &[&str; 5],
   widths: &[usize; 5],
 ) -> std::io::Result<()> {
-  // pad every column but the last; the trailing cell stays flush so there's
-  // no rightward whitespace
+  // the last cell stays unpadded so lines carry no trailing whitespace
   for (cell, width) in cells[..4].iter().zip(&widths[..4]) {
     write!(writer, "{cell:<width$}  ")?;
   }
