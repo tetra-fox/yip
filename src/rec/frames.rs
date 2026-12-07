@@ -17,7 +17,6 @@ use anyhow::{Context as _, Result, anyhow};
 use wgpu::util::DeviceExt;
 
 use crate::capture::dmabuf::{DmabufHandle, import_to_wgpu};
-use crate::capture::wayland::stream::STREAM_BUFFERS;
 use crate::gpu::Prewarmed;
 use crate::stitch::{StitchUniforms, rgba8_texture};
 
@@ -38,9 +37,6 @@ pub struct FrameConverter {
   pipeline: wgpu::RenderPipeline,
   sampler: wgpu::Sampler,
   bind_group_layout: wgpu::BindGroupLayout,
-  /// import descriptions for the stream's buffers; each convert dups
-  /// the fd for its per-frame import
-  sources: [DmabufHandle; STREAM_BUFFERS],
   /// uniform buffers indexed by y_invert
   uniforms: [wgpu::Buffer; 2],
   target: wgpu::Texture,
@@ -60,31 +56,20 @@ pub struct FrameConverter {
 impl FrameConverter {
   /// `src_size` is the stream buffer's full dimensions; `crop` selects
   /// the sub-rect that becomes the output frame (`None` = whole buffer)
-  pub fn new(
-    warmed: &Prewarmed,
-    handles: [DmabufHandle; STREAM_BUFFERS],
-    src_size: (u32, u32),
-    crop: Option<Crop>,
-  ) -> Self {
-    Self::build(warmed, handles, src_size, crop, None)
+  pub fn new(warmed: &Prewarmed, src_size: (u32, u32), crop: Option<Crop>) -> Self {
+    Self::build(warmed, src_size, crop, None)
   }
 
   /// letterbox the whole source into a fixed `target`: used after a
   /// recorded window resizes, when the encoder's dimensions are
   /// locked but the buffer's changed. aspect is preserved; the bars
   /// are black
-  pub fn new_fit(
-    warmed: &Prewarmed,
-    handles: [DmabufHandle; STREAM_BUFFERS],
-    src_size: (u32, u32),
-    target: (u32, u32),
-  ) -> Self {
-    Self::build(warmed, handles, src_size, None, Some(target))
+  pub fn new_fit(warmed: &Prewarmed, src_size: (u32, u32), target: (u32, u32)) -> Self {
+    Self::build(warmed, src_size, None, Some(target))
   }
 
   fn build(
     warmed: &Prewarmed,
-    handles: [DmabufHandle; STREAM_BUFFERS],
     src_size: (u32, u32),
     crop: Option<Crop>,
     fit: Option<(u32, u32)>,
@@ -161,7 +146,6 @@ impl FrameConverter {
       pipeline: res.stitch_pipeline,
       sampler: res.stitch_sampler,
       bind_group_layout: res.bind_group_layout,
-      sources: handles,
       uniforms,
       target,
       staging,
@@ -173,18 +157,14 @@ impl FrameConverter {
     }
   }
 
-  /// render stream buffer `index` into the RGBA target and read it
-  /// back into `self.rgba`. synchronous: when this returns, the gpu is
-  /// done with the source buffer and it's safe to re-arm
-  pub fn convert(&mut self, index: usize, y_invert: bool) -> Result<()> {
+  /// render `frame`, a dmabuf of `src_size`, into the RGBA target and
+  /// read it back into `self.rgba`. synchronous: when this returns, the
+  /// gpu is done with the source buffer and its producer may reuse it
+  pub fn convert(&mut self, frame: DmabufHandle, y_invert: bool) -> Result<()> {
     // fresh import per frame; see the module doc for why once-only
     // import freezes on the first frame
-    let texture = import_to_wgpu(
-      &self.device,
-      self.sources[index].try_clone()?,
-      "rec-capture",
-    )
-    .with_context(|| format!("importing stream buffer {index}"))?;
+    let texture =
+      import_to_wgpu(&self.device, frame, "rec-capture").context("importing the frame's dmabuf")?;
     let src_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
       label: Some("rec-frame-bg"),

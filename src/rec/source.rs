@@ -33,7 +33,8 @@ pub use wayland::WaylandFrameSource;
 #[cfg(target_os = "linux")]
 mod wayland {
   use super::{FrameSource, Instant, Result};
-  use crate::capture::wayland::stream::{OutputStream, WaitOutcome};
+  use crate::capture::dmabuf::DmabufHandle;
+  use crate::capture::wayland::stream::{OutputStream, STREAM_BUFFERS, WaitOutcome};
   use crate::gpu::Prewarmed;
   use crate::rec::frames::FrameConverter;
 
@@ -47,6 +48,9 @@ mod wayland {
   /// loop above never notices
   pub struct WaylandFrameSource<'cap> {
     pub stream: OutputStream<'cap>,
+    /// import descriptions for the stream's buffer pair, in arm-index
+    /// order. each convert imports a dup of the ready one
+    pub handles: [DmabufHandle; STREAM_BUFFERS],
     pub conv: FrameConverter,
     pub warmed: &'cap Prewarmed,
     /// the encoder's fixed dimensions, the letterbox target after
@@ -59,12 +63,14 @@ mod wayland {
       match self.stream.wait_ready(deadline)? {
         WaitOutcome::Ready(i) => {
           self.stream.arm(1 - i)?;
-          self.conv.convert(i, self.stream.y_invert())?;
+          self
+            .conv
+            .convert(self.handles[i].try_clone()?, self.stream.y_invert())?;
           Ok(true)
         }
         WaitOutcome::Deadline => Ok(false),
         WaitOutcome::Resized => {
-          let handles = self.stream.renegotiate()?;
+          self.handles = self.stream.renegotiate()?;
           tracing::info!(
             width = self.stream.width,
             height = self.stream.height,
@@ -72,7 +78,6 @@ mod wayland {
           );
           let mut conv = FrameConverter::new_fit(
             self.warmed,
-            handles,
             (self.stream.width, self.stream.height),
             self.target,
           );

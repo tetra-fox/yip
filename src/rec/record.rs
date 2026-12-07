@@ -377,7 +377,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     .store(session::PHASE_RECORDING, Ordering::Release);
 
   let handles = stream.take_handles();
-  let conv = FrameConverter::new(&warmed, handles, (stream.width, stream.height), crop);
+  let conv = FrameConverter::new(&warmed, (stream.width, stream.height), crop);
   // capture starts after the countdown so no countdown-time audio
   // leaks in; from here both clocks (video ticks, audio samples)
   // count from the same start
@@ -397,6 +397,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
   };
   let mut source = WaylandFrameSource {
     stream,
+    handles,
     conv,
     warmed: &warmed,
     target: (width, height),
