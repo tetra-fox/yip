@@ -43,8 +43,10 @@ fn install_stop_handler() {
   }
 }
 
-/// which monitor to record, plus the sub-rect within it when the
-/// target is a rect (in whichever space the flag used)
+/// which monitor to record, and the sub-rect within it
+///
+/// the sub-rect is set when the target is a rect, in whichever space the
+/// flag used
 struct ResolvedTarget {
   output: OutputInfo,
   area: Area,
@@ -179,8 +181,9 @@ fn area_crop(
   Ok(Some(Crop { x, y, w, h }))
 }
 
-/// the video half of a recording: opened and sized before the countdown,
-/// started when it ends
+/// the video half of a recording
+///
+/// opened and sized before the countdown, started when it ends
 // one value per recording, moved a few times before it settles, so the
 // size gap costs nothing worth a box
 #[allow(clippy::large_enum_variant)]
@@ -266,13 +269,16 @@ impl<'cap> Video<'cap> {
   }
 }
 
-/// what the recording picker resolved to: a monitor sub-rect, or a
-/// window (space + click, same as image mode) recorded by its own feed
+/// what the recording picker resolved to
+///
+/// a monitor sub-rect, or a window (space + click, same as image mode)
+/// recorded by its own feed
 enum PickedArea {
   Region(OutputInfo, Crop),
-  /// the window's handle, which opens its feed and lets the panel follow
-  /// it, and its rect at pick time (physical, output-local), which places
-  /// the control panel
+  /// a window, recorded through its own feed
+  ///
+  /// the handle opens the feed and lets the panel follow it. the rect at
+  /// pick time (physical, output-local) places the control panel
   Window {
     handle: WindowHandle,
     output: OutputInfo,
@@ -347,7 +353,7 @@ fn pick_recording_area(
 pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let target = rec.target();
   // TODO(linux): default fps to the wayland output's refresh rate like the
-  // windows path does (DuplicationStream::refresh_hz); 60 until that's wired
+  // windows path does (DuplicationStream::refresh_hz). 60 until then
   let fps = rec.fps.unwrap_or(60);
   // fail fast on encoder availability before any capture setup or
   // countdown. the real open happens after the countdown, so a
