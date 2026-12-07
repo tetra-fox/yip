@@ -46,8 +46,9 @@ pub(super) fn setup(
     "compositor does not expose xdg-output-unstable-v1 (needed for accurate \
          logical layout under fractional scaling)",
   )?;
-  // optional. window-mode needs it and the ext toplevel source manager,
-  // without either it falls back to crop-from-desktop
+  // optional. with the ext toplevel source manager it gives hyprland
+  // windows an ext identifier, which their stills fall back to and their
+  // recording needs
   let toplevel_list: Option<ExtForeignToplevelListV1> = globals.bind(&qh, 1..=1, ()).ok();
   let output_path = bind_output_path(&globals, &qh, toplevel_list.is_some())?;
   // Hyprland-only, preferred when present (address-based capture has no

@@ -96,8 +96,9 @@ pub(super) enum OutputPath {
 pub(super) struct ExtCapture {
   pub(super) source_mgr: ExtOutputImageCaptureSourceManagerV1,
   pub(super) capture_mgr: ExtImageCopyCaptureManagerV1,
-  /// per-toplevel image-capture source manager. `None` -> toplevel-mode
-  /// capture is unavailable and the picker falls back to crop-from-desktop
+  /// per-toplevel image-capture source manager. `None` -> no ext path for
+  /// windows, so a hyprland window can't be recorded and its stills have
+  /// no fallback
   pub(super) toplevel_source_mgr: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
 }
 
