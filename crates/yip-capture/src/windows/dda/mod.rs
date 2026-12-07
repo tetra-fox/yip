@@ -263,6 +263,15 @@ impl Readback {
     }
   }
 
+  /// makes a readback whose frame is all zeros at `width`x`height`
+  /// until the first map
+  fn blank(device: ID3D11Device, context: ID3D11DeviceContext, width: u32, height: u32) -> Self {
+    Self {
+      rgba: vec![0; width as usize * height as usize * 4],
+      ..Self::new(device, context)
+    }
+  }
+
   /// copies `source` into the staging texture on the gpu
   ///
   /// makes the staging texture on the first copy, and again when `source`
@@ -340,7 +349,7 @@ impl Readback {
     Ok(rotated_size(desc.Width, desc.Height, rotation))
   }
 
-  /// returns the last mapped frame, empty before the first
+  /// returns the last mapped frame
   fn rgba(&self) -> &[u8] {
     &self.rgba
   }

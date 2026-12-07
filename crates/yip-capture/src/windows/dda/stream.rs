@@ -87,7 +87,7 @@ impl DuplicationStream {
       "duplication stream opened",
     );
     Ok(Self {
-      readback: Readback::new(device.clone(), context),
+      readback: Readback::blank(device.clone(), context, width, height),
       device,
       output,
       dupl: Some(dupl),
@@ -110,7 +110,7 @@ impl DuplicationStream {
 
   /// returns the newest converted frame as tightly packed rgba
   ///
-  /// empty until the first `next_frame` returns true
+  /// all zeros until the first `next_frame` returns true
   pub fn rgba(&self) -> &[u8] {
     self.readback.rgba()
   }
