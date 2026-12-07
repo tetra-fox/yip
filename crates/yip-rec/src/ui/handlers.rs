@@ -197,7 +197,7 @@ impl PointerHandler for UiState {
     };
     for ev in events {
       // events only arrive inside the input region (the panel).
-      // positions convert to the module's physical space
+      // positions convert to the chrome's physical space
       let phys = (ev.position.0 * scale, ev.position.1 * scale);
       tracing::trace!(kind = ?ev.kind, x = phys.0, y = phys.1, "chrome pointer event");
       match ev.kind {
