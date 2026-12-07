@@ -54,8 +54,6 @@ impl Bindings {
     state: &mut State,
     driver_modifiers: &dyn Fn(u32) -> Vec<u64>,
   ) -> Result<Option<Vec<DmabufCapture>>> {
-    // success drains this; fallback/error leaves the in-flight entries
-    // whose proxies the teardown below destroys
     let mut per_capture: Vec<PerDmabufCapture> = Vec::with_capacity(sessions.len());
     let result = self.dmabuf_capture_inner(
       linux_dmabuf,
@@ -87,8 +85,8 @@ impl Bindings {
   }
 
   /// `Ok(None)` = negotiation rejected the dmabuf attempt (caller falls
-  /// back to shm), `Err` = protocol-level failure. teardown is the
-  /// caller's job either way
+  /// back to shm), `Err` = protocol-level failure. the caller tears down
+  /// either way
   fn dmabuf_capture_inner(
     &self,
     linux_dmabuf: &ZwpLinuxDmabufV1,
@@ -278,7 +276,7 @@ impl Bindings {
 }
 
 /// one output's in-flight dmabuf capture, held in a caller-owned vec so
-/// `drive_dmabuf_capture` can destroy the proxies on fallback/error; the
+/// `drive_dmabuf_capture` can destroy the proxies on fallback or error. the
 /// success path drains it
 struct PerDmabufCapture {
   id: u32,
