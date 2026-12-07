@@ -32,27 +32,27 @@ pub(crate) mod windows;
 /// id set, the pipeline tries `Capturer::capture_toplevel(handles)` first
 /// and falls back to stitching the rect on failure
 pub(crate) struct Picked {
-    pub stitch: Stitch,
-    pub corner_a: (f64, f64),
-    pub corner_b: (f64, f64),
-    pub handles: WindowHandles,
+  pub stitch: Stitch,
+  pub corner_a: (f64, f64),
+  pub corner_b: (f64, f64),
+  pub handles: WindowHandles,
 }
 
 /// which sub-mode the picker opens in, from the `-i / -I / -D` flag.
 /// drag is the default region-pick; display starts in display-snap mode
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum InitialMode {
-    Region,
-    Display,
+  Region,
+  Display,
 }
 
 impl From<InitialMode> for PickerMode {
-    fn from(m: InitialMode) -> Self {
-        match m {
-            InitialMode::Region => Self::Drag,
-            InitialMode::Display => Self::Display,
-        }
+  fn from(m: InitialMode) -> Self {
+    match m {
+      InitialMode::Region => Self::Drag,
+      InitialMode::Display => Self::Display,
     }
+  }
 }
 
 /// live-desktop picker for recording: no captures, the desktop shows
@@ -60,31 +60,31 @@ impl From<InitialMode> for PickerMode {
 /// their geometry can't drift from what the screenshot path feeds the
 /// same machinery
 pub(crate) fn pick_for_recording(
-    outputs: &[crate::capture::OutputInfo],
-    toplevels: Vec<ToplevelInfo>,
-    warmed: &Prewarmed,
-    tooltip_space: CoordinateSpace,
+  outputs: &[crate::capture::OutputInfo],
+  toplevels: Vec<ToplevelInfo>,
+  warmed: &Prewarmed,
+  tooltip_space: CoordinateSpace,
 ) -> Result<Option<Picked>> {
-    let captures = outputs
-        .iter()
-        .map(|o| OutputCapture {
-            physical_size: (o.physical_width, o.physical_height),
-            logical_origin: (o.logical_x, o.logical_y),
-            logical_size: (o.logical_width as u32, o.logical_height as u32),
-            name: o.name.clone(),
-            // no pixels: the overlay shows the live desktop through it
-            source: crate::capture::OutputSource::Shm(Vec::new()),
-            y_invert: false,
-        })
-        .collect();
-    pick(
-        captures,
-        warmed,
-        tooltip_space,
-        InitialMode::Region,
-        toplevels,
-        false,
-    )
+  let captures = outputs
+    .iter()
+    .map(|o| OutputCapture {
+      physical_size: (o.physical_width, o.physical_height),
+      logical_origin: (o.logical_x, o.logical_y),
+      logical_size: (o.logical_width as u32, o.logical_height as u32),
+      name: o.name.clone(),
+      // no pixels: the overlay shows the live desktop through it
+      source: crate::capture::OutputSource::Shm(Vec::new()),
+      y_invert: false,
+    })
+    .collect();
+  pick(
+    captures,
+    warmed,
+    tooltip_space,
+    InitialMode::Region,
+    toplevels,
+    false,
+  )
 }
 
 /// interactive picker. returns the user's selection (rect plus assembled
@@ -94,48 +94,48 @@ pub(crate) fn pick_for_recording(
 /// (empty without ext-foreign-toplevel-list-v1), used to attach an
 /// identifier to each window-mode rect and ignored in display mode
 pub(crate) fn pick(
-    captures: Vec<OutputCapture>,
-    warmed: &Prewarmed,
-    tooltip_space: CoordinateSpace,
-    initial_mode: InitialMode,
-    toplevels: Vec<ToplevelInfo>,
-    freeze: bool,
+  captures: Vec<OutputCapture>,
+  warmed: &Prewarmed,
+  tooltip_space: CoordinateSpace,
+  initial_mode: InitialMode,
+  toplevels: Vec<ToplevelInfo>,
+  freeze: bool,
 ) -> Result<Option<Picked>> {
-    if captures.is_empty() {
-        bail!("no captures supplied to picker");
-    }
-    #[cfg(target_os = "linux")]
-    {
-        wayland::run(
-            captures,
-            warmed,
-            tooltip_space,
-            initial_mode.into(),
-            toplevels,
-            freeze,
-        )
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::run(
-            captures,
-            warmed,
-            tooltip_space,
-            initial_mode.into(),
-            toplevels,
-            freeze,
-        )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        let _ = (
-            captures,
-            warmed,
-            tooltip_space,
-            initial_mode,
-            toplevels,
-            freeze,
-        );
-        bail!("picker not yet implemented on this platform");
-    }
+  if captures.is_empty() {
+    bail!("no captures supplied to picker");
+  }
+  #[cfg(target_os = "linux")]
+  {
+    wayland::run(
+      captures,
+      warmed,
+      tooltip_space,
+      initial_mode.into(),
+      toplevels,
+      freeze,
+    )
+  }
+  #[cfg(target_os = "windows")]
+  {
+    windows::run(
+      captures,
+      warmed,
+      tooltip_space,
+      initial_mode.into(),
+      toplevels,
+      freeze,
+    )
+  }
+  #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+  {
+    let _ = (
+      captures,
+      warmed,
+      tooltip_space,
+      initial_mode,
+      toplevels,
+      freeze,
+    );
+    bail!("picker not yet implemented on this platform");
+  }
 }

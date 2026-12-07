@@ -15,18 +15,18 @@ mod windows;
 /// a modifier + key chord. plain data so a future config parser
 /// (`ctrl+shift+3`) can build one without going through a backend
 pub(crate) struct Chord {
-    pub ctrl: bool,
-    pub shift: bool,
-    pub alt: bool,
-    /// the super / windows / meta key
-    pub super_: bool,
-    pub key: Key,
+  pub ctrl: bool,
+  pub shift: bool,
+  pub alt: bool,
+  /// the super / windows / meta key
+  pub super_: bool,
+  pub key: Key,
 }
 
 /// the non-modifier key of a chord. only what the defaults need is modelled;
 /// widen this when rebinding lands
 pub(crate) enum Key {
-    Digit(u8),
+  Digit(u8),
 }
 
 /// what a chord runs on press. `Screenshot` carries the same [`Cli`] a
@@ -34,14 +34,14 @@ pub(crate) enum Key {
 /// path. an interactive-region `Record` variant slots in here once
 /// recording reaches windows (see [`default_bindings`])
 pub(crate) enum Action {
-    Screenshot(Cli),
+  Screenshot(Cli),
 }
 
 /// a chord bound to an action, with a label for logs
 pub(crate) struct Binding {
-    pub chord: Chord,
-    pub action: Action,
-    pub label: &'static str,
+  pub chord: Chord,
+  pub action: Action,
+  pub label: &'static str,
 }
 
 /// how a backend delivers a triggered action: the daemon supplies a closure
@@ -51,7 +51,7 @@ pub(crate) type ActionSink = Box<dyn Fn(&Action) + Send>;
 /// the platform global-hotkey backend. `run` registers `bindings` and blocks
 /// on the platform event loop, calling `sink` on each press
 pub(crate) trait HotkeyBackend: Send {
-    fn run(self: Box<Self>, bindings: Vec<Binding>, sink: ActionSink) -> Result<()>;
+  fn run(self: Box<Self>, bindings: Vec<Binding>, sink: ActionSink) -> Result<()>;
 }
 
 /// the backend for this platform, or None where the OS owns global keys
@@ -60,14 +60,14 @@ pub(crate) trait HotkeyBackend: Send {
 // None arm is live on every other target, so the Option is needed
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn for_platform() -> Option<Box<dyn HotkeyBackend>> {
-    #[cfg(windows)]
-    {
-        Some(Box::new(windows::WindowsHotkeys))
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+  #[cfg(windows)]
+  {
+    Some(Box::new(windows::WindowsHotkeys))
+  }
+  #[cfg(not(windows))]
+  {
+    None
+  }
 }
 
 /// the built-in chords: ctrl+shift+3 whole desktop, ctrl+shift+4 interactive
@@ -79,27 +79,27 @@ pub(crate) fn for_platform() -> Option<Box<dyn HotkeyBackend>> {
 /// gaining a recording path (video also needs a file destination, since it
 /// can't go to the clipboard). when that lands, add a `Record` action here
 pub(crate) fn default_bindings() -> Vec<Binding> {
-    vec![
-        Binding {
-            chord: chord(Key::Digit(3)),
-            action: Action::Screenshot(Cli::parse_from([crate::NAME, "-c"])),
-            label: "ctrl+shift+3 full desktop -> clipboard",
-        },
-        Binding {
-            chord: chord(Key::Digit(4)),
-            action: Action::Screenshot(Cli::parse_from([crate::NAME, "-i", "-c"])),
-            label: "ctrl+shift+4 region -> clipboard",
-        },
-    ]
+  vec![
+    Binding {
+      chord: chord(Key::Digit(3)),
+      action: Action::Screenshot(Cli::parse_from([crate::NAME, "-c"])),
+      label: "ctrl+shift+3 full desktop -> clipboard",
+    },
+    Binding {
+      chord: chord(Key::Digit(4)),
+      action: Action::Screenshot(Cli::parse_from([crate::NAME, "-i", "-c"])),
+      label: "ctrl+shift+4 region -> clipboard",
+    },
+  ]
 }
 
 /// ctrl+shift+<key>, the shared shape of the defaults
 const fn chord(key: Key) -> Chord {
-    Chord {
-        ctrl: true,
-        shift: true,
-        alt: false,
-        super_: false,
-        key,
-    }
+  Chord {
+    ctrl: true,
+    shift: true,
+    alt: false,
+    super_: false,
+    key,
+  }
 }

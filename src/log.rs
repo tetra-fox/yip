@@ -15,21 +15,21 @@ use tracing_subscriber::EnvFilter;
 /// the filter is scoped to this crate so dependencies don't dump their
 /// own logs into our stderr
 pub fn init(verbosity: u8) {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        let level = match verbosity {
-            0 => "warn",
-            1 => "info",
-            2 => "debug",
-            _ => "trace",
-        };
-        EnvFilter::new(format!("{}={level}", env!("CARGO_CRATE_NAME")))
-    });
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        // colors only on a tty; redirected logs stay grep-able
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .without_time()
-        .compact()
-        .try_init();
+  let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+    let level = match verbosity {
+      0 => "warn",
+      1 => "info",
+      2 => "debug",
+      _ => "trace",
+    };
+    EnvFilter::new(format!("{}={level}", env!("CARGO_CRATE_NAME")))
+  });
+  let _ = tracing_subscriber::fmt()
+    .with_env_filter(filter)
+    .with_writer(std::io::stderr)
+    // colors only on a tty; redirected logs stay grep-able
+    .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+    .without_time()
+    .compact()
+    .try_init();
 }
