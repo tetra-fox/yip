@@ -20,6 +20,8 @@ mod audio;
 mod compositor;
 pub(crate) mod encoder;
 #[cfg(target_os = "linux")]
+mod pw_thread;
+#[cfg(target_os = "linux")]
 mod record;
 #[cfg(windows)]
 mod record_windows;

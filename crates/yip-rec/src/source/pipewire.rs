@@ -178,18 +178,18 @@ impl<'w> PipewireFrameSource<'w> {
       Ok(Event::Format(format)) => format,
       Ok(Event::Frame(_)) => unreachable!("frames flow only after start"),
       Ok(Event::Failed(e)) => {
-        stop_thread(&commands, thread);
+        crate::pw_thread::stop(&commands, Command::Stop, thread);
         bail!("negotiating with PipeWire node {node}: {e}");
       }
       Err(RecvTimeoutError::Timeout) => {
-        stop_thread(&commands, thread);
+        crate::pw_thread::stop(&commands, Command::Stop, thread);
         bail!(
           "PipeWire node {node} settled on no dmabuf format within {}s",
           NEGOTIATION_TIMEOUT.as_secs()
         );
       }
       Err(RecvTimeoutError::Disconnected) => {
-        stop_thread(&commands, thread);
+        crate::pw_thread::stop(&commands, Command::Stop, thread);
         bail!("the PipeWire video thread died while negotiating with node {node}");
       }
     };
@@ -295,22 +295,8 @@ impl FrameSource for PipewireFrameSource<'_> {
 impl Drop for PipewireFrameSource<'_> {
   fn drop(&mut self) {
     if let Some(thread) = self.thread.take() {
-      stop_thread(&self.commands, thread);
+      crate::pw_thread::stop(&self.commands, Command::Stop, thread);
     }
-  }
-}
-
-/// stops the stream thread and waits for it
-///
-/// joining keeps the converter's wgpu objects from outliving the recording
-fn stop_thread(commands: &pw::channel::Sender<Command>, thread: JoinHandle<()>) {
-  if commands.send(Command::Stop).is_err() {
-    // joining a loop that never got the stop would block forever
-    tracing::error!("the PipeWire video thread missed its stop signal, leaving it running");
-    return;
-  }
-  if thread.join().is_err() {
-    tracing::error!("the PipeWire video thread panicked");
   }
 }
 

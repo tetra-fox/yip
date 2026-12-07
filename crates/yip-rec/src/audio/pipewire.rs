@@ -35,12 +35,8 @@ struct PipewireBackend {
 
 impl AudioBackend for PipewireBackend {
   fn stop(&mut self) {
-    // send fails when the loop already quit. nothing to signal then
-    let _ = self.stop.send(());
-    if let Some(t) = self.thread.take()
-      && t.join().is_err()
-    {
-      tracing::error!("the audio capture thread panicked");
+    if let Some(thread) = self.thread.take() {
+      crate::pw_thread::stop(&self.stop, (), thread);
     }
   }
 }
