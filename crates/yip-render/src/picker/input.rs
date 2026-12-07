@@ -48,8 +48,9 @@ pub(crate) enum PickerButton {
   Left,
 }
 
-/// turns high-resolution wheel deltas into whole [`PickerInput::PointerScroll`]
-/// steps. wayland's `value120` and win32's `WHEEL_DELTA` both count 120 per
+/// whole scroll steps from high-resolution wheel deltas
+///
+/// wayland's `value120` and win32's `WHEEL_DELTA` both count 120 per
 /// notch, and high-resolution wheels and touchpads send fractions of that
 #[derive(Default)]
 pub(crate) struct WheelSteps {

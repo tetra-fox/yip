@@ -16,8 +16,10 @@ pub(crate) struct Modifiers {
   pub(crate) alt: bool,
 }
 
-/// resolve the selection rect's two corners from `drag_start` (mouse-down)
-/// and `drag_raw_end` (current cursor, VD coords) under the modifiers:
+/// resolves the selection rect's corners under the modifier keys
+///
+/// `drag_start` is the mouse-down point and `drag_raw_end` the cursor, in VD
+/// coords:
 ///
 /// - default: the two points are the corners
 /// - `shift`: 1:1 square, the longer axis sets the side length
@@ -27,7 +29,7 @@ pub(crate) struct Modifiers {
 ///
 /// `ctrl` (translate) is applied upstream. `bounds` is `(min_x, min_y,
 /// max_x, max_y)` and must contain `drag_start`. the rect shrinks to fit it,
-/// a square staying square. returned corners are unordered; the caller
+/// a square staying square. returned corners are unordered, and the caller
 /// takes min/max
 pub(crate) fn selection_corners(
   drag_start: (f64, f64),
@@ -39,9 +41,8 @@ pub(crate) fn selection_corners(
   let mut dy = drag_raw_end.1 - drag_start.1;
 
   if mods.shift {
-    // larger-magnitude axis wins; the other matches its length.
-    // signum_or_one falls back to +1 on a zero axis so a pure
-    // single-axis drag still gets a nonzero-extent square
+    // signum_or_one gives a zero axis +1 so a single-axis drag still makes a
+    // nonzero square
     let signum_or_one = |v: f64| if v == 0.0 { 1.0 } else { v.signum() };
     let abs_dx = dx.abs();
     let abs_dy = dy.abs();
@@ -265,7 +266,6 @@ mod tests {
     let mon = OutputCapture::for_test(100, 100, 1920, 1080, 1.0);
     // sel starts to the left of the monitor; left edge is a monitor seam
     let sel = local_uv_for_selection((-100.0, 200.0), (500.0, 500.0), &mon).unwrap();
-    // bit 0 (left) not set; others set
     assert_eq!(sel.edges_mask, 0b1110);
     assert_eq!(sel.min_uv.0, 0.0);
   }

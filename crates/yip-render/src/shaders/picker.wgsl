@@ -30,13 +30,12 @@ struct Uniforms {
     tooltip_glyphs2_1: u32,
     tooltip_glyphs2_2: u32,
     tooltip_glyphs2_3: u32,
-    // magnifier: pixel-perfect (nearest-neighbor) zoom of a small
-    // source-pixel square around the cursor. Visible only on the
-    // window containing the cursor
+    // magnifier: nearest-neighbor zoom of a small source-pixel square
+    // around the cursor. visible only on the window containing the cursor
     magnifier_visible: u32,
     // side of the source square in source pixels (9 -> 9x9)
     magnifier_viewport_pixels: u32,
-    // Box position on screen, in window UV (top-left + size)
+    // box position on screen in window UV (top-left, then size)
     magnifier_origin: vec2<f32>,
     magnifier_size: vec2<f32>,
     // cursor in screenshot-texture pixel coords. floor() of this is the
@@ -86,8 +85,8 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
 
 const DIM_FACTOR: f32 = 0.35;
 
-// 5x7 bitmap font. Glyph id -> 7 row values, each row is 5 LSBs of a u32.
-// Leftmost pixel is bit 4. Order: 0..9, 'x', ',', ' ', '-'
+// 5x7 bitmap font. glyph id -> 7 row values, each the 5 LSBs of a u32.
+// leftmost pixel is bit 4. order: 0..9, 'x', ',', ' ', '-'
 const FONT: array<u32, 98> = array<u32, 98>(
     // '0'
     0x0eu, 0x11u, 0x13u, 0x15u, 0x19u, 0x11u, 0x0eu,
@@ -299,9 +298,9 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
         color = vec4<f32>(mix(color.rgb, vec3<f32>(1.0, 0.9, 0.3), 0.18), 1.0);
     }
 
-    // 1-physical-pixel grid lines on the top + left of each cell. Pair
-    // boundaries collapse to a single line that way. Brighter / yellow
-    // along the accent row+column so the user can sight against them
+    // 1-physical-pixel grid lines on the top and left of each cell, so
+    // neighbors share one line. brighter and yellow along the accent row and
+    // column to sight against
     if cell_size.x >= 3.0 && cell_size.y >= 3.0 {
         let on_grid = in_cell.x < 1.0 || in_cell.y < 1.0;
         if on_grid {

@@ -191,9 +191,11 @@ impl PickerState {
   }
 }
 
-/// recording-mode drag constraint, captured at mouse-down: the monitor
-/// the drag started on plus its physical-per-logical ratios. the drag
-/// clamps to this rect and snaps to even physical dimensions
+/// recording-mode drag constraint, captured at mouse-down
+///
+/// the monitor the drag started on, inset for the recording border, and its
+/// physical-per-logical ratios. the drag clamps to this rect and snaps to
+/// even physical dimensions
 #[derive(Copy, Clone)]
 pub(crate) struct DragClamp {
   /// `(min_x, min_y, max_x, max_y)` in logical coords
@@ -244,9 +246,10 @@ impl PickerState {
     }
   }
 
-  /// `(min_x, min_y, max_x, max_y)` the drag rect and its anchor stay
-  /// inside: the press monitor's clamp when recording, else the desktop.
-  /// a frozen rect past the desktop would pad the PNG with pixels the
+  /// bounds the drag rect and its anchor stay inside
+  ///
+  /// `(min_x, min_y, max_x, max_y)`: the press monitor's clamp when
+  /// recording, else the desktop. a frozen rect past the desktop would pad the PNG with pixels the
   /// overlay never showed
   pub(super) fn drag_bounds(&self) -> (f64, f64, f64, f64) {
     self
@@ -316,9 +319,10 @@ impl PickerState {
   }
 }
 
-/// shrink the selection so its physical dimensions are even (H.265
-/// 4:2:0 encodes even sizes only; the picker shows what will encode).
-/// shrinks toward the min corner so the rect never escapes the monitor
+/// shrinks the selection to even physical dimensions
+///
+/// H.265 4:2:0 encodes even sizes only, and the picker shows what will
+/// encode. shrinks toward the min corner so the rect never leaves the monitor
 fn snap_even_physical(corners: Corners, c: DragClamp) -> Corners {
   let ((ax, ay), (bx, by)) = corners;
   let (min_x, max_x) = if ax <= bx { (ax, bx) } else { (bx, ax) };
@@ -591,8 +595,7 @@ pub(crate) fn create_picker_state(
     } = backend_surface;
     // SAFETY: the backend guarantees the underlying native surface
     // (wl_surface on Linux; HWND on Windows) outlives this wgpu::Surface
-    // for the picker session lifetime. We never move the backend windows
-    // out from under us
+    // for the picker session lifetime
     let surface = unsafe {
       instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
         raw_display_handle: Some(display_handle),

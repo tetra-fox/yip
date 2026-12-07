@@ -15,14 +15,15 @@ use crate::stitch::{ensure_alloc_fits, intended_output};
 /// drops the echo
 const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
 
-/// drag distance below this many logical pixels from the press position
-/// is a click, not a drag; above it, window-mode flips to drag-mode. 4 px
+/// distance in logical pixels a window-mode press must move to start a drag
+///
 /// covers mouse jitter between down and up without swallowing real drags
 const WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX: f64 = 4.0;
 
-/// released drags smaller than this in either axis are a misclick; the
-/// picker keeps running rather than emit a near-zero-pixel region.
-/// explicit `-r`/`-R` regions this small are served, only drags reject
+/// smallest released drag, in logical pixels per axis, that selects
+///
+/// a smaller one is a misclick and the picker stays open. explicit `-r`/`-R`
+/// regions this small are still served
 const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
 
 /// result of one picker input tick
@@ -218,10 +219,11 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
   }
 }
 
-/// project `state.current_corners()` through the rect-slide animator. in
-/// window/display mode it returns the eased in-progress rect (starting or
-/// rebasing a tween as the target shifts); in drag mode it passes through
-/// unchanged and clears any leftover tween
+/// the selection rect as shown, through the snap-mode tween
+///
+/// in window and display mode it returns the eased rect, starting or
+/// rebasing a tween as the target moves. in drag mode it passes
+/// `current_corners` through and clears any leftover tween
 fn animated_corners(state: &mut PickerState) -> Option<Corners> {
   let target = state.current_corners();
   if state.mode == PickerMode::Drag {
@@ -546,11 +548,6 @@ fn encode_text(text: &str) -> ([u32; 4], u32) {
 fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
   match key {
     PickerKey::Escape => {
-      // esc backs out one level:
-      //   Window mode    -> idle Drag mode
-      //   Display mode   -> exit (its own entry point, no parent)
-      //   active drag    -> drop the in-progress selection
-      //   idle Drag mode -> exit
       match state.mode {
         PickerMode::Window => {
           state.mode = PickerMode::Drag;
@@ -558,6 +555,7 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
           update_uniforms_and_redraw(state);
           PickerOutcome::Continue
         }
+        // display mode opens on its own, so there's no mode to back out to
         PickerMode::Display => PickerOutcome::Cancelled,
         PickerMode::Drag if state.drag_start.is_some() => {
           state.drag_start = None;
@@ -663,8 +661,9 @@ fn translate_anchor(state: &mut PickerState, delta: (f64, f64)) {
   }
 }
 
-/// cap `delta` so applying it keeps every point in `points` within
-/// `bounds`; the point with the least headroom in a direction sets the cap
+/// caps `delta` so every point in `points` stays within `bounds`
+///
+/// the point with the least room in a direction sets the cap
 fn clamp_delta(
   delta: (f64, f64),
   points: &[(f64, f64)],
@@ -688,7 +687,6 @@ pub(crate) fn mark_all_dirty(state: &mut PickerState) {
   state.dirty.extend(0..state.windows.len());
 }
 
-/// queue one window for redraw
 pub(crate) fn mark_window_dirty(dirty: &mut Vec<usize>, window: usize) {
   if !dirty.contains(&window) {
     dirty.push(window);
