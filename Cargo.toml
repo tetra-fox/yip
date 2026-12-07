@@ -37,6 +37,7 @@ postcard = { version = "1", features = ["use-std"] }
 # the daemon request header hashes the wire layout
 postcard-schema = { version = "0.2", features = ["use-std", "derive"] }
 jiff = "0.2"
+dirs = "7"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = [
   "fmt",

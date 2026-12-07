@@ -32,9 +32,12 @@ impl Listener {
 }
 
 fn runtime_dir() -> io::Result<PathBuf> {
-  std::env::var_os("XDG_RUNTIME_DIR")
-    .map(PathBuf::from)
-    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is unset"))
+  dirs::runtime_dir().ok_or_else(|| {
+    io::Error::new(
+      io::ErrorKind::NotFound,
+      "XDG_RUNTIME_DIR is unset or relative",
+    )
+  })
 }
 
 fn socket_path(dir: &Path) -> PathBuf {

@@ -32,6 +32,8 @@ signal-hook.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs.workspace = true
+# the daemon socket's dir
+dirs.workspace = true
 
 # arboard covers the platforms where the OS stores clipboard contents. on
 # linux the clipboard-serve helper speaks wl-clipboard-rs directly

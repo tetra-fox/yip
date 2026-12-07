@@ -59,11 +59,8 @@ impl HyprlandSource {
     let Ok(instance) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") else {
       return Ok(None);
     };
-    let xrd = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR not set")?;
-    let path = PathBuf::from(xrd)
-      .join("hypr")
-      .join(instance)
-      .join(".socket.sock");
+    let xrd = dirs::runtime_dir().context("XDG_RUNTIME_DIR unset or relative")?;
+    let path = xrd.join("hypr").join(instance).join(".socket.sock");
     Ok(Some(Self { socket_path: path }))
   }
 
