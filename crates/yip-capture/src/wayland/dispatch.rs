@@ -106,6 +106,10 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
     };
     match event {
       wl_output::Event::Name { name } => info.name = Some(name),
+      wl_output::Event::Geometry {
+        transform: WEnum::Value(t),
+        ..
+      } => info.transform = super::buffer_transform(t),
       wl_output::Event::Done => info.done = true,
       wl_output::Event::Mode {
         flags,

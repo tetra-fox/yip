@@ -297,11 +297,13 @@ pub(super) struct WaylandOutput {
   pub(super) logical_y: i32,
   pub(super) logical_width: i32,
   pub(super) logical_height: i32,
-  /// panel mode in physical pixels from wl_output.Mode (Current flag).
-  /// zero until the event arrives; compared with logical_size to derive
-  /// the output's scale pre-capture
+  /// panel mode in physical pixels from wl_output.Mode (Current flag), in
+  /// the panel's own orientation. zero until the event arrives
   pub(super) physical_width: i32,
   pub(super) physical_height: i32,
+  /// wl_output.geometry's transform. a rotated output's mode is turned
+  /// against its logical size
+  pub(super) transform: BufferTransform,
   pub(super) output: wl_output::WlOutput,
   /// held so an unplug can destroy it. its events flow into `logical_*`
   xdg_output: ZxdgOutputV1,
@@ -310,6 +312,10 @@ pub(super) struct WaylandOutput {
 
 impl From<&WaylandOutput> for OutputInfo {
   fn from(o: &WaylandOutput) -> Self {
+    let (physical_width, physical_height) = o.transform.screen_size((
+      o.physical_width.max(0) as u32,
+      o.physical_height.max(0) as u32,
+    ));
     Self {
       id: o.global_name as u64,
       name: o.name.clone(),
@@ -317,8 +323,8 @@ impl From<&WaylandOutput> for OutputInfo {
       logical_y: o.logical_y,
       logical_width: o.logical_width,
       logical_height: o.logical_height,
-      physical_width: o.physical_width.max(0) as u32,
-      physical_height: o.physical_height.max(0) as u32,
+      physical_width,
+      physical_height,
     }
   }
 }
@@ -337,6 +343,7 @@ impl WaylandOutput {
       logical_height: 0,
       physical_width: 0,
       physical_height: 0,
+      transform: BufferTransform::Normal,
     }
   }
 
@@ -630,3 +637,31 @@ fn shm_frames_to_captures(outputs: &[OutputInfo], frames: Vec<Picture>) -> Vec<O
     .collect()
 }
 
+#[cfg(test)]
+mod tests {
+  use std::os::unix::net::UnixStream;
+
+  use wayland_backend::client::Backend;
+  use wayland_client::Proxy;
+
+  use super::*;
+
+  #[test]
+  fn rotated_output_reports_its_on_screen_mode() {
+    // inert proxies over a socketpair, since the projection never sends
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    let backend = Backend::connect(stream).unwrap();
+    let mut o = WaylandOutput::new(
+      wl_output::WlOutput::inert(backend.downgrade()),
+      ZxdgOutputV1::inert(backend.downgrade()),
+      1,
+    );
+    o.logical_width = 1080;
+    o.logical_height = 1920;
+    o.physical_width = 1920;
+    o.physical_height = 1080;
+    o.transform = BufferTransform::Rotate90;
+    let info = OutputInfo::from(&o);
+    assert_eq!((info.physical_width, info.physical_height), (1080, 1920));
+  }
+}
