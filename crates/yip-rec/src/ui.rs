@@ -627,19 +627,22 @@ struct UiState {
 
   layer: Option<LayerSurface>,
   viewport: Option<WpViewport>,
-  /// logical size from the first configure; geometry builds once this
-  /// lands
+  /// chrome geometry, `None` until the current surface's configure
   geom: Option<Geom>,
-  /// the attached shm buffer, redrawn in place once the server
-  /// releases it. replaced-while-active buffers move to `retired`
+  /// the attached shm buffer
+  ///
+  /// redrawn in place once the server releases it. one replaced while the
+  /// server still holds it moves to `retired`
   buffer: Option<Buffer>,
-  /// buffers replaced while the server still held them. dropping a
-  /// Buffer returns its pool region to the freelist even when the
-  /// server is still scanning it out (sctk's Slot::drop doesn't check
-  /// activity), so these wait here until their slot goes inactive
+  /// replaced buffers the server still holds
+  ///
+  /// dropping a `Buffer` returns its pool region to the freelist even while
+  /// the server scans it out (sctk's `Slot::drop` doesn't check activity), so
+  /// these wait here until their slot goes inactive
   retired: Vec<Buffer>,
-  /// the next draw starts from an empty buffer and damages all of it. set
-  /// whenever geometry is built: the surface has shown nothing yet, or a
+  /// the next draw starts from an empty buffer and damages all of it
+  ///
+  /// set whenever geometry is built: the surface has shown nothing yet, or a
   /// reconfigure moved the chrome with no clear rects for where it was
   repaint_all: bool,
 
@@ -655,10 +658,11 @@ struct UiState {
   clear_rects: Vec<Rect>,
   /// the input region no longer matches the panel position
   input_region_stale: bool,
-  /// a wl_surface.frame callback fired since the last track; the
-  /// compositor painted, so the followed window may have moved
+  /// a wl_surface.frame callback fired since the last track
+  ///
+  /// the compositor painted, so the followed window may have moved
   frame_due: bool,
-  /// a frame callback is registered and unfired; don't stack another
+  /// a frame callback is registered and has not fired yet
   frame_requested: bool,
   /// a queued frame request still needs a commit to latch
   needs_commit: bool,
@@ -670,15 +674,17 @@ struct UiState {
   last_track_poll: Option<Instant>,
   /// index into spec.outputs of the surface's current home
   current_output: usize,
-  /// the output a re-home failed for. not retried while the window
-  /// stays on it, so a failure warns once per crossing
+  /// the output a re-home failed for
+  ///
+  /// not retried while the window stays on it, so a failure warns once per
+  /// crossing
   failed_home: Option<usize>,
   viewporter: Option<WpViewporter>,
-  /// read once from this connection's registry. a re-home creates the
-  /// surface again and asks it again
+  /// read once from this connection's registry and reused by every re-home
   host: Host,
-  /// the compositor's introspection impl; `None` means no window
-  /// following (the chrome stays where the window was picked)
+  /// the compositor's introspection, `None` when the chrome can't follow
+  ///
+  /// without it the chrome stays where the window was picked
   desk: Option<Box<dyn crate::compositor::CompositorInfo>>,
 }
 
