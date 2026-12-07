@@ -400,13 +400,11 @@ pub(crate) fn run(
     });
   }
 
-  // join the toplevel enumeration started at run() entry. an empty list
-  // makes window mode fall back to per-monitor
-  let toplevels = toplevels_handle.join().unwrap_or_else(|_| {
-    // the panic hook already printed the message
-    tracing::warn!("window listing thread panicked, window mode is per-monitor");
-    Vec::new()
-  });
+  // join the toplevel enumeration started at run() entry. a panic there is
+  // a bug, raised here as it is under the release profile's panic = "abort"
+  let toplevels = toplevels_handle
+    .join()
+    .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
   tracing::debug!(count = toplevels.len(), "picker toplevels");
 
   let base = if freeze {
