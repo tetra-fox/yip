@@ -471,7 +471,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize)
   );
   layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
   layer.set_exclusive_zone(-1);
-  // on-demand: esc works after the user clicks the panel; an exclusive
+  // on-demand: esc works after the user clicks the panel. an exclusive
   // grab would steal the whole keyboard mid-recording. KWin focuses any
   // top or overlay surface that accepts focus as soon as it maps, so there
   // the chrome accepts focus only from a panel click until the keyboard
@@ -918,16 +918,16 @@ fn show(
       let surface = layer.wl_surface();
       surface.frame(qh, surface.clone());
       state.frame_requested = true;
-      // the callback latches on the next commit; redraw commits
+      // the callback latches on the next commit. redraw commits
       // when content changed, and the empty commit covers the
       // static case
       state.needs_commit = true;
     }
-    // keep while the server still holds them; drop frees the region
+    // keep while the server still holds them. drop frees the region
     state.retired.retain(|b| b.slot().has_active_buffers());
     let drew = redraw(state, phase);
     if std::mem::take(&mut state.needs_commit) && !drew {
-      // nothing repainted; an empty commit still latches the
+      // nothing repainted. an empty commit still latches the
       // pending frame request
       if let Some(layer) = &state.layer {
         layer.wl_surface().commit();
@@ -1026,7 +1026,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   };
   let mut damage: Vec<Rect> = Vec::new();
   for old in &clear_rects {
-    // the window-follow chrome moved; blank where it used to be
+    // the window-follow chrome moved. blank where it used to be
     p.rect_clipped(old, 0x0000_0000);
     damage.push(*old);
   }
@@ -1521,14 +1521,14 @@ impl PointerHandler for UiState {
       return;
     };
     for ev in events {
-      // events only arrive inside the input region (the panel);
+      // events only arrive inside the input region (the panel).
       // positions convert to the module's physical space
       let phys = (ev.position.0 * scale, ev.position.1 * scale);
       match ev.kind {
         PointerEventKind::Enter { .. } => {
           self.panel_pointer = Some(phys);
           if let Some(p) = self.pointer.as_ref() {
-            // best effort; a themeless environment keeps the
+            // best effort. a themeless environment keeps the
             // previous cursor
             let _ = p.set_cursor(conn, CursorIcon::Pointer);
           }
