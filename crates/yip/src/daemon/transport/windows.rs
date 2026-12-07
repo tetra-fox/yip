@@ -117,11 +117,6 @@ pub(crate) struct Listener {
   first: Cell<Option<OwnedHandle>>,
 }
 
-// SAFETY: the LocalAlloc'd descriptor has no thread affinity, and the
-// Listener owns it alone. the daemon moves it onto the accept thread
-#[allow(clippy::non_send_fields_in_send_ty)]
-unsafe impl Send for Listener {}
-
 impl Listener {
   /// returns an infinite iterator of accepted connections
   ///
@@ -146,6 +141,10 @@ impl Listener {
 ///
 /// the default named-pipe DACL also gives Everyone and Anonymous read access
 struct UserOnlySecurity(PSECURITY_DESCRIPTOR);
+
+// SAFETY: the LocalAlloc'd descriptor has no thread affinity, and this owns
+// it alone. the daemon moves the Listener holding it onto the accept thread
+unsafe impl Send for UserOnlySecurity {}
 
 impl UserOnlySecurity {
   fn new() -> io::Result<Self> {
