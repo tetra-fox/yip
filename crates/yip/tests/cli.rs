@@ -1,5 +1,7 @@
-//! integration tests for the yip binary's CLI surface. each test spawns
-//! `CARGO_BIN_EXE_yip` and asserts the exit code and output
+//! integration tests for the yip binary's CLI surface
+//!
+//! each test spawns `CARGO_BIN_EXE_yip` and asserts the exit code and
+//! output
 //!
 //! every case here fails in argument parsing or the output path checks,
 //! so none reaches the daemon or the capture backend. a case that gets
