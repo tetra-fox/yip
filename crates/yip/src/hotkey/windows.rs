@@ -37,7 +37,7 @@ impl HotkeyBackend for WindowsHotkeys {
       actions.push(b.action);
     }
     if registered == 0 {
-      bail!("no hotkeys registered; every chord is already in use");
+      bail!("no hotkeys registered, every chord is already in use");
     }
 
     // block on this thread's queue. WM_HOTKEY wakes it with the id
