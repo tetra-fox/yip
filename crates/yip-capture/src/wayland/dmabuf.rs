@@ -1,7 +1,9 @@
-//! dmabuf capture path: allocate a buffer via gbm on the compositor's DRM
-//! render node, wrap it as a wl_buffer through linux-dmabuf-v1, and hand
-//! the fd back to the caller (`DmabufHandle`) for the picker/stitch to
-//! import as a wgpu texture without touching the pixels
+//! dmabuf output capture path over linux-dmabuf-v1
+//!
+//! allocates a buffer via gbm on the compositor's DRM render node, wraps it
+//! as a wl_buffer through linux-dmabuf-v1, and hands the fd back to the
+//! caller (`DmabufHandle`) for the picker/stitch to import as a wgpu texture
+//! without touching the pixels
 //!
 //! `drive_dmabuf_capture` returns `Ok(None)`, and the caller retries via
 //! shm, when:
@@ -25,15 +27,19 @@ use crate::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_form
 
 use super::{Bindings, CaptureSession, State};
 
-/// per-output result of a successful dmabuf capture: the dmabuf handle
-/// plus the frame's transform, which the gpu upload undoes
+/// per-output result of a dmabuf capture
+///
+/// holds the dmabuf handle from a successful capture plus the frame's
+/// transform, which the gpu upload undoes
 pub(crate) struct DmabufCapture {
   pub handle: DmabufHandle,
   pub transform: BufferTransform,
 }
 
 impl Bindings {
-  /// run the negotiation, allocation and capture loop against a list of
+  /// captures already-opened sessions into fresh dmabufs
+  ///
+  /// runs the negotiation, allocation and capture loop against a list of
   /// already-opened sessions, each into a freshly-allocated dmabuf.
   /// all-or-nothing: if any session lacks dmabuf or any gbm allocation
   /// fails, returns `Ok(None)` so the caller falls back to shm.
@@ -84,6 +90,8 @@ impl Bindings {
     Ok(captures)
   }
 
+  /// runs the capture loop behind `drive_dmabuf_capture`
+  ///
   /// `Ok(None)` = negotiation rejected the dmabuf attempt (caller falls
   /// back to shm), `Err` = protocol-level failure. the caller tears down
   /// either way
@@ -275,9 +283,10 @@ impl Bindings {
   }
 }
 
-/// one output's in-flight dmabuf capture, held in a caller-owned vec so
-/// `drive_dmabuf_capture` can destroy the proxies on fallback or error. the
-/// success path drains it
+/// one output's in-flight dmabuf capture
+///
+/// held in a caller-owned vec so `drive_dmabuf_capture` can destroy the
+/// proxies on fallback or error. the success path drains it
 struct PerDmabufCapture {
   id: u32,
   handle: DmabufHandle,
@@ -285,10 +294,11 @@ struct PerDmabufCapture {
   frame: ExtImageCopyCaptureFrameV1,
 }
 
-/// allocate one gbm buffer and wrap it as a wl_buffer the compositor writes
-/// into, with the description the gpu imports it by. single-plane layouts
-/// only. every capture path that hands the compositor a dmabuf goes through
-/// here
+/// allocates a gbm buffer and wraps it as a wl_buffer
+///
+/// the compositor writes into the wl_buffer. returns it with the description
+/// the gpu imports it by. single-plane layouts only. every capture path that
+/// hands the compositor a dmabuf goes through here
 pub(super) fn allocate_wl_buffer(
   allocator: &DmabufAllocator,
   linux_dmabuf: &ZwpLinuxDmabufV1,
