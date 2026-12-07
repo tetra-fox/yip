@@ -79,9 +79,7 @@ impl WindowSource for KwinSource {
         .queue
         .roundtrip(&mut state)
         .context("reading kwin's window list")?;
-      let pending =
-        state.windows.iter().any(|w| !w.initial_state) || state.desktops.iter().any(|d| !d.done);
-      if !pending {
+      if !state.pending() {
         break;
       }
     }
@@ -101,7 +99,7 @@ impl WindowSource for KwinSource {
     let active_desktops: Vec<&str> = state
       .desktops
       .iter()
-      .filter(|d| d.active)
+      .filter(|d| d.is_active())
       .map(|d| d.id.as_str())
       .collect();
     tracing::debug!(
@@ -175,6 +173,21 @@ struct Desktop {
   id: String,
   active: bool,
   done: bool,
+  /// removed before or after its `done`. kwin drops a get_virtual_desktop for
+  /// an id it no longer has, so that proxy never gets `done`
+  removed: bool,
+}
+
+impl Desktop {
+  /// tells whether kwin has nothing more to send at bind
+  const fn settled(&self) -> bool {
+    self.done || self.removed
+  }
+
+  /// tells whether this is a current desktop that still exists
+  const fn is_active(&self) -> bool {
+    self.active && !self.removed
+  }
 }
 
 #[derive(Default)]
@@ -186,6 +199,31 @@ struct State {
   /// uuids as `org_kde_plasma_stacking_order` sent them, bottom first
   stacking: Vec<String>,
   stacking_done: bool,
+}
+
+impl State {
+  /// records a desktop from `desktop_created` and returns its proxy index
+  fn desktop_created(&mut self, id: String) -> usize {
+    self.desktops.push(Desktop {
+      id,
+      ..Default::default()
+    });
+    self.desktops.len() - 1
+  }
+
+  /// marks the desktop with this id removed
+  ///
+  /// the entry stays because its index is a proxy's user data
+  fn desktop_removed(&mut self, id: &str) {
+    for d in self.desktops.iter_mut().filter(|d| d.id == id) {
+      d.removed = true;
+    }
+  }
+
+  /// tells whether a window or desktop still owes its initial state
+  fn pending(&self) -> bool {
+    self.windows.iter().any(|w| !w.initial_state) || self.desktops.iter().any(|d| !d.settled())
+  }
 }
 
 /// drops hidden windows and orders the rest topmost first
@@ -329,11 +367,15 @@ impl Dispatch<OrgKdePlasmaVirtualDesktopManagement, ()> for State {
     _: &Connection,
     qh: &QueueHandle<Self>,
   ) {
-    if let org_kde_plasma_virtual_desktop_management::Event::DesktopCreated { desktop_id, .. } =
-      event
-    {
-      mgr.get_virtual_desktop(desktop_id, qh, state.desktops.len());
-      state.desktops.push(Desktop::default());
+    use org_kde_plasma_virtual_desktop_management::Event;
+    match event {
+      Event::DesktopCreated { desktop_id, .. } => {
+        // the request takes the id by value and the desktop keeps its own
+        let index = state.desktop_created(desktop_id.clone());
+        mgr.get_virtual_desktop(desktop_id, qh, index);
+      }
+      Event::DesktopRemoved { desktop_id } => state.desktop_removed(&desktop_id),
+      _ => {}
     }
   }
 }
@@ -350,7 +392,6 @@ impl Dispatch<OrgKdePlasmaVirtualDesktop, usize> for State {
     use org_kde_plasma_virtual_desktop::Event;
     let d = &mut state.desktops[*index];
     match event {
-      Event::DesktopId { desktop_id } => d.id = desktop_id,
       Event::Activated => d.active = true,
       Event::Deactivated => d.active = false,
       Event::Done => d.done = true,
@@ -445,5 +486,17 @@ mod tests {
     let stacking: Vec<String> = windows.iter().map(|w| w.uuid.clone()).collect();
     let out = visible_topmost_first(windows, &stacking, &[DESK], Some(ACTIVITY));
     assert_eq!(uuids(&out), ["plain", "this-activity", "all-desks"]);
+  }
+
+  #[test]
+  fn desktop_removed_before_done_settles() {
+    let mut state = State::default();
+    let gone = state.desktop_created("desk-gone".into());
+    let kept = state.desktop_created(DESK.into());
+    state.desktops[gone].active = true;
+    state.desktops[kept].done = true;
+    state.desktop_removed("desk-gone");
+    assert!(!state.pending());
+    assert!(!state.desktops[gone].is_active());
   }
 }
