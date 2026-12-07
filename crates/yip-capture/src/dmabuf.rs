@@ -128,9 +128,7 @@ impl Allocator {
     let mods_iter = || modifiers.iter().copied().map(DrmModifier::from);
     // accept a successful allocation only if gbm picked an explicit
     // modifier we asked for. INVALID (implicit) can't go through Vulkan's
-    // explicit-modifier import, so a stricter API attempt is tried next.
-    // turns one attempt's outcome into either an early return or the
-    // error to carry forward
+    // explicit-modifier import, so it counts as a failed attempt
     let check = |name: &str, result: std::io::Result<BufferObject<()>>| match result {
       Ok(bo) => {
         let m: u64 = bo.modifier().into();
