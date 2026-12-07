@@ -146,10 +146,10 @@ ROWS=("full-desktop" "single-4k" "region-tiny" "region-medium" "region-cross-sea
 row_label() {
     case $1 in
         full-desktop)       echo "full-desktop (3x4k stitch)" ;;
-        single-4k)          echo "single 4k display" ;;
-        region-tiny)        echo "region: tiny (300x200, one monitor)" ;;
-        region-medium)      echo "region: medium (1920x1080, one monitor)" ;;
-        region-cross-seam)  echo "region: cross-seam (1600x1080, two monitors)" ;;
+        single-4k)          echo "single display (-d $SINGLE_DISPLAY)" ;;
+        region-tiny)        echo "region: tiny ($TINY_RECT logical)" ;;
+        region-medium)      echo "region: medium ($MEDIUM_RECT logical)" ;;
+        region-cross-seam)  echo "region: cross-seam ($CROSS_RECT logical)" ;;
     esac
 }
 
