@@ -21,12 +21,15 @@ enum DaemonMsg {
     cli: Cli,
     respond: SyncSender<Response>,
   },
-  /// a request fired by a global hotkey. no client is waiting, so the
-  /// response is dropped. the clipboard and file side effects happen inside
-  /// `handle_request`
+  /// request fired by a global hotkey, with no client waiting
+  ///
+  /// the response is dropped. the clipboard and file side effects happen
+  /// inside `handle_request`
   Fire(Cli),
-  /// SIGINT / SIGTERM caught by the forwarder thread. breaks the main
-  /// loop so `DaemonApp` and its wgpu state drop in order before exit
+  /// SIGINT or SIGTERM caught by the forwarder thread
+  ///
+  /// breaks the main loop so `DaemonApp` and its wgpu state drop in order
+  /// before exit
   Shutdown,
 }
 
@@ -116,12 +119,13 @@ fn write_picture(
   }
 }
 
-/// raise glibc's mmap and trim thresholds so the daemon's repeating ~96 MB
-/// output buffer is reused from the heap and stays mapped between requests.
-/// otherwise each request munmaps and re-mmaps it, about 80 ms per bare
-/// full-desktop request. one big alloc and free per request doesn't
-/// fragment under these thresholds. musl's mallopt is a no-op, so this is
-/// safe on any linux libc
+/// raises glibc's mmap and trim thresholds for the output buffer
+///
+/// the daemon's repeating ~96 MB output buffer is then reused from the heap
+/// and stays mapped between requests. otherwise each request munmaps and
+/// re-mmaps it, about 80 ms per bare full-desktop request. one big alloc
+/// and free per request doesn't fragment under these thresholds. musl's
+/// mallopt is a no-op, so this is safe on any linux libc
 #[cfg(target_os = "linux")]
 fn tune_allocator_for_repeating_large_buffers() {
   const M_TRIM_THRESHOLD: libc::c_int = -1;
@@ -142,14 +146,18 @@ fn tune_allocator_for_repeating_large_buffers() {
 #[cfg(not(target_os = "linux"))]
 const fn tune_allocator_for_repeating_large_buffers() {}
 
-/// write fd of the signal handler's self-pipe, installed once in
-/// [`install_shutdown_signals`] and read by the forwarder thread
+/// write end of the signal handler's self-pipe
+///
+/// installed once in [`install_shutdown_signals`] and read by the forwarder
+/// thread
 #[cfg(unix)]
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
-/// async-signal-safe handler: writes one byte to the self-pipe. the
-/// forwarder thread reads it and posts `Shutdown`. sending on the channel
-/// here would not be safe (mpsc locks). `write(2)` is async-signal-safe
+/// async-signal-safe handler that writes a byte to the self-pipe
+///
+/// the forwarder thread reads it and posts `Shutdown`. sending on the
+/// channel here would not be safe (mpsc locks). `write(2)` is
+/// async-signal-safe
 #[cfg(unix)]
 extern "C" fn shutdown_signal_handler(_: libc::c_int) {
   let fd = SIGNAL_WRITE_FD.load(Ordering::Acquire);
@@ -164,11 +172,13 @@ extern "C" fn shutdown_signal_handler(_: libc::c_int) {
   }
 }
 
-/// install SIGINT/SIGTERM handlers routed through a self-pipe so the main
-/// loop wakes via a `Shutdown` message and `DaemonApp` drops in order.
-/// the default `Term` disposition would skip rust drops and run the gpu
-/// driver's atexit cleanup, which deadlocks on NVIDIA unless the wgpu
-/// device and instance were dropped first
+/// installs SIGINT and SIGTERM handlers that post `Shutdown`
+///
+/// the handlers are routed through a self-pipe so the main loop wakes via a
+/// `Shutdown` message and `DaemonApp` drops in order. the default `Term`
+/// disposition would skip rust drops and run the gpu driver's atexit
+/// cleanup, which deadlocks on NVIDIA unless the wgpu device and instance
+/// were dropped first
 #[cfg(unix)]
 fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   use anyhow::Context;
@@ -216,18 +226,21 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   });
   Ok(())
 }
-/// sender the console control handler posts `Shutdown` through. set once in
-/// [`install_shutdown_signals`] before the handler is registered
+/// sender the console control handler posts `Shutdown` through
+///
+/// set once in [`install_shutdown_signals`] before the handler is
+/// registered
 #[cfg(windows)]
 static SHUTDOWN_TX: std::sync::Mutex<Option<Sender<DaemonMsg>>> = std::sync::Mutex::new(None);
 
-/// console control handler for Ctrl-C / console-close. runs on a
-/// windows-injected thread (not a signal context), so it can send on the
-/// mpsc directly. posts `Shutdown` so the main loop breaks and `DaemonApp`
-/// drops in order before exit. returning TRUE tells windows we handled it,
-/// so it doesn't terminate us mid-drop. the ordered drop keeps the gpu
-/// driver's atexit cleanup from running against a live device, which
-/// deadlocks on NVIDIA
+/// console control handler for Ctrl-C and console close
+///
+/// runs on a windows-injected thread (not a signal context), so it can send
+/// on the mpsc directly. posts `Shutdown` so the main loop breaks and
+/// `DaemonApp` drops in order before exit. returning TRUE tells windows the
+/// event was handled, so it doesn't terminate the process mid-drop. the
+/// ordered drop keeps the gpu driver's atexit cleanup from running against
+/// a live device, which deadlocks on NVIDIA
 #[cfg(windows)]
 unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core::BOOL {
   if let Ok(guard) = SHUTDOWN_TX.lock()
