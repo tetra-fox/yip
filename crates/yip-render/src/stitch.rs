@@ -988,12 +988,12 @@ fn available_memory_bytes() -> Option<u64> {
   }
 }
 
-#[cfg(test)]
+// MemAvailable, which the check reads, exists only on linux
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
   use super::*;
 
   #[test]
-  #[cfg(target_os = "linux")]
   fn alloc_check_rejects_sizes_past_u64() {
     // 2^31 * 2^31 * 4 bytes is 2^64, which wraps to 0 in u64 arithmetic
     assert!(ensure_alloc_fits(1 << 31, 1 << 31).is_err());
