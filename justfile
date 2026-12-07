@@ -54,9 +54,8 @@ pick:
 pick-debug:
     cargo run --quiet -- -i -c -vv
 
-# interactive record -> /tmp/yip-<timestamp>.mp4, ctrl-c or the panel's stop saves.
-# extra flags pass through to `yip rec` (just rec --audio)
-rec *args:
+# interactive record -> /tmp/yip-<timestamp>.mp4, extra flags pass through (just rec --audio)
+rec *ARGS:
     cargo run --quiet -- rec -o "/tmp/yip-%Y%m%d-%H%M%S.mp4" "$@"
 
 # start the daemon in the foreground (Ctrl-C to stop)
