@@ -26,12 +26,13 @@
 //! chrome failure is never fatal: a compositor without layer-shell
 //! records fine, it just gets no on-screen controls (ctrl-c stops)
 
-use std::os::fd::AsRawFd as _;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use calloop::EventLoop;
+use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
   compositor::{CompositorHandler, CompositorState, Region},
   delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
@@ -60,9 +61,7 @@ use smithay_client_toolkit::{
   },
 };
 use wayland_client::{
-  Connection, EventQueue, QueueHandle,
-  backend::WaylandError,
-  delegate_noop,
+  Connection, QueueHandle, delegate_noop,
   globals::registry_queue_init,
   protocol::{
     wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm,
@@ -765,44 +764,6 @@ const TICK: Duration = Duration::from_millis(100);
 /// how long the compositor gets to configure the first surface
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// sends queued requests and dispatches what arrives within `timeout`
-fn dispatch_within(
-  queue: &mut EventQueue<UiState>,
-  state: &mut UiState,
-  timeout: Duration,
-) -> Result<()> {
-  queue.flush().context("sending wayland requests")?;
-  if let Some(guard) = queue.prepare_read() {
-    let mut pfd = libc::pollfd {
-      fd: guard.connection_fd().as_raw_fd(),
-      events: libc::POLLIN,
-      revents: 0,
-    };
-    let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-    // SAFETY: one valid pollfd, whose fd the guard keeps open
-    let n = unsafe { libc::poll(&mut pfd, 1, ms) };
-    if n < 0 {
-      let e = std::io::Error::last_os_error();
-      // the stop signal's handler interrupts the wait. the caller's next
-      // check sees what it set
-      if e.kind() != std::io::ErrorKind::Interrupted {
-        return Err(e).context("waiting on the wayland socket");
-      }
-    } else if n > 0 {
-      match guard.read() {
-        Ok(_) => {}
-        // a readable socket can still hold no complete message
-        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-        Err(e) => return Err(e).context("reading wayland events"),
-      }
-    }
-  }
-  queue
-    .dispatch_pending(state)
-    .context("dispatching wayland events")?;
-  Ok(())
-}
-
 fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let conn = Connection::connect_to_env().context("connecting to wayland")?;
   let (globals, mut event_queue) =
@@ -861,13 +822,17 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   event_queue.roundtrip(&mut state)?;
 
   state.viewporter = viewporter;
-  let shown = show(&mut event_queue, &mut state, &qh);
+  let mut event_loop: EventLoop<UiState> =
+    EventLoop::try_new().context("creating the chrome's event loop")?;
+  WaylandSource::new(conn.clone(), event_queue)
+    .insert(event_loop.handle())
+    .map_err(|e| e.error)
+    .context("watching the wayland socket")?;
+  let shown = show(&mut event_loop, &mut state, &qh);
   drop_surface(&mut state);
   // begin_recording returns when this thread exits and promises the
   // overlay is gone, so wait for the compositor to process the destroy
-  let torn_down = event_queue
-    .roundtrip(&mut state)
-    .context("tearing down the chrome");
+  let torn_down = conn.roundtrip().context("tearing down the chrome");
   shown?;
   torn_down?;
   Ok(())
@@ -875,7 +840,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
 
 /// creates the chrome surface and runs it until the chrome is finished
 fn show(
-  event_queue: &mut EventQueue<UiState>,
+  event_loop: &mut EventLoop<UiState>,
   state: &mut UiState,
   qh: &QueueHandle<UiState>,
 ) -> Result<()> {
@@ -891,7 +856,9 @@ fn show(
     if left.is_zero() {
       anyhow::bail!("the compositor never configured the chrome surface");
     }
-    dispatch_within(event_queue, state, left)?;
+    event_loop
+      .dispatch(left, state)
+      .context("dispatching wayland events")?;
   }
   apply_input_region(state)?;
 
@@ -931,7 +898,9 @@ fn show(
         layer.wl_surface().commit();
       }
     }
-    dispatch_within(event_queue, state, TICK)?;
+    event_loop
+      .dispatch(TICK, state)
+      .context("dispatching wayland events")?;
   }
   Ok(())
 }

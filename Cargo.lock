@@ -3141,6 +3141,8 @@ name = "yip-rec"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "calloop",
+ "calloop-wayland-source",
  "clap",
  "drm-fourcc",
  "ffmpeg-the-third",

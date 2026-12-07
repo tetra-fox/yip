@@ -14,8 +14,8 @@ workspace = true
 yip-capture.workspace = true
 yip-render.workspace = true
 anyhow.workspace = true
-# EAGAIN for the encoder drain (all platforms), and on linux poll on the
-# panel's wayland fd and dmabuf fences
+# EAGAIN for the encoder drain (all platforms), and on linux poll on dmabuf
+# fences
 libc.workspace = true
 clap.workspace = true
 ffmpeg-the-third.workspace = true
@@ -35,6 +35,9 @@ drm-fourcc.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 smithay-client-toolkit.workspace = true
+# the panel's event loop, waiting on the wayland socket with a timeout
+calloop.workspace = true
+calloop-wayland-source.workspace = true
 # kwin's window geometry, for the panel to follow a window
 zbus.workspace = true
 # zbus's DeserializeDict derive expands to serde's derive, which names the

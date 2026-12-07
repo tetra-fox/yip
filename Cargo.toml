@@ -56,6 +56,9 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-hyprland = { version = "1", features = ["client"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 smithay-client-toolkit = "0.20"
+# the versions smithay-client-toolkit's default features already pull in
+calloop = "0.14.4"
+calloop-wayland-source = "0.4.1"
 # the recording panel and the picker tooltip: font layout, outlines and shapes
 ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
