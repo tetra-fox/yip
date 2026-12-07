@@ -23,7 +23,8 @@ pub(super) struct MagCapture {
   phys_origin: (u32, u32),
   /// shm params from the Buffer event
   ///
-  /// the buffer itself is created on BufferDone (or immediately pre-v3)
+  /// the buffer itself is created on BufferDone (or immediately pre-v3).
+  /// still `None` then means the output offered no format we decode
   shm_params: Option<(u32, u32, u32, wl_shm::Format)>,
   buffer: Option<smithay_client_toolkit::shm::slot::Buffer>,
   y_invert: bool,
@@ -31,10 +32,12 @@ pub(super) struct MagCapture {
 
 /// requests the next magnifier region capture
 ///
-/// does nothing while one is in flight or the magnifier is hidden. runs
-/// after every dispatch batch, on each frame callback and on the 150 ms
-/// timer. the Ready and Failed handlers clear the in-flight slot, so
-/// captures pace themselves at about the compositor's rate
+/// does nothing while one is in flight, the magnifier is hidden or it is
+/// off on the cursor's output. runs after every dispatch batch, on each
+/// frame callback and on the 150 ms timer. the Ready and Failed handlers
+/// clear the in-flight slot and arm a frame callback for the next capture,
+/// so captures pace themselves at about the compositor's rate. a capture
+/// that can never succeed turns the magnifier off instead
 pub(super) fn request_mag_capture(state: &mut AppState) {
   if state.mag_capture.is_some() || state.outcome.is_some() {
     return;
@@ -64,7 +67,7 @@ pub(super) fn request_mag_capture(state: &mut AppState) {
   else {
     return;
   };
-  if !picker.live_textures.get(idx).is_some_and(Option::is_some) {
+  if state.windows[idx].mag_off || !picker.live_textures.get(idx).is_some_and(Option::is_some) {
     return;
   }
   let placement = &picker.placements[idx];
@@ -243,17 +246,23 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
     }
     match event {
       zwlr_screencopy_frame_v1::Event::Buffer {
-        format: WEnum::Value(format),
+        format,
         width,
         height,
         stride,
-      } if yip_capture::shm::decodes(format) => {
-        let cap = state
-          .mag_capture
-          .as_mut()
-          .expect("a magnifier capture is in flight");
-        cap.shm_params = Some((width, height, stride, format));
-        // pre-v3 there is no BufferDone. copy straight away
+      } => {
+        // a format value the bindings don't know is one we can't decode
+        if let WEnum::Value(format) = format
+          && yip_capture::shm::decodes(format)
+        {
+          let cap = state
+            .mag_capture
+            .as_mut()
+            .expect("a magnifier capture is in flight");
+          cap.shm_params = Some((width, height, stride, format));
+        }
+        // pre-v3 there is no BufferDone and this is the only offer, so
+        // copy or give up straight away
         if frame.version() < 3 {
           copy_mag_buffer(state);
         }
@@ -270,14 +279,9 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
       }
       zwlr_screencopy_frame_v1::Event::Ready { .. } => finish_mag_capture(state),
       zwlr_screencopy_frame_v1::Event::Failed => {
+        // transient (output redrawing during a mode change)
         tracing::trace!("magnifier capture failed, retrying on the next paint");
-        if let Some(cap) = state.mag_capture.take() {
-          cap.frame.destroy();
-          // transient (output redrawing during a mode change).
-          // retry on the next paint
-          arm_mag_frame(state, cap.window_idx);
-        }
-        state.mag_last = Some(std::time::Instant::now());
+        retry_mag_capture(state);
       }
       _ => {}
     }
@@ -285,15 +289,22 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
 }
 
 /// create the shm buffer for the advertised params and start the copy
+///
+/// gives up for the rest of the pick when the copy can never happen,
+/// since a retry on every paint would only keep yip and the compositor busy
 fn copy_mag_buffer(state: &mut AppState) {
   let Some(cap) = state.mag_capture.as_mut() else {
     return;
   };
+  let window = cap.window_idx;
   let Some((w, h, stride, format)) = cap.shm_params else {
-    // the compositor offered no shm format we accept
-    tracing::trace!("magnifier capture offered no decodable shm format");
-    cap.frame.destroy();
-    state.mag_capture = None;
+    // an output's shm formats don't change during a pick
+    tracing::warn!(
+      window,
+      "live magnifier off on this output: no decodable shm format"
+    );
+    state.windows[window].mag_off = true;
+    drop_mag_capture(state);
     return;
   };
   if state.mag_pool.is_none() {
@@ -303,9 +314,8 @@ fn copy_mag_buffer(state: &mut AppState) {
     ) {
       Ok(pool) => state.mag_pool = Some(pool),
       Err(e) => {
-        tracing::warn!("creating the magnifier shm pool: {e}");
-        cap.frame.destroy();
-        state.mag_capture = None;
+        tracing::warn!("live magnifier off: creating its shm pool: {e}");
+        turn_mag_off_everywhere(state);
         return;
       }
     }
@@ -317,9 +327,36 @@ fn copy_mag_buffer(state: &mut AppState) {
       cap.buffer = Some(buffer);
     }
     Err(e) => {
-      tracing::warn!("magnifier shm buffer: {e}");
-      cap.frame.destroy();
-      state.mag_capture = None;
+      // growing the memfd can fail under memory pressure that passes
+      tracing::debug!("magnifier shm buffer, retrying on the next paint: {e}");
+      retry_mag_capture(state);
     }
+  }
+}
+
+/// turns the magnifier off on every output, for a shared shm pool failure
+fn turn_mag_off_everywhere(state: &mut AppState) {
+  for window in &mut state.windows {
+    window.mag_off = true;
+  }
+  drop_mag_capture(state);
+}
+
+/// abandons the in-flight capture and retries on its window's next paint
+///
+/// stamps `mag_last` like a completed capture, so the backstop paces a
+/// compositor that fires no frame callback
+fn retry_mag_capture(state: &mut AppState) {
+  if let Some(cap) = state.mag_capture.take() {
+    cap.frame.destroy();
+    arm_mag_frame(state, cap.window_idx);
+  }
+  state.mag_last = Some(std::time::Instant::now());
+}
+
+/// destroys the in-flight capture without asking for another
+fn drop_mag_capture(state: &mut AppState) {
+  if let Some(cap) = state.mag_capture.take() {
+    cap.frame.destroy();
   }
 }

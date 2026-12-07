@@ -98,6 +98,11 @@ struct Window {
   /// the window renders again only after the compositor has painted the
   /// last one, so input faster than the display costs one frame per paint
   frame_pending: bool,
+  /// whether the live magnifier gave up on this window's output
+  ///
+  /// set when its captures can never succeed: the output offers no shm
+  /// format we decode, or the shared shm pool can't hold a capture
+  mag_off: bool,
 }
 
 impl Window {
@@ -390,6 +395,7 @@ pub(crate) fn run(
       scaling,
       last_applied: (0, 0, 0),
       frame_pending: false,
+      mag_off: false,
     });
   }
 
