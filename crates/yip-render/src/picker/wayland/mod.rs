@@ -49,6 +49,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 };
 
 use crate::gpu::Prewarmed;
+use crate::overlay::dispatch_error;
 use yip_capture::OutputCapture;
 
 use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
@@ -374,7 +375,7 @@ pub(crate) fn run(
   // logical size (physical derives from that + scale). don't wait for
   // preferred_scale: Hyprland sometimes emits it only after the first
   // buffer commit, so blocking on it would deadlock
-  drain_until(&mut event_loop, &mut state, |s| {
+  drain_until(&mut event_loop, &mut state, &conn, |s| {
     !s.windows.iter().all(|w| w.configured) && s.outcome.is_none()
   })?;
   if let Some(o) = state.outcome.take() {
@@ -441,6 +442,7 @@ pub(crate) fn run(
       pump_dirty(s);
       request_mag_capture(s);
     })
+    .map_err(|e| dispatch_error(&conn, e))
     .context("calloop run")?;
 
   let outcome = state.outcome.take().unwrap_or(PickerOutcome::Cancelled);
@@ -451,11 +453,13 @@ pub(crate) fn run(
 fn drain_until<F: FnMut(&AppState) -> bool>(
   event_loop: &mut EventLoop<AppState>,
   state: &mut AppState,
+  conn: &Connection,
   mut cond: F,
 ) -> Result<()> {
   while cond(state) {
     event_loop
       .dispatch(None, state)
+      .map_err(|e| dispatch_error(conn, e))
       .context("event loop dispatch")?;
   }
   Ok(())

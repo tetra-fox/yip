@@ -58,7 +58,9 @@ wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 smithay-client-toolkit = "0.20"
 # the versions smithay-client-toolkit's default features already pull in
 calloop = "0.14.4"
-calloop-wayland-source = "0.4.1"
+# log, or it prints protocol errors straight to stderr past the tracing filter.
+# the overlays read the error back off the connection instead
+calloop-wayland-source = { version = "0.4.1", features = ["log"] }
 # the recording panel and the picker tooltip: font layout, outlines and shapes
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }

@@ -54,7 +54,7 @@ use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use yip_render::overlay::Host;
+use yip_render::overlay::{Host, dispatch_error};
 
 use crate::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
 use draw::redraw;
@@ -592,9 +592,9 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     EventLoop::try_new().context("creating the chrome's event loop")?;
   WaylandSource::new(conn.clone(), event_queue)
     .insert(event_loop.handle())
-    .map_err(|e| e.error)
+    .map_err(|e| std::io::Error::from(e.error))
     .context("watching the wayland socket")?;
-  let shown = show(&mut event_loop, &mut state, &qh);
+  let shown = show(&mut event_loop, &mut state, &conn, &qh);
   drop_surface(&mut state);
   // begin_recording returns when this thread exits and promises the
   // overlay is gone, so wait for the compositor to process the destroy
@@ -608,6 +608,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
 fn show(
   event_loop: &mut EventLoop<UiState>,
   state: &mut UiState,
+  conn: &Connection,
   qh: &QueueHandle<UiState>,
 ) -> Result<()> {
   rehome_surface(state, qh, state.current_output)?;
@@ -624,6 +625,7 @@ fn show(
     }
     event_loop
       .dispatch(left, state)
+      .map_err(|e| dispatch_error(conn, e))
       .context("dispatching wayland events")?;
   }
   apply_input_region(state)?;
@@ -666,6 +668,7 @@ fn show(
     }
     event_loop
       .dispatch(TICK, state)
+      .map_err(|e| dispatch_error(conn, e))
       .context("dispatching wayland events")?;
   }
   Ok(())
