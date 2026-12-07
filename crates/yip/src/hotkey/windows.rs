@@ -1,6 +1,6 @@
 //! windows global hotkeys via RegisterHotKey. registering with a null hwnd
 //! posts WM_HOTKEY to the calling thread's message queue, so the daemon runs
-//! this on a dedicated thread with a plain GetMessage pump; no window needed
+//! this on a dedicated thread with a plain GetMessage pump and no window
 
 use anyhow::{Result, bail};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -15,16 +15,17 @@ pub(crate) struct WindowsHotkeys;
 
 impl HotkeyBackend for WindowsHotkeys {
   fn run(self: Box<Self>, bindings: Vec<Binding>, sink: ActionSink) -> Result<()> {
-    // the hotkey id is the index into `actions`; WM_HOTKEY's wParam
-    // carries it back on press. register each chord independently: a
-    // chord another app already owns fails with ERROR_HOTKEY_ALREADY_
-    // REGISTERED, and one taken chord shouldn't cost the rest. a failed
-    // id stays in `actions` (never fired) to keep index == id
+    // the hotkey id is the index into `actions`, and WM_HOTKEY's wParam
+    // carries it back on press. register each chord independently: a chord
+    // another app already owns fails with
+    // ERROR_HOTKEY_ALREADY_REGISTERED, and one taken chord shouldn't cost
+    // the rest. a failed id stays in `actions` (never fired) to keep
+    // index == id
     let mut actions: Vec<Action> = Vec::with_capacity(bindings.len());
     let mut registered = 0usize;
     for (i, b) in bindings.into_iter().enumerate() {
       let vk = vk_code(&b.chord.key);
-      // SAFETY: null hwnd routes WM_HOTKEY to this thread's queue; ids
+      // SAFETY: null hwnd routes WM_HOTKEY to this thread's queue, and ids
       // are unique across the loop
       match unsafe { RegisterHotKey(None, i as i32, chord_modifiers(&b.chord), vk) } {
         Ok(()) => {
@@ -39,14 +40,12 @@ impl HotkeyBackend for WindowsHotkeys {
       bail!("no hotkeys registered; every chord is already in use");
     }
 
-    // block on this thread's queue; WM_HOTKEY wakes us with the id.
-    // WM_HOTKEY arrives as a thread message (null hwnd), which
-    // GetMessageW with a null hwnd retrieves
+    // block on this thread's queue. WM_HOTKEY wakes it with the id
     let mut msg = MSG::default();
     loop {
       // SAFETY: msg is a valid out-param
       let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-      // 0 = WM_QUIT, -1 = error; either way stop pumping
+      // 0 = WM_QUIT, -1 = error. either way stop pumping
       if got.0 <= 0 {
         break;
       }
@@ -60,7 +59,7 @@ impl HotkeyBackend for WindowsHotkeys {
     for id in 0..actions.len() as i32 {
       // fails only for the ids whose registration failed above, which
       // have nothing to undo
-      // SAFETY: unregistering the ids registered above
+      // SAFETY: no preconditions. an id that was never registered just fails
       let _ = unsafe { UnregisterHotKey(None, id) };
     }
     Ok(())
