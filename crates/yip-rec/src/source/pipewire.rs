@@ -7,7 +7,9 @@
 //!
 //! the stream's `process` callback converts the newest frame while it's still
 //! dequeued, so the producer can't reuse the buffer before the gpu has read
-//! it, and hands the result to [`FrameSource::next_frame`] over a channel
+//! it. the result replaces any unread frame in a one-frame slot that
+//! [`FrameSource::next_frame`] reads, so a reader running behind costs no
+//! memory
 //!
 //! dmabuf only, like the ext path: every format offered is one
 //! [`import_to_wgpu`](yip_capture::import_to_wgpu) samples, with
@@ -28,6 +30,7 @@ use std::cell::RefCell;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -82,8 +85,8 @@ type Fitted = (FrameConverter, (u32, u32));
 enum Event {
   /// the producer fixated a format, again on every renegotiation
   Format(Negotiated),
-  /// a converted frame at the encoder's size
-  Frame(Vec<u8>),
+  /// the [`Handoff`] slot went from empty to holding a frame
+  Frame,
   /// why the stream can't deliver frames any more
   Failed(String),
 }
@@ -94,10 +97,46 @@ enum Command {
   Start(Fitted),
   /// swaps in a converter rebuilt for a renegotiated size
   Refit(Fitted),
-  /// hands back a frame's buffer for reuse
-  Spent(Vec<u8>),
   /// ends the stream and its thread
   Stop,
+}
+
+/// the newest converted frame and the buffer for the next one
+///
+/// every buffer is at the encoder's size. three exist at most: the
+/// converter's, the reader's and one here
+#[derive(Default)]
+struct Handoff {
+  /// the newest converted frame nobody has read yet
+  newest: Option<Vec<u8>>,
+  /// the buffer the reader handed back
+  spare: Option<Vec<u8>>,
+}
+
+impl Handoff {
+  /// moves the frame in `converted` here and refills it with a free buffer
+  ///
+  /// an unread frame is overwritten. returns true when the slot was empty,
+  /// which is when the reader needs an [`Event::Frame`]
+  fn publish(&mut self, converted: &mut Vec<u8>) -> bool {
+    let notify = self.newest.is_none();
+    let free = self
+      .newest
+      .take()
+      .or_else(|| self.spare.take())
+      .unwrap_or_else(|| vec![0u8; converted.len()]);
+    self.newest = Some(std::mem::replace(converted, free));
+    notify
+  }
+
+  /// swaps the newest frame into `rgba` and keeps the old buffer as spare
+  fn take(&mut self, rgba: &mut Vec<u8>) {
+    let frame = self
+      .newest
+      .take()
+      .expect("each frame event follows a publish into an empty slot");
+    self.spare = Some(std::mem::replace(rgba, frame));
+  }
 }
 
 /// state the stream callbacks and the command handler share
@@ -112,8 +151,7 @@ struct Shared {
   /// set by [`Command::Start`]. frames from before that are handed straight
   /// back
   conv: Option<Fitted>,
-  /// frame buffers the recording thread is done with
-  spare: Vec<Vec<u8>>,
+  handoff: Arc<Mutex<Handoff>>,
   events: Sender<Event>,
 }
 
@@ -127,6 +165,7 @@ impl Shared {
 
 pub(crate) struct PipewireFrameSource<'w> {
   events: Receiver<Event>,
+  handoff: Arc<Mutex<Handoff>>,
   commands: pw::channel::Sender<Command>,
   /// taken by drop to join
   thread: Option<JoinHandle<()>>,
@@ -162,21 +201,27 @@ impl<'w> PipewireFrameSource<'w> {
   )]
   pub(crate) fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
     let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
+    // unbounded, since frames go through the handoff and at most one frame
+    // event waits at a time
     let (events_tx, events) = std::sync::mpsc::channel::<Event>();
     let (commands, commands_rx) = pw::channel::channel::<Command>();
+    let handoff = Arc::new(Mutex::new(Handoff::default()));
     let thread = std::thread::Builder::new()
       .name("rec-video".into())
-      .spawn(move || {
-        if let Err(e) = stream_thread(node, &formats, events_tx.clone(), commands_rx) {
-          // fails only when the recording side is gone, and it stopped
-          // listening on purpose then
-          let _ = events_tx.send(Event::Failed(format!("{e:#}")));
+      .spawn({
+        let handoff = Arc::clone(&handoff);
+        move || {
+          if let Err(e) = stream_thread(node, &formats, handoff, events_tx.clone(), commands_rx) {
+            // fails only when the recording side is gone, and it stopped
+            // listening on purpose then
+            let _ = events_tx.send(Event::Failed(format!("{e:#}")));
+          }
         }
       })
       .context("spawning the PipeWire video thread")?;
     let format = match events.recv_timeout(NEGOTIATION_TIMEOUT) {
       Ok(Event::Format(format)) => format,
-      Ok(Event::Frame(_)) => unreachable!("frames flow only after start"),
+      Ok(Event::Frame) => unreachable!("frames flow only after start"),
       Ok(Event::Failed(e)) => {
         crate::pw_thread::stop(&commands, Command::Stop, thread);
         bail!("negotiating with PipeWire node {node}: {e}");
@@ -202,6 +247,7 @@ impl<'w> PipewireFrameSource<'w> {
     );
     Ok(Self {
       events,
+      handoff,
       commands,
       thread: Some(thread),
       warmed,
@@ -256,8 +302,8 @@ impl FrameSource for PipewireFrameSource<'_> {
   fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
     let mut fresh = false;
     loop {
-      // after one frame only what's already queued gets read, so a consumer
-      // running behind skips to the newest. an expired deadline still gets
+      // after one frame only what's already queued gets read, so a format
+      // change queued behind it applies now. an expired deadline still gets
       // one non-blocking pass
       let event = if fresh {
         match self.events.try_recv() {
@@ -276,9 +322,12 @@ impl FrameSource for PipewireFrameSource<'_> {
         }
       };
       match event {
-        Event::Frame(rgba) => {
-          let spent = std::mem::replace(&mut self.rgba, rgba);
-          self.send(Command::Spent(spent))?;
+        Event::Frame => {
+          self
+            .handoff
+            .lock()
+            .expect("handoff mutex")
+            .take(&mut self.rgba);
           fresh = true;
         }
         Event::Format(format) => self.refit(format)?,
@@ -304,6 +353,7 @@ impl Drop for PipewireFrameSource<'_> {
 fn stream_thread(
   node: u32,
   formats: &[Vec<u8>],
+  handoff: Arc<Mutex<Handoff>>,
   events: Sender<Event>,
   commands: pw::channel::Receiver<Command>,
 ) -> Result<()> {
@@ -323,7 +373,7 @@ fn stream_thread(
   let shared = Rc::new(RefCell::new(Shared {
     format: None,
     conv: None,
-    spare: Vec::new(),
+    handoff,
     events,
   }));
   let listener = stream
@@ -398,10 +448,6 @@ fn stream_thread(
         Command::Refit(fitted) => {
           shared.borrow_mut().conv = Some(fitted);
           on_process(&stream, &shared)
-        }
-        Command::Spent(rgba) => {
-          shared.borrow_mut().spare.push(rgba);
-          Ok(())
         }
         Command::Stop => {
           mainloop.quit();
@@ -666,9 +712,14 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
   };
   conv.convert(frame)?;
   // every converter renders at the encoder's size, so any spare fits
-  let spare = s.spare.pop().unwrap_or_else(|| vec![0u8; conv.rgba.len()]);
-  let rgba = std::mem::replace(&mut conv.rgba, spare);
-  s.report(Event::Frame(rgba));
+  let notify = s
+    .handoff
+    .lock()
+    .expect("handoff mutex")
+    .publish(&mut conv.rgba);
+  if notify {
+    s.report(Event::Frame);
+  }
   Ok(())
 }
 
@@ -693,5 +744,34 @@ fn wait_for_writes(fd: BorrowedFd<'_>) -> Result<()> {
     if err.kind() != std::io::ErrorKind::Interrupted {
       return Err(err).context("waiting on the frame's dmabuf fence");
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::Handoff;
+
+  #[test]
+  fn handoff_holds_three_buffers_whatever_the_reader_does() {
+    let mut handoff = Handoff::default();
+    let mut converted = vec![0u8; 4];
+    let mut reader = vec![0u8; 4];
+    let mut notices = 0;
+    // a reader that stalls for a while, then reads every few frames
+    for i in 0..1000u32 {
+      converted.fill(u8::try_from(i % 256).expect("below 256"));
+      if handoff.publish(&mut converted) {
+        notices += 1;
+      }
+      let held = usize::from(handoff.newest.is_some()) + usize::from(handoff.spare.is_some());
+      assert!(held <= 1, "slot and spare hold {held} buffers at frame {i}");
+      if i > 500 && i % 7 == 0 {
+        handoff.take(&mut reader);
+        // the reader gets the newest frame, not the oldest unread one
+        assert_eq!(reader[0], u8::try_from(i % 256).expect("below 256"));
+      }
+    }
+    // one notice per read plus the first, never one per frame
+    assert_eq!(notices, 1 + (501..1000).filter(|i| i % 7 == 0).count());
   }
 }
