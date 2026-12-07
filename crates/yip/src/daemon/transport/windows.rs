@@ -229,7 +229,7 @@ fn create_instance(name: &[u16], security: &UserOnlySecurity, first: bool) -> io
   Ok(handle)
 }
 
-/// block until a client connects to `handle`, wrapping it as a Stream
+/// blocks until a client connects to `handle`, wrapping it as a Stream
 fn connect_instance(handle: HANDLE) -> io::Result<Stream> {
   // SAFETY: handle is a fresh pipe instance not yet connected. None means a
   // blocking connect
@@ -310,7 +310,7 @@ pub(crate) fn listen() -> Result<Listener> {
 /// no-op: a named pipe has no filesystem entry to remove
 pub(crate) const fn cleanup() {}
 
-/// human-readable endpoint for log lines
+/// returns a human-readable endpoint for log lines
 pub(crate) fn endpoint_display() -> String {
   pipe_name_string().unwrap_or_else(|_| format!(r"\\.\pipe\{NAME}.<user SID>"))
 }
@@ -354,7 +354,7 @@ impl TokenUserBuffer {
   }
 }
 
-/// the TOKEN_USER of `process`
+/// reads the TOKEN_USER of `process`
 fn token_user(process: HANDLE) -> io::Result<TokenUserBuffer> {
   let mut token = HANDLE::default();
   // SAFETY: process is a handle with query access. token is a valid
@@ -380,7 +380,7 @@ fn token_user(process: HANDLE) -> io::Result<TokenUserBuffer> {
   Ok(TokenUserBuffer(buf))
 }
 
-/// the current process's user SID in string form (`S-1-5-21-...`)
+/// returns the current process's user SID in string form (`S-1-5-21-...`)
 fn current_user_sid() -> io::Result<String> {
   // SAFETY: the pseudo-handle needs no closing
   let ours = token_user(unsafe { GetCurrentProcess() })?;
