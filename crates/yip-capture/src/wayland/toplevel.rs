@@ -1,7 +1,8 @@
-//! per-window capture via the portable
-//! `ext-foreign-toplevel-image-capture-source-manager-v1`, addressed by
-//! the ext-foreign-toplevel-list identifier. the fallback when the
-//! Hyprland-native path in `hyprland.rs` isn't available or the picker
+//! per-window capture via the portable ext toplevel source
+//!
+//! captures through `ext-foreign-toplevel-image-capture-source-manager-v1`,
+//! addressed by the ext-foreign-toplevel-list identifier. the fallback when
+//! the Hyprland-native path in `hyprland.rs` isn't available or the picker
 //! only resolved a wayland identifier. toplevel sessions ride the same
 //! ext-image-copy-capture machinery as output captures, so the dmabuf
 //! negotiation (and its shm fallback) is entirely shared
@@ -17,10 +18,12 @@ use super::{
 };
 
 impl Bindings {
-  /// open one image-copy-capture session against the ext toplevel
-  /// source manager, keyed by [`TOPLEVEL_SESSION_ID`]. both the dmabuf
-  /// and shm drivers consume the result. each attempt opens a fresh
-  /// session because the drive functions tear theirs down on every exit
+  /// opens an image-copy-capture session on a toplevel
+  ///
+  /// opens one session against the ext toplevel source manager, keyed by
+  /// [`TOPLEVEL_SESSION_ID`]. both the dmabuf and shm drivers consume the
+  /// result. each attempt opens a fresh session because the drive functions
+  /// tear theirs down on every exit
   fn open_ext_toplevel_session(
     &self,
     event_queue: &mut EventQueue<State>,
@@ -58,7 +61,9 @@ impl Bindings {
 }
 
 impl WaylandCapturer {
-  /// capture against `ext-foreign-toplevel-image-capture-source-manager-v1`,
+  /// captures a window via the ext toplevel source, dmabuf first
+  ///
+  /// captures against `ext-foreign-toplevel-image-capture-source-manager-v1`,
   /// dmabuf first, then a fresh shm session like the output path
   pub(super) fn capture_ext_toplevel(
     &mut self,
