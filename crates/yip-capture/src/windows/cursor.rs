@@ -7,7 +7,7 @@
 
 use windows::Win32::Graphics::Gdi::{
   BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-  DeleteDC, DeleteObject, HGDIOBJ, SelectObject,
+  DeleteDC, DeleteObject, GdiFlush, HGDIOBJ, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
   CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HICON, ICONINFO,
@@ -110,8 +110,10 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   // SAFETY: hbmp is a valid bitmap selected into our dc
   let old = unsafe { SelectObject(dc, HGDIOBJ(hbmp.0)) };
 
-  // SAFETY: the DIB holds w*h top-down 32-bit pixels
-  let dib = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize) };
+  let dib_len = (w * h * 4) as usize;
+  // SAFETY: bits is non-null and the DIB holds w*h*4 bytes of top-down
+  // pixels. no GDI call runs while this slice lives
+  let dib = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), dib_len) };
   // load the capture into the DIB, reordering our RGBA to the DIB's BGRA.
   // the fourth byte of a BI_RGB DIB is reserved and GDI doesn't keep it
   for (d, s) in dib
@@ -142,6 +144,15 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   if let Err(e) = drawn {
     tracing::warn!("DrawIconEx failed, the screenshot has no cursor: {e}");
   }
+  // GDI may batch DrawIconEx, and the DIB bits are only current after a flush
+  // SAFETY: no preconditions
+  if !unsafe { GdiFlush() }.as_bool() {
+    tracing::warn!("GdiFlush failed, the screenshot cursor may be incomplete");
+  }
+  // SAFETY: bits is non-null and the DIB holds w*h*4 bytes of top-down
+  // pixels. GDI finished writing them at the flush above and no GDI call
+  // runs while this slice lives
+  let dib = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), dib_len) };
   // read the composited pixels back, reordering BGRA to our RGBA. the
   // reserved byte comes back zeroed wherever DrawIconEx blitted, and every
   // capture is opaque anyway
