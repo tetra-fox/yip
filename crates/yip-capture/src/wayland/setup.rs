@@ -1,8 +1,10 @@
-//! Wayland connection bootstrap: bind the compositor globals the capturer
-//! needs and roundtrip until every wl_output has reported its xdg-output
-//! logical layout. [`super::WaylandCapturer::new`] calls [`setup`] once at
-//! connect. hot-plugged outputs are bound later by the wl_registry Dispatch
-//! handler in `dispatch.rs`
+//! Wayland connection bootstrap
+//!
+//! binds the compositor globals the capturer needs and roundtrips until
+//! every wl_output has reported its xdg-output logical layout.
+//! [`super::WaylandCapturer::new`] calls [`setup`] once at connect.
+//! hot-plugged outputs are bound later by the wl_registry Dispatch handler
+//! in `dispatch.rs`
 
 use anyhow::{Context, Result, bail};
 use wayland_client::{
@@ -21,8 +23,10 @@ use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_e
 use super::kwin::KwinScreenshot;
 use super::{Bindings, ExtCapture, OutputPath, State};
 
-/// bind globals + roundtrip until every wl_output has its xdg-output
-/// layout, after which outputs are accessible via [`State::ready_outputs`]
+/// binds globals and waits for every output's layout
+///
+/// roundtrips until every wl_output has its xdg-output layout, after which
+/// outputs are accessible via [`State::ready_outputs`]
 pub(super) fn setup(
   conn: &Connection,
 ) -> Result<(
@@ -74,6 +78,8 @@ pub(super) fn setup(
   ))
 }
 
+/// picks the output capture path the compositor supports
+///
 /// ext-image-copy-capture when the compositor has it, else KWin's D-Bus
 /// screenshot interface. the bus is only touched when ext is missing
 fn bind_output_path(
