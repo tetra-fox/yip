@@ -53,8 +53,9 @@ pub(crate) fn print_version() {
     .map_or(0, |d| d.subsec_nanos() as usize)
     % TAGLINES.len();
   let tagline = TAGLINES[idx];
+  let italic = clap::builder::styling::Style::new().italic();
   println!(
-    "{FIGLET}       {}\n\n\x1b[3m{tagline}\x1b[0m",
+    "{FIGLET}       {}\n\n{italic}{tagline}{italic:#}",
     env!("CARGO_PKG_VERSION"),
   );
 }
