@@ -306,9 +306,12 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
   );
   layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
   layer.set_exclusive_zone(-1);
-  layer.set_keyboard_interactivity(if is_region {
-    // on-demand: esc works after the user clicks the panel; an
-    // exclusive grab would steal the whole keyboard mid-recording
+  // on-demand: esc works after the user clicks the panel; an exclusive
+  // grab would steal the whole keyboard mid-recording. KWin focuses any
+  // top or overlay surface that accepts focus as soon as it maps, so there
+  // the chrome accepts focus only from a panel click until the keyboard
+  // leaves
+  layer.set_keyboard_interactivity(if is_region && state.host != Host::Kwin {
     KeyboardInteractivity::OnDemand
   } else {
     KeyboardInteractivity::None
@@ -615,6 +618,15 @@ impl UiState {
       PHASE_COUNTDOWN => self.control.cancel.store(true, Ordering::Release),
       PHASE_RECORDING => self.control.stop.store(true, Ordering::Release),
       _ => {}
+    }
+  }
+
+  /// switch the chrome's keyboard interactivity and commit it on its own.
+  /// the attached buffer stays as it is
+  fn set_keyboard_interactivity(&self, interactivity: KeyboardInteractivity) {
+    if let Some(layer) = &self.layer {
+      layer.set_keyboard_interactivity(interactivity);
+      layer.commit();
     }
   }
 
@@ -1289,6 +1301,9 @@ impl KeyboardHandler for UiState {
     _: &WlSurface,
     _: u32,
   ) {
+    if self.host == Host::Kwin {
+      self.set_keyboard_interactivity(KeyboardInteractivity::None);
+    }
   }
   fn press_key(
     &mut self,
@@ -1360,6 +1375,11 @@ impl PointerHandler for UiState {
         PointerEventKind::Leave { .. } => self.panel_pointer = None,
         PointerEventKind::Motion { .. } => self.panel_pointer = Some(phys),
         PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
+          // presses only land on the panel. on KWin the chrome starts
+          // accepting focus here, and KWin focuses it when that commits
+          if self.host == Host::Kwin {
+            self.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+          }
           let Some(geom) = self.geom.as_ref() else {
             continue;
           };
