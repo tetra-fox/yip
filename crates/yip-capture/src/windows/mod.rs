@@ -91,8 +91,12 @@ impl Capturer for WindowsCapturer {
           .join()
           .map_err(|_| anyhow!("background capture thread panicked"))?;
       }
-      // request differs from the prefetch; its result is dropped and we
-      // capture fresh below
+      // the thread may still hold duplications of these outputs, and
+      // DuplicateOutput refuses a second one from the same process. its
+      // result is for another output set or cursor choice, so it goes unused
+      if p.handle.join().is_err() {
+        tracing::debug!("stale background capture thread panicked");
+      }
     }
     capture_all(request.outputs, request.include_cursor)
   }
