@@ -1,4 +1,4 @@
-use yip_capture::OutputCapture;
+use yip_capture::{OutputCapture, Rect};
 
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
@@ -66,14 +66,14 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
           // plus 1px gap live just outside the region, and a
           // region flush with a monitor edge would push that
           // side's border off-screen
-          let (x, y, w, h) = p.logical_rect();
+          let r = p.logical_rect();
           DragClamp {
-            bounds: (
-              x + 2.0,
-              y + 2.0,
-              x + (w - 2.0).max(3.0),
-              y + (h - 2.0).max(3.0),
-            ),
+            bounds: Rect {
+              min_x: r.min_x + 2.0,
+              min_y: r.min_y + 2.0,
+              max_x: r.min_x + (r.width() - 2.0).max(3.0),
+              max_y: r.min_y + (r.height() - 2.0).max(3.0),
+            },
             rx: p.physical_per_logical().0,
             ry: p.physical_per_logical().1,
           }
@@ -81,8 +81,8 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       }
       // selection_corners measures room from the anchor, so it starts
       // inside the bounds. a press in the recording inset lands on its edge
-      let (min_x, min_y, max_x, max_y) = state.drag_bounds();
-      state.drag_start = Some((vd.0.clamp(min_x, max_x), vd.1.clamp(min_y, max_y)));
+      let b = state.drag_bounds();
+      state.drag_start = Some((vd.0.clamp(b.min_x, b.max_x), vd.1.clamp(b.min_y, b.max_y)));
       invalidate(state);
       PickerOutcome::Continue
     }
@@ -388,7 +388,7 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
 
 /// returns the tooltip's text lines, `None` when the cursor is elsewhere
 ///
-/// the tooltip shows on the monitor whose logical_rect contains the cursor
+/// the tooltip shows on the monitor whose logical rect contains the cursor
 fn tooltip_lines(
   cursor_vd: (f64, f64),
   corners: Option<((f64, f64), (f64, f64))>,
@@ -396,10 +396,7 @@ fn tooltip_lines(
   all_placements: &[OutputCapture],
   tooltip_space: yip_capture::CoordinateSpace,
 ) -> Option<Vec<String>> {
-  let (lo_x, lo_y, lw, lh) = placement.logical_rect();
-  let rel_x = cursor_vd.0 - lo_x;
-  let rel_y = cursor_vd.1 - lo_y;
-  if rel_x < 0.0 || rel_y < 0.0 || rel_x >= lw || rel_y >= lh {
+  if !placement.logical_rect().contains(cursor_vd) {
     return None;
   }
 
@@ -418,20 +415,17 @@ fn tooltip_lines(
     (cursor_vd.1 * coord_scale).round() as i64,
   )];
   lines.extend(corners.map(|(a, b)| {
-    let min_x = a.0.min(b.0);
-    let min_y = a.1.min(b.1);
-    let max_x = a.0.max(b.0);
-    let max_y = a.1.max(b.1);
+    let sel = Rect::from_corners(a, b);
     let size_scale = match tooltip_space {
       yip_capture::CoordinateSpace::Logical => 1.0,
       yip_capture::CoordinateSpace::Physical => all_placements
         .iter()
-        .filter(|p| p.logical_intersects(min_x, min_y, max_x, max_y))
+        .filter(|p| p.logical_rect().intersects(&sel))
         .map(|p| p.physical_per_logical().0)
         .fold(1.0_f64, f64::max),
     };
-    let w = ((max_x - min_x) * size_scale).round() as i64;
-    let h = ((max_y - min_y) * size_scale).round() as i64;
+    let w = (sel.width() * size_scale).round() as i64;
+    let h = (sel.height() * size_scale).round() as i64;
     format!("{w} x {h}")
   }));
   Some(lines)
@@ -448,15 +442,15 @@ fn place_tooltip(
   pixel_size: [f32; 2],
   chrome_clear_px: f32,
 ) {
-  let (lo_x, lo_y, lw, lh) = placement.logical_rect();
-  let rel_x = cursor_vd.0 - lo_x;
-  let rel_y = cursor_vd.1 - lo_y;
+  let mon = placement.logical_rect();
+  let rel_x = cursor_vd.0 - mon.min_x;
+  let rel_y = cursor_vd.1 - mon.min_y;
   let (tw_px, th_px) = (size.0 as f32, size.1 as f32);
 
   let win_w_px = 1.0 / pixel_size[0];
   let win_h_px = 1.0 / pixel_size[1];
-  let cursor_px_x = (rel_x / lw) as f32 * win_w_px;
-  let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
+  let cursor_px_x = (rel_x / mon.width()) as f32 * win_w_px;
+  let cursor_px_y = (rel_y / mon.height()) as f32 * win_h_px;
 
   let display_scale = placement.physical_per_logical().0 as f32;
   let offset = (8.0 * display_scale).max(chrome_clear_px);
@@ -486,12 +480,12 @@ fn fill_magnifier(
   viewport_pixels: u32,
   chrome_clear_px: f32,
 ) {
-  let (lo_x, lo_y, lw, lh) = placement.logical_rect();
-  let rel_x = cursor_vd.0 - lo_x;
-  let rel_y = cursor_vd.1 - lo_y;
-  if rel_x < 0.0 || rel_y < 0.0 || rel_x >= lw || rel_y >= lh {
+  let mon = placement.logical_rect();
+  if !mon.contains(cursor_vd) {
     return;
   }
+  let rel_x = cursor_vd.0 - mon.min_x;
+  let rel_y = cursor_vd.1 - mon.min_y;
 
   // cursor in screenshot-texture (physical) pixel coords
   let (px_per_lx, py_per_ly) = placement.physical_per_logical();
@@ -509,8 +503,8 @@ fn fill_magnifier(
 
   let win_w_px = 1.0 / pixel_size[0];
   let win_h_px = 1.0 / pixel_size[1];
-  let cursor_px_x = (rel_x / lw) as f32 * win_w_px;
-  let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
+  let cursor_px_x = (rel_x / mon.width()) as f32 * win_w_px;
+  let cursor_px_y = (rel_y / mon.height()) as f32 * win_h_px;
 
   let offset = (8.0 * display_scale).max(chrome_clear_px);
   // prefer upper-right of the cursor. flip below when there's no room
@@ -653,16 +647,11 @@ fn translate_anchor(state: &mut PickerState, delta: (f64, f64)) {
 /// caps `delta` so every point in `points` stays within `bounds`
 ///
 /// the point with the least room in a direction sets the cap
-fn clamp_delta(
-  delta: (f64, f64),
-  points: &[(f64, f64)],
-  bounds: (f64, f64, f64, f64),
-) -> (f64, f64) {
-  let (min_x, min_y, max_x, max_y) = bounds;
+fn clamp_delta(delta: (f64, f64), points: &[(f64, f64)], bounds: Rect) -> (f64, f64) {
   let (mut dx, mut dy) = delta;
   for &(px, py) in points {
-    dx = dx.clamp(min_x - px, max_x - px);
-    dy = dy.clamp(min_y - py, max_y - py);
+    dx = dx.clamp(bounds.min_x - px, bounds.max_x - px);
+    dy = dy.clamp(bounds.min_y - py, bounds.max_y - py);
   }
   (dx, dy)
 }

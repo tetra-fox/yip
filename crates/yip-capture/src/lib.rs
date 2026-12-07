@@ -12,6 +12,7 @@ use anyhow::Result;
 mod dmabuf;
 
 mod output;
+mod rect;
 mod select;
 
 #[cfg(target_os = "linux")]
@@ -23,6 +24,7 @@ mod windows;
 #[cfg(target_os = "linux")]
 pub use dmabuf::{DmabufHandle, FOURCC_PREFERENCE, driver_supported_modifiers, import_to_wgpu};
 pub use output::{BufferMapping, BufferTransform, OutputCapture, OutputSource};
+pub use rect::Rect;
 pub use select::{CoordinateSpace, DisplaySelector, Region};
 
 /// continuous capture for recording
@@ -107,10 +109,13 @@ impl OutputInfo {
   /// the right and bottom edges are exclusive, so a point on a seam belongs
   /// to the output that starts there
   pub fn contains_logical(&self, x: f64, y: f64) -> bool {
-    x >= f64::from(self.logical_x)
-      && x < f64::from(self.logical_x + self.logical_width)
-      && y >= f64::from(self.logical_y)
-      && y < f64::from(self.logical_y + self.logical_height)
+    Rect::from_xywh(
+      self.logical_x.into(),
+      self.logical_y.into(),
+      self.logical_width.into(),
+      self.logical_height.into(),
+    )
+    .contains((x, y))
   }
 }
 

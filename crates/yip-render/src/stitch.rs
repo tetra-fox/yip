@@ -19,7 +19,7 @@ use wgpu::util::DeviceExt;
 use crate::png::write_png_streaming;
 #[cfg(target_os = "linux")]
 use yip_capture::BufferTransform;
-use yip_capture::{OutputCapture, OutputSource, Picture};
+use yip_capture::{OutputCapture, OutputSource, Picture, Rect};
 
 use crate::gpu::Prewarmed;
 
@@ -534,8 +534,8 @@ pub(crate) struct IntendedOutput {
   pub(crate) intersecting: Vec<usize>,
   /// largest physical/logical scale among them
   pub(crate) max_scale: f64,
-  /// (min_x, min_y, max_x, max_y) in logical coords, with min<=max
-  pub(crate) bounds: (f64, f64, f64, f64),
+  /// the selected rect in logical coords
+  pub(crate) bounds: Rect,
 }
 
 /// plans the stitch of the rect between `corner_a` and `corner_b`
@@ -546,17 +546,11 @@ pub(crate) fn intended_output(
   corner_a: (f64, f64),
   corner_b: (f64, f64),
 ) -> Option<IntendedOutput> {
-  let min_x = corner_a.0.min(corner_b.0);
-  let min_y = corner_a.1.min(corner_b.1);
-  let max_x = corner_a.0.max(corner_b.0);
-  let max_y = corner_a.1.max(corner_b.1);
+  let bounds = Rect::from_corners(corner_a, corner_b);
   let intersecting: Vec<usize> = placements
     .iter()
     .enumerate()
-    .filter_map(|(i, p)| {
-      p.logical_intersects(min_x, min_y, max_x, max_y)
-        .then_some(i)
-    })
+    .filter_map(|(i, p)| p.logical_rect().intersects(&bounds).then_some(i))
     .collect();
   if intersecting.is_empty() {
     return None;
@@ -565,13 +559,13 @@ pub(crate) fn intended_output(
     .iter()
     .map(|&i| placements[i].physical_per_logical().0)
     .fold(1.0_f64, f64::max);
-  let out_w = ((max_x - min_x) * max_scale).round().max(1.0) as u32;
-  let out_h = ((max_y - min_y) * max_scale).round().max(1.0) as u32;
+  let out_w = (bounds.width() * max_scale).round().max(1.0) as u32;
+  let out_h = (bounds.height() * max_scale).round().max(1.0) as u32;
   Some(IntendedOutput {
     dims: (out_w, out_h),
     intersecting,
     max_scale,
-    bounds: (min_x, min_y, max_x, max_y),
+    bounds,
   })
 }
 
@@ -690,7 +684,7 @@ fn stitch_tile_row(
   target_row_start: usize,
 ) -> Result<()> {
   let (out_w, out_h) = plan.dims;
-  let (min_x, min_y, _, _) = plan.bounds;
+  let Rect { min_x, min_y, .. } = plan.bounds;
   let inv_scale = 1.0 / plan.max_scale;
   let tile_y0 = ty * tile_size;
   let tile_h = (out_h - tile_y0).min(tile_size);
@@ -701,12 +695,12 @@ fn stitch_tile_row(
   for tx in 0..tiles_wide {
     let tile_x0 = tx * tile_size;
     let tile_w = (out_w - tile_x0).min(tile_size);
-    let tile_vd = (
-      min_x + tile_x0 as f64 * inv_scale,
-      min_y + tile_y0 as f64 * inv_scale,
-      min_x + (tile_x0 + tile_w) as f64 * inv_scale,
-      min_y + (tile_y0 + tile_h) as f64 * inv_scale,
-    );
+    let tile_vd = Rect {
+      min_x: min_x + tile_x0 as f64 * inv_scale,
+      min_y: min_y + tile_y0 as f64 * inv_scale,
+      max_x: min_x + (tile_x0 + tile_w) as f64 * inv_scale,
+      max_y: min_y + (tile_y0 + tile_h) as f64 * inv_scale,
+    };
     let new = submit_tile(
       ctx,
       &plan.intersecting,
@@ -766,14 +760,12 @@ struct InFlightTile {
 fn submit_tile(
   ctx: &StitchCtx<'_>,
   intersecting: &[usize],
-  tile_vd: (f64, f64, f64, f64),
+  tile_vd: Rect,
   max_scale: f64,
   tile_w: u32,
   tile_h: u32,
   dest: TileDest,
 ) -> InFlightTile {
-  let (vd_min_x, vd_min_y, vd_max_x, vd_max_y) = tile_vd;
-
   let tile_tex = rgba8_texture(
     ctx.device,
     "stitch-tile",
@@ -789,20 +781,16 @@ fn submit_tile(
   let mut bind_groups: Vec<wgpu::BindGroup> = Vec::new();
   for &i in intersecting {
     let p = &ctx.placements[i];
-    let (cx, cy, cw, ch) = p.logical_rect();
-    let ix0 = cx.max(vd_min_x);
-    let iy0 = cy.max(vd_min_y);
-    let ix1 = (cx + cw).min(vd_max_x);
-    let iy1 = (cy + ch).min(vd_max_y);
-    if ix1 <= ix0 || iy1 <= iy0 {
+    let mon = p.logical_rect();
+    let Some(part) = mon.intersect(&tile_vd) else {
       continue;
-    }
+    };
 
     // dst pixel coords are tile-local (0..tile_w / 0..tile_h)
-    let dst_x0 = (ix0 - vd_min_x) * max_scale;
-    let dst_y0 = (iy0 - vd_min_y) * max_scale;
-    let dst_x1 = (ix1 - vd_min_x) * max_scale;
-    let dst_y1 = (iy1 - vd_min_y) * max_scale;
+    let dst_x0 = (part.min_x - tile_vd.min_x) * max_scale;
+    let dst_y0 = (part.min_y - tile_vd.min_y) * max_scale;
+    let dst_x1 = (part.max_x - tile_vd.min_x) * max_scale;
+    let dst_y1 = (part.max_y - tile_vd.min_y) * max_scale;
 
     // clip-space y=+1 top, y=-1 bottom. matches copy_texture_to_buffer's
     // top-row-first ordering
@@ -813,10 +801,10 @@ fn submit_tile(
 
     // u = vd_offset_into_monitor / logical_size: the physical size and
     // scale factor cancel, leaving a divide by logical width/height
-    let u_left = (ix0 - cx) / cw;
-    let u_right = (ix1 - cx) / cw;
-    let v_top = (iy0 - cy) / ch;
-    let v_bot = (iy1 - cy) / ch;
+    let u_left = (part.min_x - mon.min_x) / mon.width();
+    let u_right = (part.max_x - mon.min_x) / mon.width();
+    let v_top = (part.min_y - mon.min_y) / mon.height();
+    let v_bot = (part.max_y - mon.min_y) / mon.height();
 
     let uniforms = StitchUniforms::new(
       [

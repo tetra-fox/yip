@@ -43,9 +43,9 @@ pub(crate) struct WindowRect {
 }
 
 impl WindowRect {
-  pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
-    let (rx, ry, rw, rh) = self.vd_rect;
-    x >= rx && x < rx + rw && y >= ry && y < ry + rh
+  pub(crate) const fn rect(&self) -> yip_capture::Rect {
+    let (x, y, w, h) = self.vd_rect;
+    yip_capture::Rect::from_xywh(x, y, w, h)
   }
 }
 

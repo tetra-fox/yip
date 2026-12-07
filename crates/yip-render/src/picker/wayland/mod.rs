@@ -69,7 +69,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 };
 
 use crate::gpu::Prewarmed;
-use yip_capture::OutputCapture;
+use yip_capture::{OutputCapture, Rect};
 
 use super::app::{
   PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty, refresh_uniforms,
@@ -554,17 +554,18 @@ fn request_mag_capture(state: &mut AppState) {
   {
     return;
   }
-  let Some(idx) = picker.placements.iter().position(|p| {
-    let (lx, ly, lw, lh) = p.logical_rect();
-    cv.0 >= lx && cv.0 < lx + lw && cv.1 >= ly && cv.1 < ly + lh
-  }) else {
+  let Some(idx) = picker
+    .placements
+    .iter()
+    .position(|p| p.logical_rect().contains(cv))
+  else {
     return;
   };
   if !picker.live_textures.get(idx).is_some_and(Option::is_some) {
     return;
   }
   let placement = &picker.placements[idx];
-  let (lx, ly, lw, lh) = placement.logical_rect();
+  let mon = placement.logical_rect();
   let (rx, ry) = placement.physical_per_logical();
   // region: the source square plus the hole pad, in output-local
   // logical coords snapped outward to integers. fractional scale can
@@ -573,13 +574,16 @@ fn request_mag_capture(state: &mut AppState) {
   let half_l =
     f64::from(picker.magnifier_viewport_pixels / 2 + super::render::MAGNIFIER_REGION_PAD)
       / rx.min(ry);
-  let x0 = (cv.0 - lx - half_l).floor().max(0.0);
-  let y0 = (cv.1 - ly - half_l).floor().max(0.0);
-  let x1 = (cv.0 - lx + half_l).ceil().min(lw);
-  let y1 = (cv.1 - ly + half_l).ceil().min(lh);
-  if x1 <= x0 || y1 <= y0 {
+  let (cx, cy) = (cv.0 - mon.min_x, cv.1 - mon.min_y);
+  let square = Rect {
+    min_x: (cx - half_l).floor(),
+    min_y: (cy - half_l).floor(),
+    max_x: (cx + half_l).ceil(),
+    max_y: (cy + half_l).ceil(),
+  };
+  let Some(region) = square.intersect(&Rect::from_xywh(0.0, 0.0, mon.width(), mon.height())) else {
     return;
-  }
+  };
   let Some(wl_output) = state
     .output
     .outputs()
@@ -592,17 +596,20 @@ fn request_mag_capture(state: &mut AppState) {
   let frame = mgr.capture_output_region(
     0,
     &wl_output,
-    x0 as i32,
-    y0 as i32,
-    (x1 - x0) as i32,
-    (y1 - y0) as i32,
+    region.min_x as i32,
+    region.min_y as i32,
+    region.width() as i32,
+    region.height() as i32,
     &state.qh,
     (),
   );
   state.mag_capture = Some(MagCapture {
     frame,
     window_idx: idx,
-    phys_origin: ((x0 * rx).round() as u32, (y0 * ry).round() as u32),
+    phys_origin: (
+      (region.min_x * rx).round() as u32,
+      (region.min_y * ry).round() as u32,
+    ),
     shm_params: None,
     buffer: None,
     y_invert: false,

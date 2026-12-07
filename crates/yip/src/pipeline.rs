@@ -13,7 +13,8 @@ use anyhow::{Context, Result, anyhow};
 use crate::cli::Cli;
 use crate::plan::CapturePlan;
 use yip_capture::{
-  Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, OutputSource, Picture, Region,
+  Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, OutputSource, Picture, Rect,
+  Region,
 };
 use yip_render::gpu::{Prewarmed, dmabuf_modifier_query};
 use yip_render::output::Destination;
@@ -172,10 +173,11 @@ pub(crate) fn produce<S: Sink>(
       // empty output set, so the captures (and placements) are non-empty
       let captures = capture_for_stitch(cli, capturer, warmed, outputs)?;
       let stitch = create_stitch(captures, warmed)?;
-      let (min_x, min_y, max_x, max_y) = OutputCapture::bounding_rect(stitch.placements())
-        .expect("FullDesktop implies non-empty placements");
+      let (a, b) = OutputCapture::bounding_rect(stitch.placements())
+        .expect("FullDesktop implies non-empty placements")
+        .corners();
       sink
-        .stitch(&stitch.stitch_ctx(), (min_x, min_y), (max_x, max_y))?
+        .stitch(&stitch.stitch_ctx(), a, b)?
         .ok_or_else(|| anyhow!("stitch returned no pixels"))
         .map(Some)
     }
@@ -206,18 +208,20 @@ fn capture_for_stitch(
 /// `gpu_stitch` consumes, bailing if the rect misses every placement.
 /// `scale` is the physical/logical ratio from the unfiltered output set
 fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64), (f64, f64))> {
-  let x0 = r.x as f64 / scale;
-  let y0 = r.y as f64 / scale;
-  let x1 = x0 + r.w as f64 / scale;
-  let y1 = y0 + r.h as f64 / scale;
+  let rect = Rect::from_xywh(
+    r.x as f64 / scale,
+    r.y as f64 / scale,
+    r.w as f64 / scale,
+    r.h as f64 / scale,
+  );
   let intersects = stitch
     .placements()
     .iter()
-    .any(|p| p.logical_intersects(x0, y0, x1, y1));
+    .any(|p| p.logical_rect().intersects(&rect));
   if !intersects {
     return Err(crate::plan::off_desktop(r));
   }
-  Ok(((x0, y0), (x1, y1)))
+  Ok(rect.corners())
 }
 
 /// captures one output and reads back the selection on the gpu
@@ -254,19 +258,19 @@ fn produce_single_gpu<S: Sink>(
     }
     return sink.take_picture(picture).map(Some);
   }
-  let (ox, oy, ow, oh) = capture.logical_rect();
+  let mon = capture.logical_rect();
   let (sx, sy) = capture.physical_per_logical();
   // crop is in the output's capture-buffer pixels. the stitch takes
   // logical coords, so divide by the per-axis scale and offset by the
   // monitor's origin. intended_output multiplies back by the same
   // scale, so the readback dims land on the crop's exact pixel counts
   let (a, b) = match &crop {
-    None => ((ox, oy), (ox + ow, oy + oh)),
+    None => mon.corners(),
     Some(c) => (
-      (ox + c.x as f64 / sx, oy + c.y as f64 / sy),
+      (mon.min_x + c.x as f64 / sx, mon.min_y + c.y as f64 / sy),
       (
-        ox + (c.x as f64 + c.w as f64) / sx,
-        oy + (c.y as f64 + c.h as f64) / sy,
+        mon.min_x + (c.x as f64 + c.w as f64) / sx,
+        mon.min_y + (c.y as f64 + c.h as f64) / sy,
       ),
     ),
   };

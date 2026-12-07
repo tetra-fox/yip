@@ -3,7 +3,7 @@
 use super::OutputInfo;
 #[cfg(target_os = "linux")]
 use super::dmabuf::DmabufHandle;
-use crate::Picture;
+use crate::{Picture, Rect};
 
 /// a capture's pixels: CPU-side RGBA or a linux dmabuf for zero-copy import
 pub enum OutputSource {
@@ -189,9 +189,9 @@ impl OutputCapture {
     }
   }
 
-  /// returns `(x, y, width, height)` in compositor logical pixels
-  pub const fn logical_rect(&self) -> (f64, f64, f64, f64) {
-    (
+  /// returns the rect it covers, in compositor logical pixels
+  pub const fn logical_rect(&self) -> Rect {
+    Rect::from_xywh(
       self.logical_origin.0 as f64,
       self.logical_origin.1 as f64,
       self.logical_size.0 as f64,
@@ -208,11 +208,6 @@ impl OutputCapture {
       self.physical_size.0 as f64 / self.logical_size.0 as f64,
       self.physical_size.1 as f64 / self.logical_size.1 as f64,
     )
-  }
-
-  pub fn logical_intersects(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> bool {
-    let (cx, cy, cw, ch) = self.logical_rect();
-    cx < max_x && cx + cw > min_x && cy < max_y && cy + ch > min_y
   }
 
   /// returns the largest horizontal physical/logical ratio across placements
@@ -247,22 +242,14 @@ impl OutputCapture {
     Some(max.unwrap_or(1.0))
   }
 
-  /// returns the bounding box `(min_x, min_y, max_x, max_y)` of `placements`
+  /// returns the bounding box of `placements` in compositor logical pixels
   ///
-  /// in compositor logical pixels. `None` only if the slice is empty
-  pub fn bounding_rect(placements: &[Self]) -> Option<(f64, f64, f64, f64)> {
-    let mut iter = placements.iter();
-    let first = iter.next()?;
-    let (x, y, w, h) = first.logical_rect();
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (x, y, x + w, y + h);
-    for p in iter {
-      let (x, y, w, h) = p.logical_rect();
-      min_x = min_x.min(x);
-      min_y = min_y.min(y);
-      max_x = max_x.max(x + w);
-      max_y = max_y.max(y + h);
-    }
-    Some((min_x, min_y, max_x, max_y))
+  /// `None` only if the slice is empty
+  pub fn bounding_rect(placements: &[Self]) -> Option<Rect> {
+    placements
+      .iter()
+      .map(Self::logical_rect)
+      .reduce(|a, b| a.union(&b))
   }
 
   /// builds a placement for tests, with no real backend
@@ -293,7 +280,7 @@ mod tests {
     let p = vec![OutputCapture::for_test(100, 200, 1920, 1080, 1.0)];
     assert_eq!(
       OutputCapture::bounding_rect(&p),
-      Some((100.0, 200.0, 2020.0, 1280.0)),
+      Some(Rect::from_corners((100.0, 200.0), (2020.0, 1280.0))),
     );
   }
 
@@ -305,7 +292,7 @@ mod tests {
     ];
     assert_eq!(
       OutputCapture::bounding_rect(&p),
-      Some((0.0, 0.0, 3840.0, 1080.0)),
+      Some(Rect::from_corners((0.0, 0.0), (3840.0, 1080.0))),
     );
   }
 
@@ -317,7 +304,7 @@ mod tests {
     ];
     assert_eq!(
       OutputCapture::bounding_rect(&p),
-      Some((0.0, 0.0, 1500.0, 1500.0)),
+      Some(Rect::from_corners((0.0, 0.0), (1500.0, 1500.0))),
     );
   }
 
@@ -393,14 +380,5 @@ mod tests {
         }
       }
     }
-  }
-
-  #[test]
-  fn logical_intersects_touching_edge_false() {
-    // the rects share only the edge at x=1000, a zero-area intersection.
-    // counting it would pull the neighbouring monitor into single-output
-    // fast-path detection
-    let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
-    assert!(!p.logical_intersects(1000.0, 0.0, 2000.0, 1000.0));
   }
 }

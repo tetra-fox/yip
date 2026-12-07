@@ -1,4 +1,4 @@
-use yip_capture::OutputCapture;
+use yip_capture::{OutputCapture, Rect};
 
 pub(super) struct LocalSelection {
   pub(super) min_uv: (f32, f32),
@@ -28,15 +28,14 @@ pub(crate) struct Modifiers {
 ///   is the half-extent
 /// - `shift + alt`: centered square
 ///
-/// `ctrl` (translate) is applied upstream. `bounds` is `(min_x, min_y,
-/// max_x, max_y)` and must contain `drag_start`. the rect shrinks to fit it,
-/// a square staying square. returned corners are unordered, and the caller
-/// takes min/max
+/// `ctrl` (translate) is applied upstream. `bounds` must contain
+/// `drag_start`, edges included. the rect shrinks to fit it, a square staying
+/// square. returned corners are unordered, and the caller takes min/max
 pub(crate) fn selection_corners(
   drag_start: (f64, f64),
   drag_raw_end: (f64, f64),
   mods: Modifiers,
-  bounds: (f64, f64, f64, f64),
+  bounds: Rect,
 ) -> ((f64, f64), (f64, f64)) {
   let mut dx = drag_raw_end.0 - drag_start.0;
   let mut dy = drag_raw_end.1 - drag_start.1;
@@ -56,7 +55,12 @@ pub(crate) fn selection_corners(
 
   // room from the anchor to the bounds on the side the rect grows toward.
   // alt grows both ways, so the nearer side limits it
-  let (min_x, min_y, max_x, max_y) = bounds;
+  let Rect {
+    min_x,
+    min_y,
+    max_x,
+    max_y,
+  } = bounds;
   let room = |d: f64, lo: f64, hi: f64| {
     if mods.alt {
       lo.min(hi)
@@ -92,43 +96,37 @@ pub(super) fn local_uv_for_selection(
   corner_b: (f64, f64),
   placement: &OutputCapture,
 ) -> Option<LocalSelection> {
-  let sel_min_x = corner_a.0.min(corner_b.0);
-  let sel_min_y = corner_a.1.min(corner_b.1);
-  let sel_max_x = corner_a.0.max(corner_b.0);
-  let sel_max_y = corner_a.1.max(corner_b.1);
-
-  let (mon_x, mon_y, mon_w, mon_h) = placement.logical_rect();
-
-  let lo_x = (sel_min_x - mon_x).max(0.0);
-  let lo_y = (sel_min_y - mon_y).max(0.0);
-  let hi_x = (sel_max_x - mon_x).min(mon_w);
-  let hi_y = (sel_max_y - mon_y).min(mon_h);
-
-  if hi_x <= lo_x || hi_y <= lo_y {
-    return None;
-  }
+  let sel = Rect::from_corners(corner_a, corner_b);
+  let mon = placement.logical_rect();
+  let part = sel.intersect(&mon)?;
 
   // a side is a real rect edge for this monitor only if the unclamped
   // selection starts/ends within the monitor's bounds. otherwise it's
   // clipped at the boundary and would duplicate against the neighbour's
   // matching side
   let mut edges = 0u32;
-  if sel_min_x >= mon_x {
+  if sel.min_x >= mon.min_x {
     edges |= 1;
   }
-  if sel_max_x <= mon_x + mon_w {
+  if sel.max_x <= mon.max_x {
     edges |= 2;
   }
-  if sel_min_y >= mon_y {
+  if sel.min_y >= mon.min_y {
     edges |= 4;
   }
-  if sel_max_y <= mon_y + mon_h {
+  if sel.max_y <= mon.max_y {
     edges |= 8;
   }
 
+  let uv = |x: f64, y: f64| {
+    (
+      ((x - mon.min_x) / mon.width()) as f32,
+      ((y - mon.min_y) / mon.height()) as f32,
+    )
+  };
   Some(LocalSelection {
-    min_uv: ((lo_x / mon_w) as f32, (lo_y / mon_h) as f32),
-    max_uv: ((hi_x / mon_w) as f32, (hi_y / mon_h) as f32),
+    min_uv: uv(part.min_x, part.min_y),
+    max_uv: uv(part.max_x, part.max_y),
     edges_mask: edges,
   })
 }
@@ -157,7 +155,7 @@ mod tests {
     ctrl: false,
     alt: true,
   };
-  const DESKTOP: (f64, f64, f64, f64) = (-10_000.0, -10_000.0, 10_000.0, 10_000.0);
+  const DESKTOP: Rect = Rect::from_corners((-10_000.0, -10_000.0), (10_000.0, 10_000.0));
 
   #[test]
   fn selection_corners_basic_no_mods() {
@@ -219,7 +217,7 @@ mod tests {
   fn selection_corners_alt_stays_in_bounds() {
     // anchor 100 from the left edge, cursor 400 right: mirroring the full
     // 400 would cross the edge, so both sides shrink to 100
-    let bounds = (0.0, 0.0, 1920.0, 1080.0);
+    let bounds = Rect::from_xywh(0.0, 0.0, 1920.0, 1080.0);
     let (a, b) = selection_corners((100.0, 300.0), (500.0, 700.0), ALT, bounds);
     assert_eq!(a, (0.0, 0.0));
     assert_eq!(b, (200.0, 600.0));
@@ -229,7 +227,7 @@ mod tests {
   fn selection_corners_shift_square_stays_in_bounds() {
     // dy=400 would stretch dx to 400 past the right edge at 1920. the
     // square shrinks to the 120 of room on x
-    let bounds = (0.0, 0.0, 1920.0, 1080.0);
+    let bounds = Rect::from_xywh(0.0, 0.0, 1920.0, 1080.0);
     let (a, b) = selection_corners((1800.0, 500.0), (1900.0, 900.0), SHIFT, bounds);
     assert_eq!(a, (1800.0, 500.0));
     assert_eq!(b, (1920.0, 620.0));
@@ -237,7 +235,7 @@ mod tests {
 
   #[test]
   fn selection_corners_shift_alt_square_stays_in_bounds() {
-    let bounds = (0.0, 0.0, 1920.0, 1080.0);
+    let bounds = Rect::from_xywh(0.0, 0.0, 1920.0, 1080.0);
     let (a, b) = selection_corners((50.0, 500.0), (250.0, 600.0), SHIFT_ALT, bounds);
     assert_eq!(a, (0.0, 450.0));
     assert_eq!(b, (100.0, 550.0));
@@ -245,7 +243,7 @@ mod tests {
 
   #[test]
   fn selection_corners_cursor_past_bounds_clamps() {
-    let bounds = (0.0, 0.0, 1920.0, 1080.0);
+    let bounds = Rect::from_xywh(0.0, 0.0, 1920.0, 1080.0);
     let (a, b) = selection_corners((100.0, 100.0), (2500.0, -40.0), NONE, bounds);
     assert_eq!(a, (100.0, 100.0));
     assert_eq!(b, (1920.0, 0.0));

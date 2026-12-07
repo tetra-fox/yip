@@ -6,7 +6,7 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::Prewarmed;
-use yip_capture::OutputCapture;
+use yip_capture::{OutputCapture, Rect};
 
 use super::app::mark_window_dirty;
 use super::geom::{Modifiers, selection_corners};
@@ -225,8 +225,8 @@ impl PickerState {
 /// even physical dimensions
 #[derive(Copy, Clone)]
 pub(crate) struct DragClamp {
-  /// `(min_x, min_y, max_x, max_y)` in logical coords
-  pub(super) bounds: (f64, f64, f64, f64),
+  /// in logical coords
+  pub(super) bounds: Rect,
   pub(super) rx: f64,
   pub(super) ry: f64,
 }
@@ -268,30 +268,28 @@ impl PickerState {
       }
       PickerMode::Window => {
         let cursor = self.cursor_vd?;
-        let (x, y, w, h) = self.window_mode_rect_at(cursor)?;
-        Some(((x, y), (x + w, y + h)))
+        Some(self.window_mode_rect_at(cursor)?.corners())
       }
       PickerMode::Display => {
         let cursor = self.cursor_vd?;
-        let (x, y, w, h) = self.display_rect_at(cursor)?;
-        Some(((x, y), (x + w, y + h)))
+        Some(self.display_rect_at(cursor)?.corners())
       }
     }
   }
 
   /// bounds the drag rect and its anchor stay inside
   ///
-  /// `(min_x, min_y, max_x, max_y)`: the press monitor's clamp when
-  /// recording, else the desktop. a frozen rect past the desktop would pad
-  /// the PNG with pixels the overlay never showed
-  pub(super) fn drag_bounds(&self) -> (f64, f64, f64, f64) {
+  /// the press monitor's clamp when recording, else the desktop. a frozen
+  /// rect past the desktop would pad the PNG with pixels the overlay never
+  /// showed
+  pub(super) fn drag_bounds(&self) -> Rect {
     self
       .drag_clamp
       .map_or_else(|| self.desktop_bounds(), |c| c.bounds)
   }
 
-  /// `(min_x, min_y, max_x, max_y)` around every monitor
-  pub(super) fn desktop_bounds(&self) -> (f64, f64, f64, f64) {
+  /// the bounding box around every monitor
+  pub(super) fn desktop_bounds(&self) -> Rect {
     OutputCapture::bounding_rect(&self.placements).expect("picker has at least one placement")
   }
 
@@ -299,7 +297,7 @@ impl PickerState {
   ///
   /// in logical coords. skips the toplevel layer, unlike
   /// `window_mode_rect_at`
-  pub(super) fn display_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
+  pub(super) fn display_rect_at(&self, cursor: (f64, f64)) -> Option<Rect> {
     self.placement_at(cursor).map(OutputCapture::logical_rect)
   }
 
@@ -308,10 +306,10 @@ impl PickerState {
   /// half-open on the right and bottom, so a point on a shared seam belongs
   /// to exactly one monitor
   pub(super) fn placement_at(&self, cursor: (f64, f64)) -> Option<&OutputCapture> {
-    self.placements.iter().find(|p| {
-      let (x, y, w, h) = p.logical_rect();
-      cursor.0 >= x && cursor.0 < x + w && cursor.1 >= y && cursor.1 < y + h
-    })
+    self
+      .placements
+      .iter()
+      .find(|p| p.logical_rect().contains(cursor))
   }
 
   /// in window mode, the rect to highlight
@@ -319,9 +317,9 @@ impl PickerState {
   /// the topmost toplevel containing the cursor, falling back to the monitor
   /// under the cursor. `None` when the cursor is in no monitor, as after a
   /// nudge into a gap of a non-rectangular layout
-  pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
+  pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<Rect> {
     if let Some(w) = self.toplevel_at(cursor) {
-      return Some(w.vd_rect);
+      return Some(w.rect());
     }
     self.display_rect_at(cursor)
   }
@@ -333,10 +331,7 @@ impl PickerState {
     &self,
     cursor: (f64, f64),
   ) -> Option<&crate::picker::toplevels::WindowRect> {
-    self
-      .toplevels
-      .iter()
-      .find(|w| w.contains(cursor.0, cursor.1))
+    self.toplevels.iter().find(|w| w.rect().contains(cursor))
   }
 
   /// drops the picker UI state and keeps only what the stitch needs
@@ -363,14 +358,15 @@ impl PickerState {
 /// H.265 4:2:0 encodes even sizes only, and the picker shows what will
 /// encode. shrinks toward the min corner so the rect never leaves the monitor
 fn snap_even_physical(corners: Corners, c: DragClamp) -> Corners {
-  let ((ax, ay), (bx, by)) = corners;
-  let (min_x, max_x) = if ax <= bx { (ax, bx) } else { (bx, ax) };
-  let (min_y, max_y) = if ay <= by { (ay, by) } else { (by, ay) };
-  let w_even = ((max_x - min_x) * c.rx).floor() as u64 & !1;
-  let h_even = ((max_y - min_y) * c.ry).floor() as u64 & !1;
+  let r = Rect::from_corners(corners.0, corners.1);
+  let w_even = (r.width() * c.rx).floor() as u64 & !1;
+  let h_even = (r.height() * c.ry).floor() as u64 & !1;
   (
-    (min_x, min_y),
-    (min_x + w_even as f64 / c.rx, min_y + h_even as f64 / c.ry),
+    (r.min_x, r.min_y),
+    (
+      r.min_x + w_even as f64 / c.rx,
+      r.min_y + h_even as f64 / c.ry,
+    ),
   )
 }
 

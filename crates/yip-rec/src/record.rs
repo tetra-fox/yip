@@ -278,10 +278,8 @@ fn pick_recording_area(
   else {
     return Ok(None);
   };
-  let (a, b) = (picked.corner_a, picked.corner_b);
-  let (min_x, max_x) = if a.0 <= b.0 { (a.0, b.0) } else { (b.0, a.0) };
-  let (min_y, max_y) = if a.1 <= b.1 { (a.1, b.1) } else { (b.1, a.1) };
-  let (cx, cy) = (f64::midpoint(min_x, max_x), f64::midpoint(min_y, max_y));
+  let sel = yip_capture::Rect::from_corners(picked.corner_a, picked.corner_b);
+  let (cx, cy) = sel.center();
   // the picker clamps the drag to one monitor, so the midpoint finds it
   let output = outputs
     .iter()
@@ -304,10 +302,10 @@ fn pick_recording_area(
     // rect only places the panel, and stays signed since windows can hang
     // off screen edges
     let rect = crate::ui::Rect {
-      x: ((min_x - f64::from(output.logical_x)) * rx).round() as i32,
-      y: ((min_y - f64::from(output.logical_y)) * ry).round() as i32,
-      w: ((max_x - min_x) * rx).round() as u32,
-      h: ((max_y - min_y) * ry).round() as u32,
+      x: ((sel.min_x - f64::from(output.logical_x)) * rx).round() as i32,
+      y: ((sel.min_y - f64::from(output.logical_y)) * ry).round() as i32,
+      w: (sel.width() * rx).round() as u32,
+      h: (sel.height() * ry).round() as u32,
     };
     return Ok(Some(PickedArea::Window {
       handle,
@@ -315,17 +313,16 @@ fn pick_recording_area(
       rect,
     }));
   }
-  let x = ((min_x - f64::from(output.logical_x)) * rx)
+  let x = ((sel.min_x - f64::from(output.logical_x)) * rx)
     .round()
     .max(0.0) as u32;
-  let y = ((min_y - f64::from(output.logical_y)) * ry)
+  let y = ((sel.min_y - f64::from(output.logical_y)) * ry)
     .round()
     .max(0.0) as u32;
   // the picker already snapped drag rects to even physical dims. the round
   // and mask only guard float noise
-  let w = (((max_x - min_x) * rx).round() as u32).min(output.physical_width.saturating_sub(x)) & !1;
-  let h =
-    (((max_y - min_y) * ry).round() as u32).min(output.physical_height.saturating_sub(y)) & !1;
+  let w = ((sel.width() * rx).round() as u32).min(output.physical_width.saturating_sub(x)) & !1;
+  let h = ((sel.height() * ry).round() as u32).min(output.physical_height.saturating_sub(y)) & !1;
   Ok(Some(PickedArea::Region(output, Crop { x, y, w, h })))
 }
 
