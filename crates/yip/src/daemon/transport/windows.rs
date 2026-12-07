@@ -41,8 +41,8 @@ use windows::core::{PCWSTR, PWSTR};
 
 use yip_capture::NAME;
 
-/// per-instance kernel buffer hint. not a message-size cap (writes stream
-/// through as the peer reads), just the buffer the pipe pre-allocates
+/// per-instance kernel buffer size hint, in bytes. larger writes stream
+/// through as the peer reads
 const PIPE_BUFFER: u32 = 64 * 1024;
 /// bounded retries when the server is momentarily between instances
 const CONNECT_RETRIES: u32 = 25;
@@ -73,8 +73,8 @@ impl Read for Stream {
       return Ok(0);
     }
     let mut read = 0u32;
-    // SAFETY: handle is a live pipe end; buf is a valid slice, read is a
-    // valid out-param. a broken/closed peer surfaces as an Err, which
+    // SAFETY: handle is a live pipe end, buf is a valid slice and read is a
+    // valid out-param. a broken or closed peer surfaces as an Err, which
     // read_exact turns into a failed request, same as a socket reset
     unsafe { ReadFile(self.handle, Some(buf), Some(&mut read), None) }
       .map(|()| read as usize)
@@ -88,7 +88,7 @@ impl Write for Stream {
       return Ok(0);
     }
     let mut written = 0u32;
-    // SAFETY: handle is a live pipe end; buf is a valid slice, written is
+    // SAFETY: handle is a live pipe end, buf is a valid slice and written is
     // a valid out-param
     unsafe { WriteFile(self.handle, Some(buf), Some(&mut written), None) }
       .map(|()| written as usize)
@@ -230,7 +230,8 @@ fn connect_instance(handle: HANDLE) -> io::Result<Stream> {
     Err(e) => {
       // the connect error below is what the caller needs. a close failure
       // on the abandoned instance adds nothing to it
-      // SAFETY: closing the instance that failed to connect
+      // SAFETY: this function owns handle and never wraps it after a failed
+      // connect
       let _ = unsafe { CloseHandle(handle) };
       Err(io::Error::other(e.to_string()))
     }
@@ -243,8 +244,8 @@ fn connect_instance(handle: HANDLE) -> io::Result<Stream> {
 pub(crate) fn connect() -> io::Result<Stream> {
   let name = pipe_name_wide()?;
   for _ in 0..CONNECT_RETRIES {
-    // SAFETY: name is a valid null-terminated wide string; the out
-    // handle is owned by the returned Stream
+    // SAFETY: name is a valid null-terminated wide string. the out handle is
+    // owned by the returned Stream
     let result = unsafe {
       CreateFileW(
         PCWSTR(name.as_ptr()),
