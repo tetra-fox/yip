@@ -17,7 +17,9 @@ use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
 use crate::png::write_png_streaming;
-use yip_capture::{BufferTransform, OutputCapture, OutputSource, Picture};
+#[cfg(target_os = "linux")]
+use yip_capture::BufferTransform;
+use yip_capture::{OutputCapture, OutputSource, Picture};
 
 use crate::gpu::Prewarmed;
 
