@@ -1,6 +1,6 @@
 //! windows capture backend. `ready_outputs` enumerates monitors through the
-//! win32 GDI + HiDPI apis; `capture_outputs` grabs whole monitors via DXGI
-//! desktop duplication (shm only); `capture_toplevel` grabs a single window
+//! win32 GDI + HiDPI apis. `capture_outputs` grabs whole monitors via DXGI
+//! desktop duplication (shm only). `capture_toplevel` grabs a single window
 //! via PrintWindow. `start_background_capture` prefetches the desktop grab on
 //! a thread so it overlaps the wgpu prewarm
 
