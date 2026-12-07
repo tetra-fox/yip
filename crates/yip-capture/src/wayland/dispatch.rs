@@ -1,8 +1,9 @@
-//! Wayland `Dispatch` event handlers for [`super::State`]. each handler
-//! folds one protocol's events into the matching `State` field (output
-//! layout, capture-session progress, toplevel list, hyprland frame state,
-//! KWin screencast replies). the capture drivers and recording feeds read
-//! those fields between blocking dispatches
+//! Wayland `Dispatch` event handlers for [`super::State`]
+//!
+//! each handler folds one protocol's events into the matching `State` field
+//! (output layout, capture-session progress, toplevel list, hyprland frame
+//! state, KWin screencast replies). the capture drivers and recording feeds
+//! read those fields between blocking dispatches
 
 use wayland_client::{
   Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
@@ -245,8 +246,10 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for State {
 }
 
 impl SessionState {
-  /// the first constraint after done starts a new batch, which replaces the
-  /// previous one whole (a resized source, a window moved to another gpu)
+  /// starts a new constraint batch on the first constraint after done
+  ///
+  /// the new batch replaces the previous one whole (a resized source, a
+  /// window moved to another gpu)
   fn constraint_arrived(&mut self) {
     if self.done {
       self.done = false;
