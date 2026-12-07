@@ -603,8 +603,8 @@ pub fn gpu_stitch_to_png<W: Write>(
   // streaming stays on TruecolorAlpha: mtpng's parallel deflate already
   // runs alongside the next strip's GPU+memcpy work, so the RGBA->RGB
   // repack would add serial critical-path work without shortening total
-  // wall time. the buffered write_png path goes RGB since it has no
-  // parallel encode to mask the repack against
+  // wall time. the buffered write_png path goes RGB for opaque pictures
+  // since it has no parallel encode to mask the repack against
   write_png_streaming(
     out_w,
     out_h,

@@ -44,10 +44,11 @@ impl Compression {
   }
 }
 
-/// per-image color type. screenshots are opaque after compositing, so
-/// dropping alpha (`Rgb`) is correctness-neutral and saves ~25% bytes.
-/// the big-stitch streaming path passes `Rgba` instead: there the repack
-/// would land on the critical path the parallel encode otherwise hides
+/// per-image color type. `Rgb` saves ~25% bytes and is lossless only
+/// when every pixel is opaque, which a stitch with gaps isn't (gaps have
+/// alpha 0). the big-stitch streaming path always passes `Rgba`: there
+/// the repack would land on the critical path the parallel encode
+/// otherwise hides
 #[derive(Copy, Clone)]
 pub enum PngColor {
   Rgb,
@@ -151,20 +152,21 @@ where
 }
 
 /// repack `rgba` (4 bytes per pixel) into a fresh RGB buffer (3 bytes
-/// per pixel), dropping alpha. screenshots are opaque after compositing,
-/// so dropping alpha is correctness-neutral and saves a quarter of the
-/// bytes the encoder compresses. rayon splits the repack across cores
-fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
+/// per pixel), or `None` when any pixel isn't fully opaque, since
+/// dropping its alpha would change the image. rayon splits the repack
+/// across cores
+fn opaque_rgb(rgba: &[u8]) -> Option<Vec<u8>> {
   let pixels = rgba.len() / 4;
   let mut rgb = vec![0u8; pixels * 3];
   // each rayon task handles a contiguous span. 64 Ki pixels = 256 KiB
   // read + 192 KiB write keeps the L2 set warm while giving rayon
   // enough chunks to load-balance
   const CHUNK_PIXELS: usize = 64 * 1024;
-  rgba
+  let opaque = rgba
     .par_chunks(CHUNK_PIXELS * 4)
     .zip(rgb.par_chunks_mut(CHUNK_PIXELS * 3))
-    .for_each(|(src, dst)| {
+    .all(|(src, dst)| {
+      let mut opaque = true;
       for (s, d) in src
         .as_chunks::<4>()
         .0
@@ -174,24 +176,31 @@ fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
         d[0] = s[0];
         d[1] = s[1];
         d[2] = s[2];
+        opaque &= s[3] == u8::MAX;
       }
+      opaque
     });
-  rgb
+  opaque.then_some(rgb)
 }
 
-/// encode `picture` as PNG into `writer`. caller picks the writer (file,
-/// stdout lock, in-memory `Vec<u8>` for the daemon's binary IPC payload)
+/// encode `picture` as PNG into `writer`, as RGB when every pixel is
+/// opaque and RGBA otherwise. caller picks the writer (file, stdout lock,
+/// in-memory `Vec<u8>` for the daemon's binary IPC payload)
 pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: W) -> Result<()> {
-  let rgb = rgba_to_rgb(&picture.rgba);
+  let rgb = opaque_rgb(&picture.rgba);
+  let (color, rows) = match &rgb {
+    Some(rgb) => (PngColor::Rgb, rgb.as_slice()),
+    None => (PngColor::Rgba, picture.rgba.as_slice()),
+  };
   write_png_streaming(
     picture.width,
     picture.height,
     compression,
-    PngColor::Rgb,
+    color,
     writer,
     |encoder| {
       encoder
-        .write_image_rows(&rgb)
+        .write_image_rows(rows)
         .map_err(|e| anyhow!("mtpng write_image_rows: {e}"))
     },
   )
@@ -232,6 +241,27 @@ mod tests {
       width: 4,
       height: 4,
     }
+  }
+
+  /// IHDR's color type byte: 8 signature + 4 length + 4 "IHDR" + 4 width
+  /// + 4 height + 1 bit depth
+  const IHDR_COLOR_TYPE: usize = 25;
+
+  #[test]
+  fn opaque_picture_encodes_as_rgb() {
+    let mut bytes = Vec::new();
+    write_png(&tiny_picture(), Compression::Fast, &mut bytes).expect("encode");
+    assert_eq!(bytes[IHDR_COLOR_TYPE], 2);
+  }
+
+  #[test]
+  fn transparent_pixel_keeps_alpha() {
+    // a stitch gap: one pixel with alpha 0 among opaque ones
+    let mut picture = tiny_picture();
+    picture.rgba[3] = 0;
+    let mut bytes = Vec::new();
+    write_png(&picture, Compression::Fast, &mut bytes).expect("encode");
+    assert_eq!(bytes[IHDR_COLOR_TYPE], 6);
   }
 
   #[test]
