@@ -217,7 +217,7 @@ impl WaylandCapturer {
       bail!("compositor lacks ext-image-copy-capture-v1, which recording needs");
     };
     if self.bindings.linux_dmabuf.is_none() {
-      bail!("compositor lacks linux-dmabuf, which recording needs");
+      bail!("compositor lacks linux-dmabuf-v1, which recording needs");
     }
     let source = make_source(ext, &self.bindings.qh)?;
     self.state.sessions.insert(id, SessionState::default());
@@ -419,7 +419,7 @@ impl OutputStream<'_> {
       .sessions
       .get_mut(&self.session_id)
       .expect("stream session is registered");
-    // ready/failed are per-frame; reset before reuse
+    // ready/failed are per-frame, reset before reuse
     s.ready = false;
     s.failed = None;
     let frame = self
@@ -484,7 +484,7 @@ impl OutputStream<'_> {
       // dispatch pass before giving up
       final_pass = remaining.is_zero();
       let Some(guard) = self.cap.event_queue.prepare_read() else {
-        // events already queued; dispatch them before deciding
+        // events already queued, dispatch them before deciding
         continue;
       };
       let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
