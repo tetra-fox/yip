@@ -256,8 +256,7 @@ impl PickerState {
 
   /// `(min_x, min_y, max_x, max_y)` around every monitor
   pub(super) fn desktop_bounds(&self) -> (f64, f64, f64, f64) {
-    OutputCapture::bounding_rect(&self.placements)
-      .expect("pick rejects an empty capture list and each capture becomes a placement")
+    OutputCapture::bounding_rect(&self.placements).expect("picker has at least one placement")
   }
 
   /// the monitor under the cursor in logical coords, Display mode's
@@ -648,8 +647,8 @@ pub(crate) fn create_picker_state(
     let config = wgpu::SurfaceConfiguration {
       usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
       format,
-      // Auto reproduces the pre-wgpu-30 behavior (sRGB for these
-      // formats); the picker has no HDR/wide-gamut ambitions
+      // Auto picks sRGB for these formats. the picker has no use for HDR or
+      // wide gamut
       color_space: wgpu::SurfaceColorSpace::Auto,
       width: initial_size.0.max(1),
       height: initial_size.1.max(1),

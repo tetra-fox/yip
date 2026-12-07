@@ -262,11 +262,11 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     } else {
         color = textureLoad(t, vec2<i32>(sample_texel), 0);
         // live path: the screencopy region was captured through our own
-        // dim overlay, a known multiply. divide it back out to recover
-        // the true pixel, except inside the selection where the overlay
-        // is clear. quantization costs at most one code point. a texel
-        // on the 1px selection border line shows the (blown) line color;
-        // it's chrome that really is on screen there
+        // dim overlay, a known multiply. divide it back out to recover the
+        // true pixel, except inside the selection where the overlay is
+        // clear. the division scales the capture's rounding error by
+        // 1/DIM_FACTOR. a texel on the 1px selection border shows the
+        // blown-out line color, the chrome really on screen there
         if u.freeze == 0u {
             let tex_uv = (sample_texel + vec2<f32>(0.5, 0.5)) / tex_dims;
             let inside = u.has_selection == 1u &&

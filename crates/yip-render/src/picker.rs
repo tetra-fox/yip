@@ -48,8 +48,9 @@ pub struct Picked {
   pub handle: Option<WindowHandle>,
 }
 
-/// which sub-mode the picker opens in, from the `-i / -I / -D` flag.
-/// drag is the default region-pick; display starts in display-snap mode
+/// which mode the picker opens in, from the `-i`, `-I` or `-D` flag
+///
+/// `Region` opens in drag mode, `Display` in display-snap mode
 #[derive(Copy, Clone, Debug)]
 pub enum InitialMode {
   Region,
