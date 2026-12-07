@@ -373,7 +373,7 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
       hyprland_toplevel_export_frame_v1::Event::Failed => {
         s.failed = true;
       }
-      // linux_dmabuf / damage ignored; we use shm
+      // damage is ignored because the whole buffer is read
       _ => {}
     }
   }
