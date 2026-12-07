@@ -1,6 +1,8 @@
-//! windows global hotkeys via RegisterHotKey. registering with a null hwnd
-//! posts WM_HOTKEY to the calling thread's message queue, so the daemon runs
-//! this on a dedicated thread with a plain GetMessage pump and no window
+//! windows global hotkeys via RegisterHotKey
+//!
+//! registering with a null hwnd posts WM_HOTKEY to the calling thread's
+//! message queue, so the daemon runs this on a dedicated thread with a plain
+//! GetMessage pump and no window
 
 use anyhow::{Result, bail};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -66,8 +68,9 @@ impl HotkeyBackend for WindowsHotkeys {
   }
 }
 
-/// pack a chord's modifiers into the RegisterHotKey mask, plus NOREPEAT so
-/// holding the chord fires once rather than per key-repeat
+/// packs a chord's modifiers into a RegisterHotKey mask
+///
+/// adds NOREPEAT so holding the chord fires once rather than per key-repeat
 const fn chord_modifiers(c: &Chord) -> HOT_KEY_MODIFIERS {
   let mut bits = MOD_NOREPEAT.0;
   if c.ctrl {
@@ -85,8 +88,10 @@ const fn chord_modifiers(c: &Chord) -> HOT_KEY_MODIFIERS {
   HOT_KEY_MODIFIERS(bits)
 }
 
-/// virtual-key code for a chord key. digit VKs are the ascii digit values
-/// (VK_3 == '3' == 0x33), so no per-digit constant is needed
+/// returns the virtual-key code for a chord key
+///
+/// digit VKs are the ascii digit values (VK_3 == '3' == 0x33), so no
+/// per-digit constant is needed
 fn vk_code(key: &Key) -> u32 {
   match key {
     Key::Digit(d) => u32::from(b'0' + d),
