@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use super::{WindowRect, WindowSource};
+use crate::capture::WindowHandle;
 
 pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
   Some(Box::new(Win32Windows))
@@ -63,9 +64,9 @@ fn window_rect(hwnd: HWND) -> Option<WindowRect> {
     vd_rect: (b.left as f64, b.top as f64, w as f64, h as f64),
     app_id: window_class(hwnd),
     title: window_title(hwnd),
-    identifier: None,
-    hyprland_address: None,
-    windows_hwnd: Some(hwnd.0 as isize),
+    handle: Some(WindowHandle::Win32 {
+      hwnd: hwnd.0 as isize,
+    }),
   })
 }
 

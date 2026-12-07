@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use super::{WindowRect, WindowSource};
+use crate::capture::WindowHandle;
 
 /// subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
 /// logical pixels (our VD coords). `focusHistoryID == 0` is topmost.
@@ -77,9 +78,10 @@ impl WindowSource for HyprlandSource {
             ),
             app_id: c.class,
             title: c.title,
-            identifier: None,
-            hyprland_address: Some(c.address),
-            windows_hwnd: None,
+            handle: Some(WindowHandle::Hyprland {
+              address: c.address,
+              identifier: None,
+            }),
           },
         )
       })

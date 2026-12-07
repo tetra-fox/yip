@@ -6,7 +6,7 @@
 
 use anyhow::{Result, bail};
 
-use crate::capture::{OutputCapture, ToplevelInfo, WindowHandles};
+use crate::capture::{OutputCapture, ToplevelInfo, WindowHandle};
 use crate::cli::CoordinateSpace;
 use crate::gpu::Prewarmed;
 use crate::picker::render::PickerMode;
@@ -28,14 +28,14 @@ pub(crate) mod windows;
 
 /// what the picker hands back to the pipeline on a successful selection.
 /// `stitch` is the assembled desktop capture; `corner_a`/`corner_b` are
-/// the selection rect in logical coords. when `handles` has at least one
-/// id set, the pipeline tries `Capturer::capture_toplevel(handles)` first
-/// and falls back to stitching the rect on failure
+/// the selection rect in logical coords. with a `handle`, the pipeline
+/// tries `Capturer::capture_toplevel(handle)` first and falls back to
+/// stitching the rect on failure
 pub(crate) struct Picked {
   pub stitch: Stitch,
   pub corner_a: (f64, f64),
   pub corner_b: (f64, f64),
-  pub handles: WindowHandles,
+  pub handle: Option<WindowHandle>,
 }
 
 /// which sub-mode the picker opens in, from the `-i / -I / -D` flag.

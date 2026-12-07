@@ -259,35 +259,28 @@ impl PickerState {
   /// when no toplevel matches. `None` if the cursor is outside every
   /// monitor (possible under a hot-plug race)
   pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
-    self.window_mode_rect_and_id_at(cursor).map(|(r, _)| r)
+    if let Some(w) = self.toplevel_at(cursor) {
+      return Some(w.vd_rect);
+    }
+    self
+      .placements
+      .iter()
+      .map(OutputCapture::logical_rect)
+      .find(|&(x, y, lw, lh)| {
+        cursor.0 >= x && cursor.0 < x + lw && cursor.1 >= y && cursor.1 < y + lh
+      })
   }
 
-  /// like [`Self::window_mode_rect_at`] but also returns the window
-  /// handles resolved for that toplevel. all `None` on the monitor-
-  /// fallback path or when no matcher had a usable id
-  pub(super) fn window_mode_rect_and_id_at(
+  /// the topmost toplevel containing the cursor, the one window mode
+  /// highlights and captures
+  pub(super) fn toplevel_at(
     &self,
     cursor: (f64, f64),
-  ) -> Option<((f64, f64, f64, f64), crate::capture::WindowHandles)> {
-    for w in &self.toplevels {
-      if w.contains(cursor.0, cursor.1) {
-        return Some((
-          w.vd_rect,
-          crate::capture::WindowHandles {
-            hyprland_address: w.hyprland_address.clone(),
-            wayland_identifier: w.identifier.clone(),
-            windows_hwnd: w.windows_hwnd,
-          },
-        ));
-      }
-    }
-    for p in &self.placements {
-      let (x, y, lw, lh) = p.logical_rect();
-      if cursor.0 >= x && cursor.0 < x + lw && cursor.1 >= y && cursor.1 < y + lh {
-        return Some(((x, y, lw, lh), crate::capture::WindowHandles::default()));
-      }
-    }
-    None
+  ) -> Option<&crate::picker::toplevels::WindowRect> {
+    self
+      .toplevels
+      .iter()
+      .find(|w| w.contains(cursor.0, cursor.1))
   }
 
   /// drop the picker UI state (surfaces, pipelines, per-window bindings)

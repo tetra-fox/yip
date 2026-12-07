@@ -390,13 +390,13 @@ fn run_picker(
   tracing::debug!(
       corner_a = ?picked.corner_a,
       corner_b = ?picked.corner_b,
-      handles = ?picked.handles,
+      handle = ?picked.handle,
       "picker returned",
   );
-  if !picked.handles.is_empty() {
+  if let Some(handle) = &picked.handle {
     let modifier_query = dmabuf_modifier_query(warmed);
     match capturer.capture_toplevel(
-      &picked.handles,
+      handle,
       OutputDelivery::GpuPreferred(&modifier_query),
       cli.include_cursor,
     ) {
@@ -411,8 +411,8 @@ fn run_picker(
       }
       Err(e) => {
         tracing::warn!(
-            handles = ?picked.handles,
-            "toplevel capture failed ({e:#}); falling back to crop-from-desktop",
+          ?handle,
+          "toplevel capture failed ({e:#}); falling back to crop-from-desktop",
         );
       }
     }

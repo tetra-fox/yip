@@ -25,7 +25,7 @@ const WINDOW_TO_DRAG_THRESHOLD_LOGICAL_PX: f64 = 4.0;
 const MIN_DRAG_LOGICAL_PX: f64 = 2.0;
 
 /// result of one picker input tick. `Selected` carries the chosen rect
-/// (plus any window handles resolved in window-mode), not a Picture:
+/// (plus the window handle resolved in window-mode), not a Picture:
 /// gpu_stitch runs in the backend's teardown path so the wayland overlay
 /// is dismissed before the stitch starts
 pub(crate) enum PickerOutcome {
@@ -34,11 +34,11 @@ pub(crate) enum PickerOutcome {
   Selected {
     corner_a: (f64, f64),
     corner_b: (f64, f64),
-    /// every window handle the picker could resolve for the
-    /// selected window. caller hands this to
-    /// `Capturer::capture_toplevel`; on any failure it falls back
-    /// to cropping the desktop capture at (corner_a, corner_b)
-    handles: crate::capture::WindowHandles,
+    /// the selected window's handle, when the picker resolved one.
+    /// caller hands it to `Capturer::capture_toplevel`, and on any
+    /// failure it falls back to cropping the desktop capture at
+    /// (corner_a, corner_b)
+    handle: Option<crate::capture::WindowHandle>,
   },
   Error(anyhow::Error),
 }
@@ -97,15 +97,15 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
         return PickerOutcome::Continue;
       }
       // window-mode + cursor-over-toplevel: grab the resolved window
-      // handles. monitor-fallback rects (cursor outside any toplevel)
-      // leave both `None`, so the pipeline crops the desktop capture
-      let handles = if state.mode == PickerMode::Window {
+      // handle. monitor-fallback rects (cursor outside any toplevel)
+      // have none, so the pipeline crops the desktop capture
+      let handle = if state.mode == PickerMode::Window {
         state
           .cursor_vd
-          .and_then(|c| state.window_mode_rect_and_id_at(c))
-          .map_or_else(crate::capture::WindowHandles::default, |(_, h)| h)
+          .and_then(|c| state.toplevel_at(c))
+          .and_then(|w| w.handle.clone())
       } else {
-        crate::capture::WindowHandles::default()
+        None
       };
       match state.current_corners() {
         Some((a, b)) => {
@@ -148,7 +148,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
           PickerOutcome::Selected {
             corner_a: a,
             corner_b: b,
-            handles,
+            handle,
           }
         }
         None => PickerOutcome::Continue,

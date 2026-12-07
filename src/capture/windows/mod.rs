@@ -4,11 +4,11 @@
 //! via PrintWindow. `start_background_capture` prefetches the desktop grab on
 //! a thread so it overlaps the wgpu prewarm
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use windows::Win32::Foundation::HWND;
 
 use crate::capture::{
-  Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, ToplevelInfo, WindowHandles,
+  Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, ToplevelInfo, WindowHandle,
 };
 
 mod cursor;
@@ -107,15 +107,13 @@ impl Capturer for WindowsCapturer {
 
   fn capture_toplevel(
     &mut self,
-    handles: &WindowHandles,
+    handle: &WindowHandle,
     _delivery: OutputDelivery<'_>,
     _include_cursor: bool,
   ) -> Result<OutputCapture> {
     // PrintWindow grabs the window's own pixels; on failure the caller
     // falls back to cropping the desktop capture at the window rect
-    let hwnd = handles
-      .windows_hwnd
-      .context("no window handle to capture")?;
+    let WindowHandle::Win32 { hwnd } = *handle;
     let frame = window::capture_window(HWND(hwnd as *mut std::ffi::c_void))?;
     Ok(OutputCapture::from_toplevel_frame(frame))
   }

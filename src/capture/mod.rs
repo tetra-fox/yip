@@ -180,32 +180,32 @@ pub struct ToplevelInfo {
   pub app_id: String,
 }
 
-/// the ways the picker can identify a clicked window. `hyprland_address`
-/// and `wayland_identifier` are alternatives; the capturer prefers
-/// `hyprland_address` when both it and the Hyprland-native protocol are
-/// present (no metadata-matching ambiguity). both `None` -> caller falls
-/// back to a region capture
-#[derive(Clone, Debug, Default)]
-pub struct WindowHandles {
-  /// hyprctl `address` field, hex form (e.g. `"0x55cba2a0c0a0"`).
-  /// `hyprland-toplevel-export-v1` uses this directly, no metadata
-  /// matching needed
-  pub hyprland_address: Option<String>,
-  /// ext-foreign-toplevel-list-v1 identifier. set only when the picker
-  /// disambiguated this window by `(app_id, title)`; portable across
-  /// compositors that ship the ext protocol
-  pub wayland_identifier: Option<String>,
-  /// win32 HWND as an isize address, set when the windows backend
-  /// enumerated this window. `capture_toplevel` grabs it with PrintWindow
-  pub windows_hwnd: Option<isize>,
-}
-
-impl WindowHandles {
-  pub const fn is_empty(&self) -> bool {
-    self.hyprland_address.is_none()
-      && self.wayland_identifier.is_none()
-      && self.windows_hwnd.is_none()
-  }
+/// a clicked window as the platform's capture protocols name it. each
+/// variant carries the keys its own capture and geometry paths need, so a
+/// handle can only reach the protocol it belongs to. `None` where an
+/// `Option<WindowHandle>` is expected means the picker resolved no window
+/// and the caller crops the desktop capture instead
+#[derive(Clone, Debug)]
+pub enum WindowHandle {
+  /// a hyprctl client. `address` is hyprctl's hex `address` field (e.g.
+  /// `"0x55cba2a0c0a0"`), which `hyprland-toplevel-export-v1` takes
+  /// directly. `identifier` is the ext-foreign-toplevel-list-v1 identifier,
+  /// set only when the picker paired this window 1-to-1 by `(app_id,
+  /// title)`. stills fall back to it when the hyprland protocol is missing,
+  /// and recording needs it for the ext toplevel stream
+  #[cfg(target_os = "linux")]
+  Hyprland {
+    address: String,
+    identifier: Option<String>,
+  },
+  /// a KWin window by its internal uuid, the key KWin's window
+  /// management, ScreenShot2 and screencast interfaces share
+  #[cfg(target_os = "linux")]
+  #[expect(dead_code, reason = "no window source produces kwin handles yet")]
+  Kwin { uuid: String },
+  /// a win32 HWND as an isize address, grabbed with PrintWindow
+  #[cfg(target_os = "windows")]
+  Win32 { hwnd: isize },
 }
 
 /// query the driver's supported dmabuf modifiers for a DRM fourcc. the
@@ -266,30 +266,20 @@ pub trait Capturer {
   /// window-mode silently falls back to crop-from-desktop
   fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo>;
 
-  /// capture the named toplevel. dispatches internally: Hyprland's
-  /// native protocol when both `hyprland_address` and the protocol are
-  /// available, else `ext-foreign-toplevel-image-capture-source-manager-v1`
-  /// with the `wayland_identifier`, else `Err` (caller falls back to a
-  /// region capture).
+  /// capture the window `handle` names, through whichever protocol its
+  /// variant pairs with. a hyprland handle prefers
+  /// `hyprland-toplevel-export-v1` by address (no metadata matching) and
+  /// falls back to `ext-foreign-toplevel-image-capture-source-manager-v1`
+  /// by identifier. `Err` when no protocol for the handle is available, and
+  /// the caller falls back to a region capture.
   ///
-  /// the dispatch is deliberately internal rather than a trait: both
-  /// paths are wayland protocols negotiated through this connection's
-  /// registry, so choosing between them is the same kind of decision
-  /// as the dmabuf/shm ladder, and the choice depends on which handle
-  /// the picker resolved per capture. compositor mechanisms that are
-  /// out-of-band (ipc sockets, env detection) get trait seams instead:
-  /// see [`crate::compositor::CompositorInfo`] and the picker's
-  /// WindowSource. this shape expires if either happens: a third
-  /// key/protocol pair joins WindowHandles (the ladder and the struct
-  /// growing in lockstep means the pairing should become typed), or a
-  /// consumer needs the key-to-protocol pairing enforced rather than
-  /// conventional `GpuPreferred` yields a zero-copy dmabuf where the
-  /// compositor + driver allow it and shm otherwise. the returned
-  /// capture is placed at the origin with logical == physical size,
-  /// since toplevel frames carry no compositor geometry
+  /// `GpuPreferred` yields a zero-copy dmabuf where the compositor + driver
+  /// allow it and shm otherwise. the returned capture is placed at the
+  /// origin with logical == physical size, since toplevel frames carry no
+  /// compositor geometry
   fn capture_toplevel(
     &mut self,
-    handles: &WindowHandles,
+    handle: &WindowHandle,
     delivery: OutputDelivery<'_>,
     include_cursor: bool,
   ) -> Result<OutputCapture>;

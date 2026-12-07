@@ -84,9 +84,9 @@ pub enum UiMode {
   Window {
     /// local to the primary output at pick time
     rect: Rect,
-    /// the picked window's handles, for the compositor's geometry
+    /// the picked window's handle, for the compositor's geometry
     /// lookup while following
-    handles: crate::capture::WindowHandles,
+    handle: crate::capture::WindowHandle,
   },
   /// transient centered countdown, no chrome while recording
   Fullscreen,
@@ -462,7 +462,7 @@ fn button_rects(panel: Option<&Rect>, scale: f64) -> (Rect, Rect) {
 /// failed poll keeps the last known spot, so a closed window or a
 /// non-hyprland compositor degrades to the stationary panel
 fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
-  let UiMode::Window { handles, .. } = &state.spec.mode else {
+  let UiMode::Window { handle, .. } = &state.spec.mode else {
     return;
   };
   let Some(desk) = &state.desk else {
@@ -482,7 +482,7 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   }
   // errors mean the window closed or the compositor can't say; both
   // leave the panel where it was
-  let Ok((wx, wy, ww, wh)) = desk.window_rect(handles) else {
+  let Ok((wx, wy, ww, wh)) = desk.window_rect(handle) else {
     return;
   };
   // the surface re-homes when the window's center crosses monitors:

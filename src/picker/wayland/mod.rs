@@ -469,14 +469,14 @@ fn finish(
     PickerOutcome::Selected {
       corner_a,
       corner_b,
-      handles,
+      handle,
     } => {
       let stitch = stitch.expect("Selected only fires after the picker is built");
       Ok(Some(crate::picker::Picked {
         stitch,
         corner_a,
         corner_b,
-        handles,
+        handle,
       }))
     }
     PickerOutcome::Error(e) => Err(e),

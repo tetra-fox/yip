@@ -193,7 +193,7 @@ pub(crate) fn run(
     PickerOutcome::Selected {
       corner_a,
       corner_b,
-      handles,
+      handle,
     } => {
       // drop the wgpu surfaces (and thus the HWND references) before
       // destroying the windows, so the overlay is gone before the
@@ -204,7 +204,7 @@ pub(crate) fn run(
         stitch,
         corner_a,
         corner_b,
-        handles,
+        handle,
       }))
     }
     PickerOutcome::Cancelled => {

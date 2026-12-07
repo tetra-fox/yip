@@ -479,33 +479,37 @@ impl crate::capture::Capturer for WaylandCapturer {
 
   fn capture_toplevel(
     &mut self,
-    handles: &crate::capture::WindowHandles,
+    handle: &crate::capture::WindowHandle,
     delivery: crate::capture::OutputDelivery<'_>,
     include_cursor: bool,
   ) -> Result<OutputCapture> {
-    use crate::capture::OutputDelivery;
+    use crate::capture::{OutputDelivery, WindowHandle};
     let modifier_query = match delivery {
       OutputDelivery::Cpu => None,
       OutputDelivery::GpuPreferred(query) => Some(query),
     };
+    let (address, identifier) = match handle {
+      WindowHandle::Hyprland {
+        address,
+        identifier,
+      } => (address, identifier),
+      WindowHandle::Kwin { .. } => anyhow::bail!("KWin window capture isn't wired up yet"),
+    };
     // hyprland-native path first: no metadata matching, no ambiguity
     // between same-app duplicate windows
-    if let (Some(addr_str), Some(_)) = (
-      handles.hyprland_address.as_deref(),
-      self.bindings.hypr_export_mgr.as_ref(),
-    ) {
-      match hyprland::parse_hyprland_address(addr_str) {
-        Ok(handle) => {
-          return self.capture_hyprland_toplevel(handle, modifier_query, include_cursor);
+    if self.bindings.hypr_export_mgr.is_some() {
+      match hyprland::parse_hyprland_address(address) {
+        Ok(toplevel) => {
+          return self.capture_hyprland_toplevel(toplevel, modifier_query, include_cursor);
         }
         Err(e) => {
-          tracing::warn!("hyprland address {addr_str:?} unparseable ({e}); trying ext path");
+          tracing::warn!("hyprland address {address:?} unparseable ({e}); trying ext path");
         }
       }
     }
     // ext path: portable, but the picker's (app_id, title) matcher
     // only yields an identifier when the pair is unambiguous both sides
-    if let Some(identifier) = handles.wayland_identifier.as_deref() {
+    if let Some(identifier) = identifier.as_deref() {
       return self.capture_ext_toplevel(identifier, modifier_query, include_cursor);
     }
     anyhow::bail!("no usable toplevel handle (compositor lacks native + ext protocols)");

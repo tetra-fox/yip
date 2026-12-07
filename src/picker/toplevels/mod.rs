@@ -4,6 +4,8 @@
 
 use anyhow::Result;
 
+use crate::capture::WindowHandle;
+
 #[cfg(target_os = "linux")]
 mod hyprland;
 
@@ -24,18 +26,10 @@ pub(crate) struct WindowRect {
   pub app_id: String,
   #[allow(dead_code)]
   pub title: String,
-  /// ext-foreign-toplevel-list-v1 identifier when [`merge_identifiers`]
-  /// matched this rect 1-to-1 with a toplevel by `(app_id, title)`.
-  /// `None` for unmatched/ambiguous cases
-  pub identifier: Option<String>,
-  /// compositor-native handle when the backend can provide one. Hyprland
-  /// fills it from hyprctl's `address`; the picker hands it to the
-  /// capturer for `hyprland-toplevel-export-v1`, bypassing (app_id,
-  /// title) matching
-  pub hyprland_address: Option<String>,
-  /// win32 HWND as an isize address, set by the windows backend. the picker
-  /// forwards it to `capture_toplevel` for a PrintWindow grab
-  pub windows_hwnd: Option<isize>,
+  /// what the picker hands to `capture_toplevel` when this rect is
+  /// clicked. a hyprland handle's ext identifier starts `None` and
+  /// [`merge_identifiers`] fills it
+  pub handle: Option<WindowHandle>,
 }
 
 impl WindowRect {
@@ -85,6 +79,7 @@ pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
 /// remaining ambiguity stays unmatched and falls back to crop: wayland
 /// can't distinguish same-(app_id, title) windows, so an arbitrary match
 /// could capture the wrong one
+#[cfg(target_os = "linux")]
 pub(crate) fn merge_identifiers(
   mut rects: Vec<WindowRect>,
   toplevels: Vec<crate::capture::ToplevelInfo>,
@@ -122,7 +117,7 @@ pub(crate) fn merge_identifiers(
       tracing::trace!(
           app_id = %r.app_id,
           title = %r.title,
-          identifier = ?r.identifier,
+          handle = ?r.handle,
           "rect match",
       );
     }
@@ -143,23 +138,40 @@ pub(crate) fn merge_identifiers(
 /// finds the unconsumed toplevels with that key; a rect is paired only when
 /// both sides have exactly one candidate, so same-key windows never pair by
 /// arbitrary iteration order. matched toplevels are `take`n out of
-/// `unconsumed` so later rects (and the next pass) can't reuse them
+/// `unconsumed` so later rects (and the next pass) can't reuse them.
+/// only hyprland rects without an identifier take part, since the ext
+/// identifier only has a slot in that handle
+#[cfg(target_os = "linux")]
 fn match_unique_pass(
   rects: &mut [WindowRect],
   unconsumed: &mut [Option<crate::capture::ToplevelInfo>],
   rect_matches: impl Fn(&WindowRect, &WindowRect) -> bool,
   toplevel_matches: impl Fn(&crate::capture::ToplevelInfo, &WindowRect) -> bool,
 ) {
+  const fn unmatched(r: &WindowRect) -> bool {
+    matches!(
+      r.handle,
+      Some(WindowHandle::Hyprland {
+        identifier: None,
+        ..
+      })
+    )
+  }
   for i in 0..rects.len() {
-    if rects[i].identifier.is_some() {
-      continue;
-    }
     // snapshot the anchor so the counting iteration below can borrow
-    // `rects` immutably without conflicting with the `rects[i]` read
-    let anchor = rects[i].clone();
+    // `rects` immutably without conflicting with the `rects[i]` read.
+    // its handle moves out so a match can write it back with the identifier
+    let mut anchor = rects[i].clone();
+    let Some(WindowHandle::Hyprland {
+      address,
+      identifier: None,
+    }) = anchor.handle.take()
+    else {
+      continue;
+    };
     let rect_count = rects
       .iter()
-      .filter(|r| r.identifier.is_none() && rect_matches(r, &anchor))
+      .filter(|r| unmatched(r) && rect_matches(r, &anchor))
       .count();
     if rect_count != 1 {
       continue;
@@ -171,11 +183,14 @@ fn match_unique_pass(
       // zero or more than one candidate toplevel: ambiguous, leave it
       continue;
     };
-    rects[i].identifier = Some(slot.take().unwrap().identifier);
+    rects[i].handle = Some(WindowHandle::Hyprland {
+      address,
+      identifier: Some(slot.take().unwrap().identifier),
+    });
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
   use super::*;
   use crate::capture::ToplevelInfo;
@@ -185,9 +200,17 @@ mod tests {
       vd_rect: (0.0, 0.0, 100.0, 100.0),
       app_id: app.into(),
       title: title.into(),
-      identifier: None,
-      hyprland_address: None,
-      windows_hwnd: None,
+      handle: Some(WindowHandle::Hyprland {
+        address: "0x1".into(),
+        identifier: None,
+      }),
+    }
+  }
+
+  fn identifier(r: &WindowRect) -> Option<&str> {
+    match &r.handle {
+      Some(WindowHandle::Hyprland { identifier, .. }) => identifier.as_deref(),
+      other => panic!("expected a hyprland handle, got {other:?}"),
     }
   }
 
@@ -207,8 +230,8 @@ mod tests {
       top("kitty", "vim", "kitty-1"),
     ];
     let out = merge_identifiers(rects, tops);
-    assert_eq!(out[0].identifier.as_deref(), Some("kitty-1"));
-    assert_eq!(out[1].identifier.as_deref(), Some("fx-1"));
+    assert_eq!(identifier(&out[0]), Some("kitty-1"));
+    assert_eq!(identifier(&out[1]), Some("fx-1"));
   }
 
   #[test]
@@ -218,7 +241,7 @@ mod tests {
     let rects = vec![rect("xterm", "shell")];
     let tops = vec![top("firefox", "news", "fx-1")];
     let out = merge_identifiers(rects, tops);
-    assert!(out[0].identifier.is_none());
+    assert!(identifier(&out[0]).is_none());
   }
 
   #[test]
@@ -229,8 +252,8 @@ mod tests {
     let rects = vec![rect("kitty", "shell"), rect("kitty", "shell")];
     let tops = vec![top("kitty", "shell", "a"), top("kitty", "shell", "b")];
     let out = merge_identifiers(rects, tops);
-    assert!(out[0].identifier.is_none());
-    assert!(out[1].identifier.is_none());
+    assert!(identifier(&out[0]).is_none());
+    assert!(identifier(&out[1]).is_none());
   }
 
   #[test]
@@ -248,8 +271,8 @@ mod tests {
       top("firefox", "Mozilla Firefox", "fx-b"),
     ];
     let out = merge_identifiers(rects, tops);
-    assert!(out[0].identifier.is_none());
-    assert!(out[1].identifier.is_none());
+    assert!(identifier(&out[0]).is_none());
+    assert!(identifier(&out[1]).is_none());
   }
 
   #[test]
@@ -269,8 +292,8 @@ mod tests {
       top("codium", "VSCodium", "codium-1"),
     ];
     let out = merge_identifiers(rects, tops);
-    assert_eq!(out[0].identifier.as_deref(), Some("fx-1"));
-    assert_eq!(out[1].identifier.as_deref(), Some("codium-1"));
+    assert_eq!(identifier(&out[0]), Some("fx-1"));
+    assert_eq!(identifier(&out[1]), Some("codium-1"));
   }
 
   #[test]
@@ -280,8 +303,8 @@ mod tests {
     let rects = vec![rect("kitty", "vim:foo.rs"), rect("kitty", "shell:~/work")];
     let tops = vec![top("kitty", "kitty", "a"), top("kitty", "kitty", "b")];
     let out = merge_identifiers(rects, tops);
-    assert!(out[0].identifier.is_none());
-    assert!(out[1].identifier.is_none());
+    assert!(identifier(&out[0]).is_none());
+    assert!(identifier(&out[1]).is_none());
   }
 
   #[test]
@@ -295,7 +318,7 @@ mod tests {
       top("kitty", "vim", "vim-id"),
     ];
     let out = merge_identifiers(rects, tops);
-    assert_eq!(out[0].identifier.as_deref(), Some("vim-id"));
-    assert_eq!(out[1].identifier.as_deref(), Some("shell-id"));
+    assert_eq!(identifier(&out[0]), Some("vim-id"));
+    assert_eq!(identifier(&out[1]), Some("shell-id"));
   }
 }

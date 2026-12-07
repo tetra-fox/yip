@@ -222,12 +222,12 @@ impl<'cap> Video<'cap> {
 /// toplevel stream
 enum PickedArea {
   Region(OutputInfo, Crop),
-  /// ext identifier, hyprland address when known (lets the panel
-  /// follow the window), and the window's rect at pick time
-  /// (physical, output-local), which places the control panel
+  /// ext identifier the stream opens, the handle it came from (its
+  /// address lets the panel follow the window), and the window's rect at
+  /// pick time (physical, output-local), which places the control panel
   Window {
     identifier: String,
-    handles: crate::capture::WindowHandles,
+    handle: crate::capture::WindowHandle,
     output: OutputInfo,
     rect: crate::rec::ui::Rect,
   },
@@ -261,7 +261,12 @@ fn pick_recording_area(
     .context("picked selection is outside every monitor")?;
   let rx = f64::from(output.physical_width) / f64::from(output.logical_width);
   let ry = f64::from(output.physical_height) / f64::from(output.logical_height);
-  if let Some(identifier) = picked.handles.wayland_identifier {
+  if let Some(handle) = picked.handle
+    && let crate::capture::WindowHandle::Hyprland {
+      identifier: Some(identifier),
+      ..
+    } = &handle
+  {
     // window click: recorded via the toplevel stream, not a monitor
     // crop. the rect only places the panel, and stays signed since
     // windows can hang off screen edges
@@ -272,12 +277,9 @@ fn pick_recording_area(
       h: ((max_y - min_y) * ry).round() as u32,
     };
     return Ok(Some(PickedArea::Window {
+      // the stream key, cloned since the handle keeps its copy for the panel
       identifier: identifier.clone(),
-      handles: crate::capture::WindowHandles {
-        hyprland_address: picked.handles.hyprland_address,
-        wayland_identifier: Some(identifier),
-        windows_hwnd: picked.handles.windows_hwnd,
-      },
+      handle,
       output,
       rect,
     }));
@@ -317,7 +319,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     Output(OutputInfo, Area, Option<Crop>),
     Window(
       String,
-      crate::capture::WindowHandles,
+      crate::capture::WindowHandle,
       OutputInfo,
       crate::rec::ui::Rect,
     ),
@@ -329,10 +331,10 @@ pub fn record(rec: &RecCli) -> Result<()> {
       Some(PickedArea::Region(output, crop)) => Setup::Output(output, Area::Whole, Some(crop)),
       Some(PickedArea::Window {
         identifier,
-        handles,
+        handle,
         output,
         rect,
-      }) => Setup::Window(identifier, handles, output, rect),
+      }) => Setup::Window(identifier, handle, output, rect),
     }
   } else {
     let resolved = resolve_target(&target, &outputs)?;
@@ -372,7 +374,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
         screencast,
       )
     }
-    Setup::Window(identifier, handles, output, rect) => {
+    Setup::Window(identifier, handle, output, rect) => {
       let stream = capturer.open_toplevel_stream(&identifier, &query, !rec.no_cursor)?;
       // window sizes aren't even-constrained; shave the odd edge
       // pixel at the converter crop
@@ -388,7 +390,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
       (
         Video::Wayland(stream),
         crop,
-        ui::UiMode::Window { rect, handles },
+        ui::UiMode::Window { rect, handle },
         output.name.unwrap_or_default(),
         None,
       )

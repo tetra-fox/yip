@@ -10,9 +10,9 @@
 //! geometry; the windows port answers both from win32 in its own backend
 //! rather than through this detection
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 
-use crate::capture::{OutputInfo, WindowHandles};
+use crate::capture::{OutputInfo, WindowHandle};
 
 pub trait CompositorInfo {
   /// the output the user is on: the one under the pointer on hyprland,
@@ -20,9 +20,9 @@ pub trait CompositorInfo {
   /// activation
   fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo>;
 
-  /// a window's rect in global logical coords `(x, y, w, h)`, keyed
-  /// by whichever handle in `handles` this compositor understands
-  fn window_rect(&self, handles: &WindowHandles) -> Result<(f64, f64, f64, f64)>;
+  /// a window's rect in global logical coords `(x, y, w, h)`. errs on a
+  /// handle from another compositor
+  fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)>;
 }
 
 /// the running compositor's introspection impl, or `None` when it has
@@ -56,12 +56,11 @@ impl CompositorInfo for Hyprland {
       .with_context(|| format!("no monitor contains the cursor at {x},{y}"))
   }
 
-  fn window_rect(&self, handles: &WindowHandles) -> Result<(f64, f64, f64, f64)> {
-    let address = handles
-      .hyprland_address
-      .as_deref()
-      .ok_or_else(|| anyhow!("window has no hyprland address"))?;
-    crate::picker::toplevels::client_rect(address)
+  fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)> {
+    match handle {
+      WindowHandle::Hyprland { address, .. } => crate::picker::toplevels::client_rect(address),
+      WindowHandle::Kwin { .. } => bail!("a KWin window has no hyprland address"),
+    }
   }
 }
 
@@ -99,7 +98,7 @@ impl CompositorInfo for Kwin {
       .with_context(|| format!("KWin's active output {name:?} is not among the monitors"))
   }
 
-  fn window_rect(&self, _: &WindowHandles) -> Result<(f64, f64, f64, f64)> {
+  fn window_rect(&self, _: &WindowHandle) -> Result<(f64, f64, f64, f64)> {
     bail!("KWin doesn't report window geometry to yip")
   }
 }
