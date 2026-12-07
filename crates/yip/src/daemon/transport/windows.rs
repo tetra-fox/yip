@@ -77,7 +77,7 @@ impl Read for Stream {
     // read_exact turns into a failed request, same as a socket reset
     unsafe { ReadFile(self.raw(), Some(buf), Some(&mut read), None) }
       .map(|()| read as usize)
-      .map_err(|e| io::Error::other(e.to_string()))
+      .map_err(os_error)
   }
 }
 
@@ -91,14 +91,14 @@ impl Write for Stream {
     // a valid out-param
     unsafe { WriteFile(self.raw(), Some(buf), Some(&mut written), None) }
       .map(|()| written as usize)
-      .map_err(|e| io::Error::other(e.to_string()))
+      .map_err(os_error)
   }
 
   fn flush(&mut self) -> io::Result<()> {
     // block until the peer drains the pipe, so a fully-written response is
     // delivered before the stream drops and closes the handle
     // SAFETY: handle is a live pipe end
-    unsafe { FlushFileBuffers(self.raw()) }.map_err(|e| io::Error::other(e.to_string()))
+    unsafe { FlushFileBuffers(self.raw()) }.map_err(os_error)
   }
 }
 
@@ -157,7 +157,8 @@ impl UserOnlySecurity {
         &mut descriptor,
         None,
       )
-    }?;
+    }
+    .map_err(os_error)?;
     Ok(Self(descriptor))
   }
 
@@ -225,7 +226,7 @@ fn connect_instance(handle: OwnedHandle) -> io::Result<Stream> {
     Ok(()) => Ok(Stream { handle }),
     // a client that raced in between create and connect is already on
     Err(e) if WIN32_ERROR::from_error(&e) == Some(ERROR_PIPE_CONNECTED) => Ok(Stream { handle }),
-    Err(e) => Err(io::Error::other(e.to_string())),
+    Err(e) => Err(os_error(e)),
   }
 }
 
@@ -266,7 +267,7 @@ pub(crate) fn connect() -> io::Result<Stream> {
         // SAFETY: plain arguments
         let _ = unsafe { WaitNamedPipeW(&name, BUSY_WAIT_MS) };
       }
-      Err(e) => return Err(io::Error::other(e.to_string())),
+      Err(e) => return Err(os_error(e)),
     }
   }
   Err(io::Error::new(
@@ -309,6 +310,18 @@ fn pipe_name_wide() -> io::Result<HSTRING> {
   Ok(HSTRING::from(pipe_name_string()?))
 }
 
+/// converts a windows error to an io error of the same kind
+///
+/// a Win32 code goes in as the raw os error, so std maps it to its kind
+/// (`ERROR_ACCESS_DENIED` to `PermissionDenied`). the crate's own `From`
+/// passes the HRESULT instead, which std reads as an unknown code
+fn os_error(e: windows::core::Error) -> io::Error {
+  match WIN32_ERROR::from_error(&e) {
+    Some(code) => io::Error::from_raw_os_error(code.0.cast_signed()),
+    None => io::Error::other(e),
+  }
+}
+
 /// borrows an owned handle as the windows crate's HANDLE
 fn raw(handle: &OwnedHandle) -> HANDLE {
   HANDLE(handle.as_raw_handle())
@@ -332,7 +345,7 @@ fn token_user(process: HANDLE) -> io::Result<TokenUserBuffer> {
   let mut token = HANDLE::default();
   // SAFETY: process is a handle with query access. token is a valid
   // out-param, owned below
-  unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }?;
+  unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.map_err(os_error)?;
   // SAFETY: OpenProcessToken succeeded, so token is valid and ours alone
   let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
   let mut len = 0u32;
@@ -350,7 +363,8 @@ fn token_user(process: HANDLE) -> io::Result<TokenUserBuffer> {
       len,
       &mut len,
     )
-  }?;
+  }
+  .map_err(os_error)?;
   Ok(TokenUserBuffer(buf))
 }
 
@@ -361,7 +375,7 @@ fn current_user_sid() -> io::Result<String> {
   let mut string = PWSTR::null();
   // SAFETY: the SID points into ours, which outlives the call. string is
   // LocalAlloc'd and freed below
-  unsafe { ConvertSidToStringSidW(ours.sid(), &mut string) }?;
+  unsafe { ConvertSidToStringSidW(ours.sid(), &mut string) }.map_err(os_error)?;
   // SAFETY: string is a valid null-terminated wide string
   let sid = unsafe { string.to_string() };
   // SAFETY: string came from LocalAlloc and is freed once. a failed free
@@ -377,9 +391,10 @@ fn current_user_sid() -> io::Result<String> {
 fn check_server_user(pipe: HANDLE) -> io::Result<()> {
   let mut pid = 0u32;
   // SAFETY: pipe is a connected client end. pid is a valid out-param
-  unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }?;
+  unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }.map_err(os_error)?;
   // SAFETY: plain query access to a pid, owned below
-  let server = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }?;
+  let server =
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.map_err(os_error)?;
   // SAFETY: OpenProcess succeeded, so server is valid and ours alone
   let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
   let theirs = token_user(raw(&server))?;
@@ -392,4 +407,16 @@ fn check_server_user(pipe: HANDLE) -> io::Result<()> {
       "the daemon pipe is served by another user",
     )
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+  #[test]
+  fn access_denied_keeps_its_kind() {
+    let e = windows::core::Error::from_hresult(ERROR_ACCESS_DENIED.to_hresult());
+    assert_eq!(os_error(e).kind(), io::ErrorKind::PermissionDenied);
+  }
 }
