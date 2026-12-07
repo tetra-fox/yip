@@ -279,7 +279,14 @@ fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exact: bool) -
   } else {
     integer_buffer_scale(out.physical_width, logical.0)
   };
-  let ratio = f64::from(logical.0.max(1) * buffer_scale) / f64::from(out.physical_width);
+  // a viewport maps a native-resolution buffer onto the surface. without
+  // one the buffer is the logical size at the integer scale
+  let buffer_w = if exact {
+    out.physical_width
+  } else {
+    logical.0.max(1) * buffer_scale
+  };
+  let ratio = f64::from(buffer_w) / f64::from(out.physical_width);
   let border = to_phys(1.0, scale);
   let (ow, oh) = (to_phys(OVERLAY_W, scale), to_phys(OVERLAY_H, scale));
   let mut geom = Geom {
@@ -328,6 +335,14 @@ fn to_phys(logical: f64, scale: f64) -> u32 {
 impl Geom {
   fn px(&self, logical: f64) -> u32 {
     to_phys(logical, self.scale)
+  }
+
+  /// returns the size of a buffer covering `out`, in buffer px
+  fn buffer_size(&self, out: &OutputInfo) -> (i32, i32) {
+    (
+      (f64::from(out.physical_width) * self.ratio).round() as i32,
+      (f64::from(out.physical_height) * self.ratio).round() as i32,
+    )
   }
 
   /// returns the ring's four strips around `target`, corners included
@@ -937,10 +952,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   let geom = state.geom.as_ref().expect("geometry is built");
   let ratio = geom.ratio;
   let out = &state.spec.outputs[state.current_output];
-  let (bw, bh) = (
-    (f64::from(out.physical_width) * ratio).round() as i32,
-    (f64::from(out.physical_height) * ratio).round() as i32,
-  );
+  let (bw, bh) = geom.buffer_size(out);
   let stride = bw * 4;
 
   // redraw in place when the server has released the attached buffer,
@@ -1427,6 +1439,16 @@ mod tests {
     };
     handle.begin_recording();
     assert!(torn_down.load(Ordering::Acquire));
+  }
+
+  #[test]
+  fn buffer_is_native_with_a_viewport_and_integer_scaled_without() {
+    let spec = window_spec(Rect::ZERO);
+    let out = &spec.outputs[0];
+    let exact = build_geom(&spec, 0, (2560, 1440), true);
+    assert_eq!(exact.buffer_size(out), (3840, 2160));
+    let fallback = build_geom(&spec, 0, (2560, 1440), false);
+    assert_eq!(fallback.buffer_size(out), (5120, 2880));
   }
 
   #[test]
