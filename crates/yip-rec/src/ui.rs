@@ -1204,9 +1204,12 @@ fn fill(canvas: &mut [u8], color: u32) {
   }
 }
 
-/// buffer-coordinate rect fill; silently clips rows/cols outside
+/// fills a rect in buffer coordinates, clipped to the canvas
 fn fill_rect(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32, w: u32, h: u32, color: u32) {
   let bytes = color.to_le_bytes();
+  // rounding to buffer px can push a rect a pixel past the right edge,
+  // which would otherwise paint the start of the next row
+  let w = w.min(canvas_w.saturating_sub(x));
   for row in y..y + h {
     let start = ((row * canvas_w + x) * 4) as usize;
     let end = start + (w * 4) as usize;
@@ -1679,5 +1682,19 @@ mod tests {
       let mut geom = build_geom(&spec, 0, (2560, 1440), exact);
       assert_eq!(geom.follow(&rect, &spec.outputs[0]), None, "exact {exact}");
     }
+  }
+
+  #[test]
+  fn fill_rect_clips_columns_past_the_right_edge() {
+    // 4x2 canvas, a rect from column 2 running 4 columns past the edge
+    let mut canvas = [0u8; 4 * 4 * 2];
+    fill_rect(&mut canvas, 4, 2, 0, 4, 1, 0xFFFF_FFFF);
+    let px: Vec<u32> = canvas
+      .as_chunks::<4>()
+      .0
+      .iter()
+      .map(|p| u32::from_le_bytes(*p))
+      .collect();
+    assert_eq!(px, [0, 0, !0, !0, 0, 0, 0, 0]);
   }
 }
