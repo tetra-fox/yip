@@ -105,7 +105,7 @@ avg_prof() {
             n++
         }
         END {
-            order = "connect outputs prewarm capture encode work clipboard total"
+            order = "connect outputs prewarm capture encode work clipboard finish total"
             split(order, keys, " ")
             out = ""
             for (i = 1; i <= length(keys); i++) {
@@ -153,11 +153,18 @@ row_label() {
     esac
 }
 
+# a running daemon would serve the one-shot rows. stopping it through the
+# binary leaves other yip processes alone, like the clipboard-serve helper
+# holding the current clipboard
+stop_daemon() {
+    "$BIN" daemon stop >/dev/null 2>&1 || true
+    sleep 0.3
+}
+
 bench_yip_oneshot() {
     local row=$1
     local yip_args=$2
-    pkill -x yip 2>/dev/null || true
-    sleep 0.3
+    stop_daemon
     : > "$ONESHOT_LOG"
     local t
     t=$(measure "$BIN $yip_args -o $OUT 2>>$ONESHOT_LOG")
@@ -168,10 +175,9 @@ bench_yip_oneshot() {
 bench_yip_daemon() {
     local row=$1
     local yip_args=$2
-    pkill -x yip 2>/dev/null || true
-    sleep 0.4
+    stop_daemon
     : > "$DAEMON_LOG"
-    "$BIN" daemon >>"$DAEMON_LOG" 2>&1 &
+    "$BIN" daemon start >>"$DAEMON_LOG" 2>&1 &
     local dpid=$!
     sleep 2.5
     local t
@@ -247,7 +253,7 @@ print_summary() {
     done
 }
 
-trap 'pkill -x yip 2>/dev/null || true; rm -f "$WAYSHOT_HARNESS"' EXIT
+trap 'stop_daemon; rm -f "$WAYSHOT_HARNESS"' EXIT
 
 echo "tools detected: yip$( ((HAS_GRIM))    && echo , grim)$( ((HAS_WAYSHOT)) && echo , wayshot)"
 echo
