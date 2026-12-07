@@ -19,10 +19,12 @@
     if stdenv.hostPlatform.isAarch64
     then "/lib/ld-linux-aarch64.so.1"
     else "/lib64/ld-linux-x86-64.so.2";
+  workspaceToml = lib.importTOML ./Cargo.toml;
+  crateToml = lib.importTOML ./crates/yip/Cargo.toml;
 in
   rustPlatform.buildRustPackage {
     pname = "yip";
-    version = "0.1.0";
+    inherit (workspaceToml.workspace.package) version;
 
     src = ./.;
 
@@ -77,7 +79,7 @@ in
     '';
 
     meta = {
-      description = "fast gpu-accelerated screen capture utility";
+      inherit (crateToml.package) description;
       license = lib.licenses.gpl3Only;
       platforms = lib.platforms.linux;
       mainProgram = "yip";
