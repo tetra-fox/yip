@@ -1,18 +1,19 @@
-//! a [`FrameSource`] reading dmabuf frames from a PipeWire video node, the
-//! route KWin's screencast takes. the stream runs on the calling thread:
+//! a [`FrameSource`] reading dmabuf frames from a PipeWire video node
+//!
+//! the route KWin's screencast takes. the stream runs on the calling thread:
 //! [`FrameSource::next_frame`] iterates the PipeWire loop, and the stream's
 //! `process` callback converts the newest frame while it's still dequeued,
-//! so the producer can't reuse the buffer before the gpu has read it.
+//! so the producer can't reuse the buffer before the gpu has read it
 //!
 //! dmabuf only, like the ext path: every format offered is one
 //! [`import_to_wgpu`](yip_capture::import_to_wgpu) samples, with
 //! the driver's modifiers and nothing else, so a producer that can't share a
-//! dmabuf fails negotiation instead of falling back to memfd.
+//! dmabuf fails negotiation instead of falling back to memfd
 //!
 //! PipeWire negotiates a format only for an active stream, so the stream
 //! connects active and pauses as soon as the producer has fixated one. that
 //! settles the frame size before the countdown, and nothing flows until
-//! [`PipewireFrameSource::start`] reactivates it.
+//! [`PipewireFrameSource::start`] reactivates it
 //!
 //! a producer may renegotiate the size mid-recording (a cast window
 //! resizing). the encoder keeps the size it started at, so
@@ -109,9 +110,11 @@ pub(crate) struct PipewireFrameSource<'w> {
 }
 
 impl<'w> PipewireFrameSource<'w> {
-  /// connect to `node` and negotiate a dmabuf format the `warmed` device
-  /// imports, with at most `fps` frames a second. returns once the producer
-  /// has fixated one, with the stream paused
+  /// connects to `node` and negotiates an importable dmabuf format
+  ///
+  /// the format is one the `warmed` device imports, at most `fps` frames a
+  /// second. returns once the producer has fixated one, with the stream
+  /// paused
   pub(crate) fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
     let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
     pw::init();
@@ -222,8 +225,9 @@ impl<'w> PipewireFrameSource<'w> {
     })
   }
 
-  /// hand over the converter, built for the size at connect, and let frames
-  /// flow
+  /// hands over the converter and lets frames flow
+  ///
+  /// the converter is built for the size at connect
   pub(crate) fn start(&mut self, conv: FrameConverter) -> Result<()> {
     self.rgba = vec![0u8; conv.rgba.len()];
     self.shared.borrow_mut().conv = Some((conv, (self.width, self.height)));
@@ -260,8 +264,9 @@ impl FrameSource for PipewireFrameSource<'_> {
 }
 
 impl PipewireFrameSource<'_> {
-  /// rebuild the converter when the producer renegotiated a new size, then
-  /// convert the frame [`on_process`] left queued for it. the new size
+  /// rebuilds the converter when the producer renegotiated a new size
+  ///
+  /// then converts the frame [`on_process`] left queued for it. the new size
   /// letterboxes into the converter's output, which is the encoder's size
   fn refit(&mut self) -> Result<()> {
     {
@@ -283,8 +288,9 @@ impl PipewireFrameSource<'_> {
     on_process(&self.stream, &self.shared)
   }
 
-  /// move a frame the callbacks converted into `self.rgba`. false when none
-  /// landed since the last call
+  /// moves a frame the callbacks converted into `self.rgba`
+  ///
+  /// false when none landed since the last call
   fn take_frame(&mut self) -> Result<bool> {
     let mut s = self.shared.borrow_mut();
     if let Some(e) = &s.error {
@@ -439,10 +445,12 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
     .context("answering the format with dmabuf buffers")
 }
 
-/// convert the newest queued frame. older ones go straight back to the
-/// producer, and the newest goes back when this returns. after a resize the
-/// frames stay queued until [`PipewireFrameSource::refit`] has a converter
-/// for the new size and calls this again
+/// converts the newest queued frame
+///
+/// older ones go straight back to the producer, and the newest goes back when
+/// this returns. after a resize the frames stay queued until
+/// [`PipewireFrameSource::refit`] has a converter for the new size and calls
+/// this again
 fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<()> {
   {
     let s = shared.borrow();
@@ -504,10 +512,11 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
   Ok(())
 }
 
-/// wait until the producer's gpu writes to the dmabuf have landed. a producer
-/// without explicit sync may queue the buffer with its rendering still in
-/// flight, and polling a dmabuf for reading waits on its write fences. it
-/// returns at once when none are pending
+/// waits until the producer's gpu writes to the dmabuf have landed
+///
+/// a producer without explicit sync may queue the buffer with its rendering
+/// still in flight, and polling a dmabuf for reading waits on its write
+/// fences. returns at once when none are pending
 fn wait_for_writes(fd: BorrowedFd<'_>) -> Result<()> {
   let mut pfd = libc::pollfd {
     fd: fd.as_raw_fd(),

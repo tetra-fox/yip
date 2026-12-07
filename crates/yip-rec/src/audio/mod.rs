@@ -1,13 +1,13 @@
-//! desktop-audio capture for `--audio`, behind a per-platform backend.
-//! the portable contract: interleaved f32 stereo at [`RATE`], delivered
-//! in capture-order [`AudioChunk`]s over an mpsc channel by whatever thread
-//! the backend runs, until [`AudioCapture`] stops it. each chunk is stamped
-//! the moment the backend receives it, so the recording can place it on the
-//! video's clock however late it gets forwarded. a backend whose stream
-//! fails mid-recording drops its sender, so the receiver disconnects before
-//! [`AudioCapture::stop`]. backends that get a
-//! different device format (WASAPI loopback hands over the device mix
-//! format) convert before sending; the encoder side never resamples
+//! desktop-audio capture for `--audio`, behind a per-platform backend
+//!
+//! the portable contract: interleaved f32 stereo at [`RATE`], delivered in
+//! capture-order [`AudioChunk`]s over an mpsc channel by whatever thread the
+//! backend runs, until [`AudioCapture`] stops it. each chunk is stamped the
+//! moment the backend receives it, so the recording can place it on the
+//! video's clock however late it gets forwarded. a backend whose stream fails
+//! mid-recording drops its sender, so the receiver disconnects before
+//! [`AudioCapture::stop`]. a backend whose device format differs converts
+//! before sending. the encoder never resamples
 
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
@@ -32,8 +32,9 @@ pub(crate) struct AudioChunk {
 /// backend lifecycle handle. the sample path doesn't go through the
 /// trait: every backend pushes into the channel it was given at start
 pub(crate) trait AudioBackend {
-  /// end the capture stream and release the backend's thread. chunks
-  /// already sent stay readable on the receiver
+  /// ends the capture stream and releases the backend's thread
+  ///
+  /// chunks already sent stay readable on the receiver
   fn stop(&mut self);
 }
 
@@ -46,9 +47,10 @@ pub(crate) struct AudioCapture {
 }
 
 impl AudioCapture {
-  /// capture what the user hears (the default output's monitor).
-  /// blocks until the backend is streaming so a broken audio stack
-  /// fails the recording up front instead of producing a silent track
+  /// captures what the user hears, the default output's monitor
+  ///
+  /// blocks until the backend is streaming, so a broken audio stack fails the
+  /// recording up front
   pub(crate) fn desktop() -> Result<Self> {
     let (tx, rx) = std::sync::mpsc::channel::<AudioChunk>();
     #[cfg(target_os = "linux")]
@@ -77,9 +79,10 @@ impl AudioCapture {
     }
   }
 
-  /// stop capturing and wait for the backend thread. the receiver
-  /// keeps whatever chunks were already queued; the caller drains
-  /// them before finishing the encoder
+  /// stops capturing and waits for the backend thread
+  ///
+  /// the receiver keeps the chunks already queued, and the caller drains them
+  /// before finishing the encoder
   pub(crate) fn stop(&mut self) {
     self.backend.stop();
   }

@@ -1,13 +1,12 @@
-//! the frame seam between a platform's capture machinery and the
-//! platform-neutral recording loop. the loop only ever needs one
-//! thing: "pump capture until this deadline and let me read the
-//! newest frame as tightly packed rgba". everything behind that --
-//! dmabuf streams, gpu conversion, undoing a rotated or mirrored source,
-//! crops -- is the platform's business.
+//! the frame seam between a platform's capture and the recording loop
 //!
-//! on linux, two impls: the wayland one (ext-image-copy-capture stream +
+//! the loop pumps capture until a deadline and reads the newest frame as
+//! tightly packed rgba. the platform handles everything behind that: dmabuf
+//! streams, gpu conversion, undoing a rotated or mirrored source, crops
+//!
+//! on linux, two impls: the wayland one (ext-image-copy-capture stream and
 //! wgpu convert) and a PipeWire node's dmabuf frames, which is how KWin
-//! records (`source/pipewire.rs`). the windows impl (desktop duplication +
+//! records (`source/pipewire.rs`). the windows impl (desktop duplication and
 //! d3d readback) sits at the bottom of this file
 
 use std::time::Instant;
@@ -98,7 +97,7 @@ mod wayland {
           );
           self.refit(self.stream.transform());
           self.stream.arm(0)?;
-          // no frame this call; the next one captures at the new size
+          // no frame this call. the next one captures at the new size
           Ok(false)
         }
       }

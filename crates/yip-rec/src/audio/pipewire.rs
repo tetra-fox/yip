@@ -1,12 +1,12 @@
-//! the pipewire audio backend: a capture stream on the default sink's
-//! monitor, running its own main loop on its own thread. samples arrive
-//! in the process callback as interleaved f32; the stream's built-in
-//! adapter converts whatever the graph runs to what [`super::RATE`]
-//! asks for.
+//! the PipeWire audio backend
 //!
-//! pipewire is spoken natively rather than through pipewire-pulse: a
-//! wayland desktop that can screenshare runs pipewire by definition,
-//! and the native stream keeps per-application capture possible later
+//! a capture stream on the default sink's monitor, running its own main loop
+//! on its own thread. samples arrive in the process callback as interleaved
+//! f32, and the stream's built-in adapter converts whatever the graph runs to
+//! what [`super::RATE`] asks for
+//!
+//! the backend talks to PipeWire directly: a wayland desktop that can
+//! screenshare already runs it
 
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -44,9 +44,10 @@ impl AudioBackend for PipewireBackend {
   }
 }
 
-/// connect to the pipewire graph and start capturing into `tx`. returns once
-/// the stream is streaming. the capture thread ends, dropping `tx`, when the
-/// stream fails later
+/// connects to the PipeWire graph and starts capturing into `tx`
+///
+/// returns once the stream is streaming. the capture thread ends, dropping
+/// `tx`, when the stream fails later
 pub(super) fn start(tx: Sender<AudioChunk>) -> Result<Box<dyn AudioBackend>> {
   let (stop_tx, stop_rx) = pw::channel::channel::<()>();
   let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Ready>();
@@ -145,16 +146,16 @@ fn capture_thread(
             .iter()
             .map(|c| f32::from_le_bytes(*c))
             .collect();
-          // send fails when the recording loop is gone; the
-          // stop signal is already on its way then
+          // send fails when the recording loop is gone. the stop signal is
+          // already on its way then
           let _ = sender.send(AudioChunk { received, samples });
         }
       }
     })
     .register()?;
 
-  // ask for exactly what the encoder eats; the stream adapter
-  // converts and resamples from whatever the graph runs
+  // ask for exactly what the encoder takes. the stream adapter converts
+  // and resamples from whatever the graph runs
   let mut audio_info = spa::param::audio::AudioInfoRaw::new();
   audio_info.set_format(spa::param::audio::AudioFormat::F32LE);
   audio_info.set_rate(RATE);
