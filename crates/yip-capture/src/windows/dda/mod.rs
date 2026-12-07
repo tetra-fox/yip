@@ -263,8 +263,9 @@ impl Readback {
     }
   }
 
-  /// makes a readback whose frame is all zeros at `width`x`height`
-  /// until the first map
+  /// makes a readback that starts on an all-zero `width`x`height` frame
+  ///
+  /// the zeros stay until the first map
   fn blank(device: ID3D11Device, context: ID3D11DeviceContext, width: u32, height: u32) -> Self {
     Self {
       rgba: vec![0; width as usize * height as usize * 4],

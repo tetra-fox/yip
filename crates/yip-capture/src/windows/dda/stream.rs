@@ -38,7 +38,7 @@ pub struct DuplicationStream {
   width: u32,
   height: u32,
   refresh_hz: u32,
-  /// holds the frame the encoder reads
+  /// readback holding the frame the encoder reads
   readback: Readback,
 }
 
