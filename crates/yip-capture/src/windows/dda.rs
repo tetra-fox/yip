@@ -32,7 +32,7 @@ use windows::core::PCWSTR;
 use crate::Picture;
 
 /// give up if the desktop never presents a frame into the duplication surface
-/// this long. a live desktop presents within a frame or two; a perfectly
+/// this long. a live desktop presents within a frame or two. a perfectly
 /// static one may not present at all
 const FRAME_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -207,17 +207,16 @@ fn read_texture(
   rotation: DXGI_MODE_ROTATION,
 ) -> Result<Picture> {
   let mut desc = D3D11_TEXTURE2D_DESC::default();
-  // SAFETY: source is a valid texture; desc is a valid out-param
+  // SAFETY: source is a valid texture and desc is a valid out-param
   unsafe { source.GetDesc(&mut desc) };
   desc.Usage = D3D11_USAGE_STAGING;
-  // staging copy: no gpu bind, cpu-readable, no misc flags. these desc
-  // fields are plain u32; the flag constants are typed newtypes
+  // these desc fields are plain u32 and the flag constants are typed newtypes
   desc.BindFlags = 0;
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
   desc.MiscFlags = 0;
 
   let mut staging: Option<ID3D11Texture2D> = None;
-  // SAFETY: desc describes a staging copy of source; staging is an owned
+  // SAFETY: desc describes a staging copy of source, and staging is an owned
   // out-param
   unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging)) }
     .context("create staging texture")?;
@@ -227,7 +226,8 @@ fn read_texture(
   unsafe { context.CopyResource(&staging, source) };
 
   let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-  // SAFETY: staging is cpu-readable; mapped receives the pointer + row pitch
+  // SAFETY: staging is cpu-readable, and mapped receives the pointer and row
+  // pitch
   unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
     .context("map staging texture")?;
 
@@ -403,7 +403,7 @@ impl DuplicationStream {
   fn pump(&mut self, dupl: &IDXGIOutputDuplication, timeout_ms: u32) -> Result<Pump> {
     let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
     let mut resource: Option<IDXGIResource> = None;
-    // SAFETY: info and resource are valid out-params; dupl is live
+    // SAFETY: info and resource are valid out-params and dupl is live
     match unsafe { dupl.AcquireNextFrame(timeout_ms, &mut info, &mut resource) } {
       Ok(()) => {}
       Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(Pump::Timeout),
@@ -458,7 +458,7 @@ impl DuplicationStream {
       .cast()
       .context("frame resource is not a d3d11 texture")?;
     let mut desc = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: source is a valid texture; desc is a valid out-param
+    // SAFETY: source is a valid texture and desc is a valid out-param
     unsafe { source.GetDesc(&mut desc) };
     let size = rotated_size(desc.Width, desc.Height, self.rotation);
     if size != (self.width, self.height) {
@@ -477,7 +477,7 @@ impl DuplicationStream {
       sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
       sdesc.MiscFlags = 0;
       let mut staging: Option<ID3D11Texture2D> = None;
-      // SAFETY: sdesc describes a staging copy of source; staging is an
+      // SAFETY: sdesc describes a staging copy of source, and staging is an
       // owned out-param
       unsafe {
         self
@@ -500,10 +500,11 @@ impl DuplicationStream {
   fn map_staging(&mut self) -> Result<()> {
     let staging = self.staging.as_ref().context("no frame to map")?;
     let mut desc = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: staging is a valid texture; desc is a valid out-param
+    // SAFETY: staging is a valid texture and desc is a valid out-param
     unsafe { staging.GetDesc(&mut desc) };
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    // SAFETY: staging is cpu-readable; mapped receives the pointer + pitch
+    // SAFETY: staging is cpu-readable, and mapped receives the pointer and
+    // row pitch
     unsafe {
       self
         .context
@@ -598,8 +599,8 @@ fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
     dmSize: size_of::<DEVMODEW>() as u16,
     ..Default::default()
   };
-  // SAFETY: DeviceName is the null-terminated wide device name; dm is a valid
-  // out-param
+  // SAFETY: DeviceName is the null-terminated wide device name and dm is a
+  // valid out-param
   let ok = unsafe {
     EnumDisplaySettingsW(
       PCWSTR(desc.DeviceName.as_ptr()),
@@ -607,7 +608,7 @@ fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
       &mut dm,
     )
   };
-  // dmDisplayFrequency of 0 or 1 means "hardware default"; treat as unknown
+  // dmDisplayFrequency of 0 or 1 means "hardware default", read as unknown
   if ok.as_bool() && dm.dmDisplayFrequency > 1 {
     dm.dmDisplayFrequency
   } else {
@@ -631,9 +632,8 @@ unsafe fn bgra_to_rgba_into(
   use rayon::prelude::*;
   let row_bytes = width * 4;
   dst.resize(row_bytes * height, 0);
-  // bulk-copy each row out of the mapped staging memory into the packed dst.
-  // reading the mapped texture with the small strided accesses a per-pixel
-  // reorder wants is ~10x slower than a streaming copy; a per-row
+  // reading mapped memory with the small strided accesses a per-pixel
+  // reorder wants is ~10x slower than a streaming copy. a per-row
   // copy_nonoverlapping reads it at full memory bandwidth
   for y in 0..height {
     // SAFETY: the caller guarantees `height` rows of `row_pitch` bytes at
@@ -648,13 +648,13 @@ unsafe fn bgra_to_rgba_into(
   }
   // reorder BGRA -> RGBA in place on the now-cached buffer, forcing opaque
   // alpha. operate on u32 pixels with word-wide ALU ops, which the compiler
-  // vectorizes; the equivalent per-byte swap stays scalar and costs ~30 ms
+  // vectorizes. the equivalent per-byte swap stays scalar and costs ~30 ms
   // for a 4k frame vs ~2 ms this way. little-endian only, which windows is
   let pixels: &mut [u32] = bytemuck::cast_slice_mut(dst.as_mut_slice());
   pixels.par_chunks_mut(width).for_each(|row| {
     for p in row {
       let v = *p;
-      // memory [B,G,R,A] is 0xAARRGGBB; produce [R,G,B,A] as 0xFFBBGGRR
+      // memory [B,G,R,A] is 0xAARRGGBB, and [R,G,B,A] is 0xFFBBGGRR
       *p = ((v >> 16) & 0xFF) | (v & 0x0000_FF00) | ((v & 0xFF) << 16) | 0xFF00_0000;
     }
   });
