@@ -489,8 +489,9 @@ impl crate::Capturer for WaylandCapturer {
     ) {
       tracing::debug!(
         list_bound = self.toplevel_list.is_some(),
-        "toplevel capture unavailable: compositor does not advertise \
-                 ext-foreign-toplevel-image-capture-source-manager-v1",
+        "no ext toplevels: compositor lacks ext-image-copy-capture-v1, \
+         ext-foreign-toplevel-list-v1 or \
+         ext-foreign-toplevel-image-capture-source-manager-v1",
       );
       return Vec::new();
     }
@@ -573,7 +574,10 @@ impl crate::Capturer for WaylandCapturer {
     if let Some(identifier) = identifier.as_deref() {
       return self.capture_ext_toplevel(identifier, modifier_query, include_cursor);
     }
-    anyhow::bail!("no usable toplevel handle (compositor lacks native + ext protocols)");
+    anyhow::bail!(
+      "no usable handle for hyprland window {address:?}: hyprland-toplevel-export-v1 is missing \
+       or the address didn't parse, and the window matched no ext-foreign-toplevel-list entry"
+    );
   }
 }
 
