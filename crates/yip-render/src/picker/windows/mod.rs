@@ -1,12 +1,14 @@
-//! windows picker backend. one opaque, borderless, topmost overlay HWND per
-//! monitor, each hosting a wgpu surface that shows the frozen capture. win32
-//! messages translate into the backend-neutral [`PickerInput`] for the
-//! shared `app`/`render` code. on a selection the overlays drop and the
-//! stitch assets go back for the pipeline to finish.
+//! windows picker backend
+//!
+//! one opaque, borderless, topmost overlay HWND per monitor, each hosting a
+//! wgpu surface that shows the frozen capture. win32 messages translate into
+//! the backend-neutral [`PickerInput`] for the shared `app`/`render` code. on
+//! a selection the overlays drop and the stitch assets go back for the
+//! pipeline to finish.
 //!
 //! per-monitor-v2 dpi awareness is established by the capture backend
-//! (yip-capture's windows backend) earlier in the process, so CreateWindowExW here
-//! places windows in the same physical-pixel virtual-desktop space the
+//! (yip-capture's windows backend) earlier in the process, so CreateWindowExW
+//! here places windows in the same physical-pixel virtual-desktop space the
 //! captures were enumerated in
 
 use std::cell::RefCell;
@@ -70,7 +72,8 @@ impl OsCursorWarp for WindowsCursorWarp {
   }
 }
 
-/// raw win32 event, pushed from the wndproc and drained on the main thread.
+/// raw win32 event, queued by the wndproc for the main thread
+///
 /// pointer moves carry the source window so the drain can add that monitor's
 /// origin to reach VD coords
 enum RawEvent {
@@ -92,6 +95,8 @@ enum RawEvent {
 }
 
 thread_local! {
+    /// raw events queued by the wndproc for the drain loop
+    ///
     /// wndproc runs synchronously inside DispatchMessageW on this thread, so
     /// a thread-local queue bridges it to the drain loop without unsafe
     /// aliasing of the picker state
@@ -102,8 +107,10 @@ fn push_event(e: RawEvent) {
   EVENTS.with_borrow_mut(|q| q.push(e));
 }
 
-/// the overlay windows. destroyed on drop, so every exit from `run`, errors
-/// included, takes the topmost windows off the monitors
+/// the overlay windows, destroyed on drop
+///
+/// so every exit from `run`, errors included, takes the topmost windows off
+/// the monitors
 struct Overlays(Vec<HWND>);
 
 impl Drop for Overlays {
@@ -244,9 +251,10 @@ pub(crate) fn run(
   }
 }
 
-/// message pump. blocks on MsgWaitForMultipleObjectsEx until input arrives,
-/// or wakes every ~16ms while a rect-slide tween is in flight so the
-/// animation advances
+/// pumps win32 messages until the picker reaches an outcome
+///
+/// blocks on MsgWaitForMultipleObjectsEx until input arrives, or wakes every
+/// ~16ms while a rect-slide tween is in flight so the animation advances
 fn event_loop(picker: &mut PickerState) -> Result<PickerOutcome> {
   let mut wheel = WheelSteps::default();
   loop {
@@ -282,8 +290,10 @@ fn event_loop(picker: &mut PickerState) -> Result<PickerOutcome> {
   }
 }
 
-/// translate the queued raw events into [`PickerInput`] and route them
-/// through the shared handler, returning the first non-`Continue` outcome
+/// routes the queued raw events through the shared handler
+///
+/// translates them into [`PickerInput`] first, and returns the first
+/// non-`Continue` outcome
 fn drain_events(picker: &mut PickerState, wheel: &mut WheelSteps) -> Option<PickerOutcome> {
   let events = EVENTS.with_borrow_mut(std::mem::take);
   for e in events {

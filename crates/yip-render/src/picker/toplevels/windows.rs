@@ -1,8 +1,9 @@
-//! win32 toplevel enumeration for the picker's window mode. EnumWindows
-//! walks top-level windows in z-order (topmost first), filtered to the same
-//! set the alt-tab switcher shows. each rect comes from the DWM extended
-//! frame bounds, i.e. the visible frame with no drop shadow, so the highlight
-//! matches what the user sees
+//! win32 toplevel enumeration for the picker's window mode
+//!
+//! EnumWindows walks top-level windows in z-order (topmost first), filtered to
+//! the same set the alt-tab switcher shows. each rect comes from the DWM
+//! extended frame bounds, i.e. the visible frame with no drop shadow, so the
+//! highlight matches what the user sees
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
@@ -72,6 +73,8 @@ fn window_rect(hwnd: HWND) -> Option<WindowRect> {
   })
 }
 
+/// checks whether the alt-tab switcher would list `hwnd`
+///
 /// the alt-tab window heuristic: visible, not minimized, not cloaked, has a
 /// title, not a tool window, and either unowned or explicitly an app window
 fn is_alt_tab_window(hwnd: HWND) -> bool {
