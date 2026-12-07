@@ -21,9 +21,9 @@ libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 clap_complete_nushell = "4"
-# dynamically linked against the system ffmpeg, which carries the user's
-# nvenc support. only the libraries the recorder calls,
-# which the static release build links in
+# only the libraries the recorder calls. the release build links them
+# statically (ffmpeg-static), dev builds link the system ffmpeg, which carries
+# the user's nvenc support
 ffmpeg-the-third = { version = "6", default-features = false, features = [
   "format",
   "software-scaling",
@@ -70,9 +70,8 @@ windows = "0.62"
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]
-# idiom baseline: pedantic + nursery are on, so clippy flags non-idiomatic
-# code everywhere. the allows below are the lints whose advice conflicts with
-# this codebase's deliberate style, each kept narrow with its reason
+# the allows below are lints whose advice conflicts with this codebase's
+# style, each with its reason
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 # graphics and geometry code crosses numeric types constantly (pixel coords,
