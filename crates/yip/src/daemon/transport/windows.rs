@@ -1,6 +1,7 @@
-//! named-pipe transport for the windows daemon. the pipe lives at
-//! `\\.\pipe\<name>.<user SID>`. pipe names are global, so the server and
-//! the client each check the other end:
+//! named-pipe transport for the windows daemon
+//!
+//! the pipe lives at `\\.\pipe\<name>.<user SID>`. pipe names are global, so
+//! the server and the client each check the other end:
 //!
 //! - the server's DACL grants only the user's SID, and it rejects remote
 //!   (SMB) clients
@@ -41,16 +42,18 @@ use windows::core::{PCWSTR, PWSTR};
 
 use yip_capture::NAME;
 
-/// per-instance kernel buffer size hint, in bytes. larger writes stream
-/// through as the peer reads
+/// per-instance kernel buffer size hint, in bytes
+///
+/// larger writes stream through as the peer reads
 const PIPE_BUFFER: u32 = 64 * 1024;
 /// bounded retries when the server is momentarily between instances
 const CONNECT_RETRIES: u32 = 25;
 /// per-retry wait on a busy pipe, in ms
 const BUSY_WAIT_MS: u32 = 200;
 
-/// a connected pipe end (either side). Read/Write go through
-/// ReadFile/WriteFile on the raw handle
+/// a connected pipe end, on either side
+///
+/// Read/Write go through ReadFile/WriteFile on the raw handle
 pub(crate) struct Stream {
   handle: HANDLE,
 }
@@ -113,10 +116,12 @@ impl Drop for Stream {
   }
 }
 
-/// server side. holds the pipe name, the security descriptor every
-/// instance is created with, and the first instance created with
-/// FIRST_PIPE_INSTANCE, so a second `yip daemon` fails fast and clients
-/// always find an instance from `listen` onward
+/// the server end of the pipe
+///
+/// holds the pipe name, the security descriptor every instance is created
+/// with, and the first instance created with FIRST_PIPE_INSTANCE, so a second
+/// `yip daemon` fails fast and clients always find an instance from `listen`
+/// onward
 pub(crate) struct Listener {
   name: Vec<u16>,
   security: UserOnlySecurity,
@@ -130,9 +135,11 @@ pub(crate) struct Listener {
 unsafe impl Send for Listener {}
 
 impl Listener {
-  /// infinite iterator of accepted connections, mirroring
-  /// `UnixListener::incoming`. each item creates a fresh pipe instance (or
-  /// reuses the first from `listen`) and blocks until a client connects
+  /// returns an infinite iterator of accepted connections
+  ///
+  /// mirrors `UnixListener::incoming`. each item creates a fresh pipe
+  /// instance (or reuses the first from `listen`) and blocks until a client
+  /// connects
   pub(crate) fn incoming(&self) -> impl Iterator<Item = io::Result<Stream>> + '_ {
     std::iter::from_fn(move || {
       let handle = match self.first.take() {
@@ -147,8 +154,9 @@ impl Listener {
   }
 }
 
-/// a security descriptor whose DACL grants the current user alone. the
-/// default named-pipe DACL also gives Everyone and Anonymous read access
+/// a security descriptor whose DACL grants the current user alone
+///
+/// the default named-pipe DACL also gives Everyone and Anonymous read access
 struct UserOnlySecurity(PSECURITY_DESCRIPTOR);
 
 impl UserOnlySecurity {
@@ -189,8 +197,10 @@ impl Drop for UserOnlySecurity {
   }
 }
 
-/// create one pipe instance. `first` sets FIRST_PIPE_INSTANCE so the call
-/// fails if another daemon already owns the name
+/// creates one pipe instance
+///
+/// `first` sets FIRST_PIPE_INSTANCE so the call fails if another daemon
+/// already owns the name
 fn create_instance(name: &[u16], security: &UserOnlySecurity, first: bool) -> io::Result<HANDLE> {
   let open_mode = if first {
     PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
@@ -238,9 +248,10 @@ fn connect_instance(handle: HANDLE) -> io::Result<Stream> {
   }
 }
 
-/// open a client connection to the daemon. returns the io error so
-/// `daemon::client::try_dispatch` can fall back to in-process when no daemon
-/// is reachable
+/// opens a client connection to the daemon
+///
+/// returns the io error so `daemon::client::try_dispatch` can fall back to
+/// in-process when no daemon is reachable
 pub(crate) fn connect() -> io::Result<Stream> {
   let name = pipe_name_wide()?;
   for _ in 0..CONNECT_RETRIES {
@@ -280,8 +291,10 @@ pub(crate) fn connect() -> io::Result<Stream> {
   ))
 }
 
-/// bind the server listener. FIRST_PIPE_INSTANCE makes this fail if another
-/// daemon already holds the name, so two daemons can't both serve
+/// binds the server listener
+///
+/// FIRST_PIPE_INSTANCE makes this fail if another daemon already holds the
+/// name, so two daemons can't both serve
 pub(crate) fn listen() -> Result<Listener> {
   let name = pipe_name_wide().context("naming the daemon pipe")?;
   let security = UserOnlySecurity::new().context("building the daemon pipe's DACL")?;
@@ -328,8 +341,9 @@ impl Drop for OwnedHandle {
   }
 }
 
-/// a process's TOKEN_USER, in a buffer aligned for it. the SID it points at
-/// lives inside the same buffer
+/// a process's TOKEN_USER, in a buffer aligned for it
+///
+/// the SID it points at lives inside the same buffer
 struct TokenUserBuffer(Vec<u64>);
 
 impl TokenUserBuffer {
@@ -382,8 +396,10 @@ fn current_user_sid() -> io::Result<String> {
   sid.map_err(io::Error::other)
 }
 
-/// refuse a pipe served by another user's process. pipe names are global,
-/// so another user can create this one before the daemon starts
+/// refuses a pipe served by another user's process
+///
+/// pipe names are global, so another user can create this one before the
+/// daemon starts
 fn check_server_user(pipe: HANDLE) -> io::Result<()> {
   let mut pid = 0u32;
   // SAFETY: pipe is a connected client end. pid is a valid out-param
@@ -402,9 +418,11 @@ fn check_server_user(pipe: HANDLE) -> io::Result<()> {
   })
 }
 
-/// low word of a FACILITY_WIN32 HRESULT is the original win32 error code.
-/// windows-rs wraps GetLastError as `HRESULT_FROM_WIN32`, so this recovers
-/// the code to compare against `WIN32_ERROR` constants
+/// returns the win32 error code inside a FACILITY_WIN32 HRESULT
+///
+/// the low word of such an HRESULT is the original win32 error code.
+/// windows-rs wraps GetLastError as `HRESULT_FROM_WIN32`, so this recovers the
+/// code to compare against `WIN32_ERROR` constants
 const fn win32_code(e: &windows::core::Error) -> u32 {
   e.code().0 as u32 & 0xffff
 }
