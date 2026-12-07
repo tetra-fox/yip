@@ -57,6 +57,14 @@ impl Rect {
     p.0 >= self.min_x && p.0 < self.max_x && p.1 >= self.min_y && p.1 < self.max_y
   }
 
+  /// returns whether `other` lies entirely inside, edges included
+  pub const fn contains_rect(&self, other: &Self) -> bool {
+    other.min_x >= self.min_x
+      && other.min_y >= self.min_y
+      && other.max_x <= self.max_x
+      && other.max_y <= self.max_y
+  }
+
   /// returns the overlap of two rects, `None` when it has no area
   ///
   /// rects that only touch along an edge don't intersect

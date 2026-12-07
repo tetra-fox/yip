@@ -61,12 +61,7 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
     RecTarget::Region(r) => {
       let output = outputs
         .iter()
-        .find(|o| {
-          r.x >= o.logical_x
-            && r.y >= o.logical_y
-            && r.x + r.w as i32 <= o.logical_x + o.logical_width
-            && r.y + r.h as i32 <= o.logical_y + o.logical_height
-        })
+        .find(|o| o.logical_rect().contains_rect(&r.rect()))
         .cloned()
         .with_context(|| region_error(r))?;
       Ok(ResolvedTarget {
@@ -79,13 +74,7 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
         .context("no monitor reports a physical mode, which -R needs")?;
       let output = outputs
         .iter()
-        .find(|o| {
-          let b = o.physical_bounds(scale);
-          f64::from(r.x) >= b.min_x
-            && f64::from(r.y) >= b.min_y
-            && f64::from(r.x + r.w as i32) <= b.max_x
-            && f64::from(r.y + r.h as i32) <= b.max_y
-        })
+        .find(|o| o.physical_bounds(scale).contains_rect(&r.rect()))
         .cloned()
         .with_context(|| region_error(r))?;
       Ok(ResolvedTarget {
@@ -492,3 +481,30 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   result
 }
 
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn region_past_i32_range_fits_no_monitor() {
+    let outputs = [OutputInfo {
+      id: 0,
+      name: None,
+      logical_x: 0,
+      logical_y: 0,
+      logical_width: 1920,
+      logical_height: 1080,
+      physical_width: 1920,
+      physical_height: 1080,
+    }];
+    let r = yip_capture::Region {
+      x: 2_147_483_000,
+      y: 0,
+      w: 1000,
+      h: 1,
+    };
+    for target in [RecTarget::Region(r.clone()), RecTarget::RegionPhysical(r)] {
+      assert!(resolve_target(&target, &outputs).is_err());
+    }
+  }
+}
