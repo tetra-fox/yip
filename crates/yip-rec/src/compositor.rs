@@ -10,10 +10,7 @@
 //! D-Bus service. both answer window geometry. the windows port answers both
 //! from win32 in its own backend instead of through this detection
 
-use std::collections::HashMap;
-
 use anyhow::{Context, Result, bail};
-use zbus::OwnedVariant;
 
 use yip_capture::{OutputInfo, WindowHandle};
 use yip_render::picker::HyprlandSource;
@@ -119,15 +116,35 @@ impl CompositorInfo for Kwin {
       &(uuid.as_str(),),
     ))
     .context("asking KWin for the window's geometry")?;
-    let info: HashMap<String, OwnedVariant> = reply
+    let info: KwinWindowInfo = reply
       .body()
       .deserialize()
       .context("decoding KWin's window info")?;
-    // KWin answers a window it no longer has with an empty map
-    if info.is_empty() {
-      bail!("KWin has no window {uuid}");
+    match info {
+      KwinWindowInfo {
+        x: Some(x),
+        y: Some(y),
+        width: Some(width),
+        height: Some(height),
+      } => Ok((x, y, width, height)),
+      // KWin answers a window it no longer has with an empty map
+      KwinWindowInfo {
+        x: None,
+        y: None,
+        width: None,
+        height: None,
+      } => bail!("KWin has no window {uuid}"),
+      _ => bail!("KWin's info for window {uuid} lacks part of its geometry"),
     }
-    let field = |key| yip_capture::kwin::field::<f64>(&info, key);
-    Ok((field("x")?, field("y")?, field("width")?, field("height")?))
   }
+}
+
+/// the geometry fields of KWin's getWindowInfo reply
+#[derive(zbus::DeserializeDict, zbus::Type)]
+#[zbus(signature = "a{sv}")]
+struct KwinWindowInfo {
+  x: Option<f64>,
+  y: Option<f64>,
+  width: Option<f64>,
+  height: Option<f64>,
 }

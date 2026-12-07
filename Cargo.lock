@@ -3032,6 +3032,7 @@ dependencies = [
  "libc",
  "pipewire",
  "rayon",
+ "serde",
  "signal-hook",
  "smithay-client-toolkit",
  "tracing",

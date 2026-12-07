@@ -37,6 +37,9 @@ wayland-protocols.workspace = true
 smithay-client-toolkit.workspace = true
 # kwin's window geometry, for the panel to follow a window
 zbus.workspace = true
+# zbus's DeserializeDict derive expands to serde's derive, which names the
+# serde crate directly
+serde.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
