@@ -82,7 +82,7 @@ fn is_alt_tab_window(hwnd: HWND) -> bool {
   if is_cloaked(hwnd) {
     return false;
   }
-  // SAFETY: reading the window's extended style
+  // SAFETY: hwnd is a live top-level window from EnumWindows
   let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
   if ex & WS_EX_TOOLWINDOW.0 != 0 {
     return false;
