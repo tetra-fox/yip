@@ -1,4 +1,4 @@
-//! dmabuf output capture path over linux-dmabuf-v1
+//! dmabuf capture path over linux-dmabuf-v1
 //!
 //! allocates a buffer via gbm on the compositor's DRM render node, wraps it
 //! as a wl_buffer through linux-dmabuf-v1, and hands the fd back to the
@@ -7,7 +7,7 @@
 //!
 //! `drive_dmabuf_capture` returns `Ok(None)`, and the caller retries via
 //! shm, when:
-//! - a session names no DRM device, or the outputs sit on different devices
+//! - a session names no DRM device, or the sessions sit on different devices
 //! - no (fourcc, modifier) pair overlaps the driver's
 //! - gbm can't open the device, or the allocation fails or has more than
 //!   one plane
@@ -27,7 +27,7 @@ use crate::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_form
 
 use super::{Bindings, CaptureSession, State};
 
-/// per-output result of a dmabuf capture
+/// one session's dmabuf capture result, an output or a window
 ///
 /// holds the dmabuf handle from a successful capture plus the frame's
 /// transform, which the gpu upload undoes
@@ -119,7 +119,7 @@ impl Bindings {
     }
 
     // decide whether every session can go dmabuf. require a single
-    // dev_t across all outputs, and pick one (fourcc, modifier-
+    // dev_t across all sessions, and pick one (fourcc, modifier-
     // intersection) per session
     let mut chosen: Vec<(u64, u32, Vec<u64>)> = Vec::with_capacity(sessions.len());
     let mut common_dev: Option<u64> = None;
@@ -127,7 +127,7 @@ impl Bindings {
       let s = &state.sessions[id];
       let Some(dev) = s.dmabuf_device else {
         tracing::debug!(
-          output = id,
+          session = id,
           "session names no dmabuf device, falling back to shm"
         );
         return Ok(None);
@@ -138,10 +138,10 @@ impl Bindings {
         // multi-GPU layout: importing dmabufs from a different
         // render node into wgpu's gpu isn't handled, fall back to shm
         tracing::debug!(
-          output = id,
+          session = id,
           dev = format_args!("{dev:#x}"),
           other_dev = format_args!("{prev:#x}"),
-          "outputs on different drm devices, falling back to shm",
+          "sessions on different drm devices, falling back to shm",
         );
         return Ok(None);
       }
@@ -163,7 +163,7 @@ impl Bindings {
             })
             .collect();
           tracing::debug!(
-            output = id,
+            session = id,
             advertised = advertised.join("; "),
             "no (fourcc, modifier) overlap, falling back to shm",
           );
@@ -172,7 +172,7 @@ impl Bindings {
       };
       if tracing::enabled!(tracing::Level::DEBUG) {
         tracing::debug!(
-          output = id,
+          session = id,
           width = s.width,
           height = s.height,
           dev = format_args!("{dev:#x}"),
@@ -188,7 +188,7 @@ impl Bindings {
       chosen.push((dev, fourcc, mods));
     }
 
-    // phase 2: allocate per-output dmabufs via gbm, wrap as wl_buffer
+    // phase 2: allocate per-session dmabufs via gbm, wrap as wl_buffer
     // via linux-dmabuf params, attach to a frame, fire capture
     let dev = common_dev.expect("at least one session implies a dev_t");
     let allocator = match DmabufAllocator::from_dev_t(dev) {
@@ -217,7 +217,7 @@ impl Bindings {
       ) {
         Ok(pair) => pair,
         Err(e) => {
-          tracing::warn!("dmabuf buffer for output {id} failed, falling back to shm: {e:#}");
+          tracing::warn!("dmabuf buffer for session {id} failed, falling back to shm: {e:#}");
           return Ok(None);
         }
       };
@@ -243,7 +243,7 @@ impl Bindings {
           .find(|(f, _)| *f == p.handle.fourcc)
           .map_or(&[], |(_, m)| m);
         tracing::trace!(
-          output = p.id,
+          session = p.id,
           fourcc = format!("{:#x}", p.handle.fourcc),
           chosen_mod = format!("{:#x}", p.handle.modifier),
           stride = p.handle.stride,
@@ -271,7 +271,7 @@ impl Bindings {
     for p in per_capture.iter() {
       if let Some(reason) = state.sessions[&p.id].failed {
         tracing::warn!(
-            output = p.id,
+            session = p.id,
             reason = ?reason,
             "compositor rejected dmabuf, falling back to shm",
         );
@@ -296,7 +296,7 @@ impl Bindings {
   }
 }
 
-/// one output's in-flight dmabuf capture
+/// one session's in-flight dmabuf capture, an output or a window
 ///
 /// held in a caller-owned vec so `drive_dmabuf_capture` can destroy the
 /// proxies on fallback or error. the success path drains it

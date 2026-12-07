@@ -1,7 +1,7 @@
 //! shm (`wl_shm`) capture path
 //!
-//! allocates a CPU-side shm pool per output, asks the compositor to memcpy
-//! frames into it, then converts each output's buffer to RGBA on a rayon
+//! allocates a CPU-side shm pool per session, asks the compositor to memcpy
+//! frames into it, then converts each session's buffer to RGBA on a rayon
 //! pool. slower than dmabuf (forces a GPU->CPU readback in the compositor)
 //! but works on every compositor that implements `ext-image-copy-capture-v1`
 //! and needs no driver bits
@@ -165,7 +165,7 @@ impl Bindings {
       })
       .collect::<Result<_>>()?;
 
-    let _decode = tracing::debug_span!("shm_decode", outputs = per_capture.len()).entered();
+    let _decode = tracing::debug_span!("shm_decode", sessions = per_capture.len()).entered();
     per_capture
       .par_iter_mut()
       .zip(transforms.par_iter())
@@ -183,7 +183,7 @@ impl Bindings {
   }
 }
 
-/// one output's in-flight shm capture
+/// one session's in-flight shm capture, an output or a window
 ///
 /// holds the wl proxies plus the mapped pool the compositor writes into.
 /// held in a caller-owned vec so `drive_shm_capture` can destroy the proxies
