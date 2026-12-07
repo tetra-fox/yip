@@ -151,8 +151,14 @@ pub(crate) fn spawn(spec: UiSpec) -> UiHandle {
       if let Err(e) = ui_thread(spec, thread_control) {
         tracing::warn!("recording ui unavailable: {e:#}");
       }
-    })
-    .ok();
+    });
+  let thread = match thread {
+    Ok(t) => Some(t),
+    Err(e) => {
+      tracing::warn!("recording ui unavailable: {e}");
+      None
+    }
+  };
   UiHandle { control, thread }
 }
 
