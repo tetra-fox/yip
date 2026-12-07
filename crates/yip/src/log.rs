@@ -19,12 +19,18 @@ use tracing_subscriber::fmt::format::FmtSpan;
 ///
 /// a span prints one `close` line with its `time.busy` and `time.idle`
 /// when it ends, so the debug-level phase spans time each capture at -vv.
+/// from -vv, or with `RUST_LOG`, each line also names its source file and
+/// line.
 ///
 /// the `yip` directive keeps dependencies' logs out of stderr. it also
 /// covers yip_capture, yip_render and yip_rec, since EnvFilter matches
 /// targets by prefix
 pub(crate) fn init(verbosity: u8) {
-  let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+  let env = EnvFilter::try_from_default_env();
+  // the source location is for whoever is debugging. a user's warn line
+  // stays short
+  let located = env.is_ok() || verbosity >= 2;
+  let filter = env.unwrap_or_else(|_| {
     let level = match verbosity {
       0 => "warn",
       1 => "info",
@@ -41,6 +47,8 @@ pub(crate) fn init(verbosity: u8) {
     .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
     // no timestamps. without_time() would also drop the span timings
     .with_timer(())
+    .with_file(located)
+    .with_line_number(located)
     .compact()
     .init();
 }
