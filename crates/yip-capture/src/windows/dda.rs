@@ -282,7 +282,6 @@ pub struct DuplicationStream {
   /// since the encoder opens at it
   width: u32,
   height: u32,
-  /// the display's current refresh rate in Hz, the default recording fps
   refresh_hz: u32,
   /// reused tightly-packed rgba, the buffer the encoder reads
   rgba: Vec<u8>,
@@ -343,8 +342,7 @@ impl DuplicationStream {
     })
   }
 
-  /// the duplicated surface size in physical pixels, the dimensions the
-  /// encoder opens with
+  /// the recorded size in physical pixels, in the desktop's orientation
   pub const fn dimensions(&self) -> (u32, u32) {
     (self.width, self.height)
   }
