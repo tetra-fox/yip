@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use yip_capture::Picture;
 
-/// PNG compression level, exposing exactly the three buckets mtpng can
-/// actually distinguish. names mirror mtpng's enum
+/// PNG compression level, one per level mtpng distinguishes
+///
+/// names mirror mtpng's enum
 #[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, Schema, clap::ValueEnum)]
 pub enum Compression {
   /// fastest encode, ~15% larger files than `default` (zlib level 1)
@@ -43,11 +44,12 @@ impl Compression {
   }
 }
 
-/// per-image color type. `Rgb` saves ~25% bytes and is lossless only
-/// when every pixel is opaque, which a stitch with gaps isn't (gaps have
-/// alpha 0). the big-stitch streaming path always passes `Rgba`: there
-/// the repack would land on the critical path the parallel encode
-/// otherwise hides
+/// PNG color type of an encoded image
+///
+/// `Rgb` saves ~25% bytes and is lossless only when every pixel is opaque,
+/// which a stitch with gaps isn't (gaps have alpha 0). the big-stitch streaming
+/// path always passes `Rgba`, since there the repack would land on the critical
+/// path the parallel encode otherwise hides
 #[derive(Copy, Clone)]
 pub enum PngColor {
   Rgb,
@@ -63,9 +65,10 @@ impl PngColor {
   }
 }
 
-/// PNG stores each side as a u32 but caps it at 2^31 - 1, a limit mtpng
-/// doesn't enforce. stitches check it before rendering, so an oversized
-/// rect fails before any allocation
+/// refuses sizes past PNG's limit of 2^31 - 1 pixels per side
+///
+/// PNG stores each side as a u32. mtpng doesn't enforce the limit. stitches
+/// check it before rendering, so an oversized rect fails before any allocation
 pub(crate) fn ensure_encodable(width: u32, height: u32) -> Result<()> {
   const MAX_SIDE: u32 = i32::MAX as u32;
   if width > MAX_SIDE || height > MAX_SIDE {
@@ -86,12 +89,11 @@ fn png_header(width: u32, height: u32, color: PngColor) -> Result<Header> {
   Ok(header)
 }
 
-/// build encoder Options.
+/// builds the mtpng encoder options
 ///
-/// - compression level: caller-chosen via `-l`, default `fast`.
-/// - streaming: emit one IDAT per compressed work unit. without it mtpng
-///   writes one IDAT at the end, but PNG chunk length is u32 so a single
-///   IDAT caps at 4 GiB - 1, which large stitches exceed
+/// streaming emits one IDAT per compressed work unit. without it mtpng writes
+/// one IDAT at the end, but a PNG chunk length is a u32, so a single IDAT caps
+/// at 4 GiB - 1, which large stitches exceed
 fn png_options(compression: Compression) -> Result<Options<'static>> {
   let mut options = Options::new();
   options
@@ -103,10 +105,11 @@ fn png_options(compression: Compression) -> Result<Options<'static>> {
   Ok(options)
 }
 
-/// open an mtpng encoder, write the header, run `write_body` to emit the
-/// pixel rows, then finish(). `write_png` hands the full buffer in one
-/// `write_image_rows` call; the streaming stitch path hands one tile-row
-/// strip at a time
+/// encodes a PNG whose pixel rows `write_body` emits
+///
+/// writes the header, runs `write_body`, then finishes the stream. [`write_png`]
+/// hands the full buffer in one `write_image_rows` call, and the streaming
+/// stitch path hands one tile-row strip at a time
 pub fn write_png_streaming<W, F>(
   width: u32,
   height: u32,
@@ -130,10 +133,10 @@ where
   Ok(())
 }
 
-/// repack `rgba` (4 bytes per pixel) into a fresh RGB buffer (3 bytes
-/// per pixel), or `None` when any pixel isn't fully opaque, since
-/// dropping its alpha would change the image. rayon splits the repack
-/// across cores
+/// repacks `rgba` (4 bytes per pixel) into fresh RGB (3 bytes per pixel)
+///
+/// `None` when any pixel isn't fully opaque, since dropping its alpha would
+/// change the image. rayon splits the repack across cores
 fn opaque_rgb(rgba: &[u8]) -> Option<Vec<u8>> {
   let pixels = rgba.len() / 4;
   let mut rgb = vec![0u8; pixels * 3];
@@ -162,9 +165,10 @@ fn opaque_rgb(rgba: &[u8]) -> Option<Vec<u8>> {
   opaque.then_some(rgb)
 }
 
-/// encode `picture` as PNG into `writer`, as RGB when every pixel is
-/// opaque and RGBA otherwise. caller picks the writer (file, stdout lock,
-/// in-memory `Vec<u8>` for the daemon's binary IPC payload)
+/// encodes `picture` as PNG into `writer`
+///
+/// RGB when every pixel is opaque, RGBA otherwise. the caller picks the writer
+/// (file, stdout lock, in-memory `Vec<u8>` for the daemon's binary IPC payload)
 pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: W) -> Result<()> {
   let rgb = opaque_rgb(&picture.rgba);
   let (color, rows) = match &rgb {
@@ -204,14 +208,15 @@ mod tests {
     }
   }
 
-  /// IHDR's color type byte: 8 signature + 4 length + 4 "IHDR" + 4 width
-  /// + 4 height + 1 bit depth
+  /// offset of IHDR's color type byte
+  ///
+  /// 8 signature + 4 length + 4 "IHDR" + 4 width + 4 height + 1 bit depth
   const IHDR_COLOR_TYPE: usize = 25;
 
   #[test]
   fn opaque_picture_encodes_as_rgb() {
     let mut bytes = Vec::new();
-    write_png(&tiny_picture(), Compression::Fast, &mut bytes).expect("encode");
+    write_png(&tiny_picture(), Compression::Fast, &mut bytes).expect("a 4x4 picture encodes");
     assert_eq!(bytes[IHDR_COLOR_TYPE], 2);
   }
 
@@ -221,7 +226,7 @@ mod tests {
     let mut picture = tiny_picture();
     picture.rgba[3] = 0;
     let mut bytes = Vec::new();
-    write_png(&picture, Compression::Fast, &mut bytes).expect("encode");
+    write_png(&picture, Compression::Fast, &mut bytes).expect("a 4x4 picture encodes");
     assert_eq!(bytes[IHDR_COLOR_TYPE], 6);
   }
 
