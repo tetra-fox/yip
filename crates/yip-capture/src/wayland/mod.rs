@@ -631,9 +631,8 @@ impl Bindings {
 }
 
 /// pair each requested output with its decoded shm frame into an
-/// `OutputCapture`. `frames` is in `outputs` order (the capture driver
-/// preserves it), so a positional zip is correct. shared by the `Cpu`
-/// delivery path and the gpu-preferred path's shm fallback
+/// `OutputCapture`. `frames` is in `outputs` order (every capture driver
+/// preserves it), so a positional zip is correct
 fn shm_frames_to_captures(outputs: &[OutputInfo], frames: Vec<Picture>) -> Vec<OutputCapture> {
   outputs
     .iter()
