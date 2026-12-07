@@ -47,7 +47,7 @@ impl WaylandCapturer {
   ) -> Result<Screencast> {
     let OutputPath::Kwin { screencast, .. } = &self.bindings.output_path else {
       bail!(
-        "KWin's screencast is missing, and recording on this compositor goes through ext-image-copy-capture"
+        "recording a KWin window needs KWin's screencast, which yip only uses without ext-image-copy-capture"
       );
     };
     // a proxy is a refcounted handle. the clone lets the request go out while

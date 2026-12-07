@@ -549,7 +549,7 @@ impl crate::Capturer for WaylandCapturer {
       WindowHandle::Kwin { uuid } => {
         let OutputPath::Kwin { stills, .. } = &self.bindings.output_path else {
           anyhow::bail!(
-            "got a KWin window handle, but this compositor offers ext-image-copy-capture, not KWin's screenshot interface"
+            "capturing a KWin window needs KWin's screenshot interface, which yip only uses without ext-image-copy-capture"
           );
         };
         return stills
