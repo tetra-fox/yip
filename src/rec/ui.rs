@@ -571,6 +571,10 @@ struct UiState {
   /// server is still scanning it out (sctk's Slot::drop doesn't check
   /// activity), so these wait here until their slot goes inactive
   retired: Vec<Buffer>,
+  /// the next draw starts from an empty buffer and damages all of it. set
+  /// whenever geometry is built: the surface has shown nothing yet, or a
+  /// reconfigure moved the chrome with no clear rects for where it was
+  repaint_all: bool,
 
   pointer: Option<ThemedPointer>,
   keyboard: Option<WlKeyboard>,
@@ -679,6 +683,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     geom: None,
     buffer: None,
     retired: Vec::new(),
+    repaint_all: false,
     pointer: None,
     keyboard: None,
     panel_pointer: None,
@@ -818,16 +823,17 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   );
   let stride = bw * 4;
 
-  // redraw in place when the server released the previous buffer (the
-  // steady state at 10hz); allocate fresh only while it's still held,
-  // retiring the old one so its region can't be reused under the
-  // server. shm release means the content was consumed, so in-place
-  // writes don't tear
+  // redraw in place when the server has released the attached buffer,
+  // otherwise take a fresh one and retire the old so its region can't be
+  // reused under the server. shm release means the content was consumed,
+  // so in-place writes don't tear. KWin releases a buffer only once the
+  // next one replaces it, so there every tick takes a fresh one
+  let repaint_all = std::mem::take(&mut state.repaint_all);
   let reusable = state
     .buffer
     .as_ref()
     .is_some_and(|b| !b.slot().has_active_buffers());
-  let fresh = !reusable;
+  let fresh = repaint_all || !reusable;
   if fresh {
     let (new_buf, _) = state
       .pool
@@ -1014,7 +1020,9 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   buffer
     .attach_to(surface)
     .map_err(|e| anyhow!("attach: {e}"))?;
-  if fresh {
+  // a fresh buffer is zero-filled and then drawn whole, so it differs from
+  // what the surface showed only in the rects this draw touched
+  if repaint_all {
     surface.damage_buffer(0, 0, bw, bh);
   } else {
     for r in &damage {
@@ -1420,6 +1428,7 @@ impl LayerShellHandler for UiState {
     ));
     // force a repaint even if phase/step haven't moved
     self.drawn = (u8::MAX, u32::MAX);
+    self.repaint_all = true;
   }
 }
 
