@@ -41,7 +41,7 @@ struct Uniforms {
     // cursor in screenshot-texture pixel coords. floor() of this is the
     // center texel. we offset out from there per magnifier cell
     magnifier_cursor_px: vec2<f32>,
-    // 1 = the base scene is the frozen capture (screenshots); 0 = the
+    // 1 = the base scene is the frozen capture (screenshots). 0 = the
     // base is the live desktop showing through (recording), where the
     // dim becomes a translucent black overlay and the magnifier zooms
     // live screencopy pixels written into the texture by the backend
@@ -280,7 +280,7 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     // lines, and accent emphasis
     let in_cell = local_px - pixel_in_view * cell_size;
     let is_center = pixel_in_view.x == half && pixel_in_view.y == half;
-    // center outline takes priority; return early so grid lines don't
+    // center outline takes priority. return early so grid lines don't
     // overlay the red box
     if is_center {
         if in_cell.x < 1.0 || in_cell.y < 1.0 ||
@@ -322,7 +322,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // frozen: sample the capture, dim by darkening it. live: the
     // selection is fully transparent (desktop shows through) and the
     // dim is a translucent black overlay reaching the same brightness.
-    // the sample always runs so control flow stays uniform; the live
+    // the sample always runs so control flow stays uniform. the live
     // picker binds a 1x1 dummy texture
     let frozen = u.freeze == 1u;
     let color = select(vec4<f32>(0.0), sampled, frozen);

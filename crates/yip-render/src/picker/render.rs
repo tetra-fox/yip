@@ -105,10 +105,10 @@ pub(crate) struct PickerState {
   )]
   pub(crate) live_textures: Vec<Option<wgpu::Texture>>,
   /// set by the backend when it can source live magnifier pixels
-  /// (wlr-screencopy bound); gates the magnifier in the live picker
+  /// (wlr-screencopy bound), and gates the magnifier in the live picker
   pub(crate) live_mag: bool,
   /// stitch resources. `bind_group_layout` is shared with the picker
-  /// pipeline; the nearest-neighbor sampler avoids softening at seams
+  /// pipeline. the nearest-neighbor sampler avoids softening at seams
   stitch_pipeline: wgpu::RenderPipeline,
   stitch_sampler: wgpu::Sampler,
   bind_group_layout: wgpu::BindGroupLayout,
@@ -124,11 +124,11 @@ pub(crate) struct PickerState {
   pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
   pub(super) mode: PickerMode,
   /// true: the base scene is a frozen capture (screenshots). false:
-  /// the live desktop shows through (recording); implies the
+  /// the live desktop shows through (recording), and implies the
   /// recording drag rules (single-monitor clamp, even snapping), and
   /// the magnifier only with `live_mag`
   pub(super) freeze: bool,
-  /// see [`DragClamp`]; `None` outside recording or before a press
+  /// see [`DragClamp`]. `None` outside recording or before a press
   pub(super) drag_clamp: Option<DragClamp>,
   /// one-shot flag for the "no windows to snap to" hint
   pub(super) window_mode_hint_shown: bool,
@@ -138,7 +138,7 @@ pub(crate) struct PickerState {
   /// magnifier source-rect side length in source pixels, adjusted by
   /// scroll wheel and clamped at the input handler
   pub(super) magnifier_viewport_pixels: u32,
-  /// tab toggles the tooltip + magnifier; some selections want the
+  /// tab toggles the tooltip + magnifier. some selections want the
   /// pixels underneath unobstructed
   pub(super) hud_visible: bool,
   /// corners last shown in a snap mode (window or display), the start
@@ -150,7 +150,7 @@ pub(crate) struct PickerState {
   /// start of the open fade-in, set by the windows backend once the overlay
   /// is shown. `None` on platforms whose compositor animates the window
   pub(super) fade_start: Option<Instant>,
-  /// windows pending redraw; pushed from the input handler, drained
+  /// windows pending redraw. pushed from the input handler, drained
   /// between dispatches
   pub(crate) dirty: Vec<usize>,
 }
@@ -204,7 +204,7 @@ pub(crate) struct DragClamp {
   pub(super) ry: f64,
 }
 
-/// picker sub-mode. Drag <-> Window toggle with Space; Display is its own
+/// picker sub-mode. Drag <-> Window toggle with Space. Display is its own
 /// entry point (no toggle), launched with -D
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum PickerMode {
@@ -365,14 +365,14 @@ pub(super) struct Uniforms {
   // converting tooltip dims between window-pixel and UV in the shader
   pub(super) pixel_size: [f32; 2],
   // tooltip overlay near the cursor. line 1 is the cursor in the tooltip
-  // space. origin + size in UV (0..1); count is the active glyph count
-  // (0..16); visible=0 skips it
+  // space. origin + size in UV (0..1). count is the active glyph count
+  // (0..16). visible=0 skips it
   pub(super) tooltip_origin: [f32; 2],
   pub(super) tooltip_size: [f32; 2],
   pub(super) tooltip_count: u32,
   pub(super) tooltip_visible: u32,
   // 4 glyph ids per u32 (8 bits each, little-endian). glyph id indexes
-  // the shader's FONT table; see `encode_text`
+  // the shader's FONT table. see `encode_text`
   pub(super) tooltip_glyphs: [u32; 4],
   // physical pixels per font-bitmap pixel, a whole number. fill_tooltip
   // derives it
@@ -385,12 +385,12 @@ pub(super) struct Uniforms {
   // window under the cursor, else 0 and the shader skips it
   pub(super) magnifier_visible: u32,
   // source square side in source pixels (9 -> 9x9). scroll-wheel adjusts
-  // it; the CPU clamps the range
+  // it. the CPU clamps the range
   pub(super) magnifier_viewport_pixels: u32,
   // box position on screen in window UV (top-left, then size)
   pub(super) magnifier_origin: [f32; 2],
   pub(super) magnifier_size: [f32; 2],
-  // cursor in screenshot-texture pixel coords; the shader floors it to
+  // cursor in screenshot-texture pixel coords. the shader floors it to
   // the center texel and offsets per cell
   pub(super) magnifier_cursor_px: [f32; 2],
   // 1 = frozen capture base, 0 = live desktop base
@@ -422,7 +422,7 @@ impl Uniforms {
       magnifier_size: [0.0; 2],
       magnifier_cursor_px: [0.0; 2],
       freeze: freeze as u32,
-      // default fully faded-in; the windows backend ramps it during the
+      // default fully faded-in. the windows backend ramps it during the
       // opening animation, every other path leaves it at 1.0
       fade: 1.0,
       _pad: [0; 2],
@@ -445,7 +445,7 @@ pub(super) const PREWARMED_SURFACE_FORMAT: wgpu::TextureFormat =
 #[derive(Clone)]
 pub(crate) struct PickerResources {
   pub(crate) shader: wgpu::ShaderModule,
-  /// pipeline pre-built for `PREWARMED_SURFACE_FORMAT`; exotic formats
+  /// pipeline pre-built for `PREWARMED_SURFACE_FORMAT`. exotic formats
   /// fall back to a fresh pipeline built from `shader`
   pub(crate) pipeline: wgpu::RenderPipeline,
 }
@@ -529,7 +529,7 @@ pub(crate) fn create_picker_state(
 ) -> Result<PickerState> {
   let freeze = matches!(base, PickerBase::Frozen);
   let live_mag = matches!(base, PickerBase::Live { magnifier: true });
-  // wgpu handles are Arc-backed; cloning yields handles to the same
+  // wgpu handles are Arc-backed. cloning yields handles to the same
   // instance/adapter/device/queue, so the daemon keeps its long-lived
   // `Prewarmed` across picker invocations
   let instance = warmed.instance.clone();
@@ -549,7 +549,7 @@ pub(crate) fn create_picker_state(
     stitch_sampler,
   } = warmed.stitch_resources.clone();
   // prewarm pre-builds the picker pipeline when the plan is a picker (and
-  // always for the daemon); build it here if it didn't, so this stays
+  // always for the daemon). build it here if it didn't, so this stays
   // correct if a picker ever runs off a prewarm that skipped it
   let PickerResources {
     shader: picker_shader,
@@ -594,7 +594,7 @@ pub(crate) fn create_picker_state(
       placement_index,
     } = backend_surface;
     // SAFETY: the backend guarantees the underlying native surface
-    // (wl_surface on Linux; HWND on Windows) outlives this wgpu::Surface
+    // (wl_surface on Linux, HWND on Windows) outlives this wgpu::Surface
     // for the picker session lifetime
     let surface = unsafe {
       instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
@@ -719,7 +719,7 @@ pub(crate) fn create_picker_state(
     });
 
     if pipeline.is_none() {
-      // matching format reuses prewarm's pipeline; exotic format
+      // matching format reuses prewarm's pipeline. exotic format
       // rebuilds against this surface's format from the shared shader
       pipeline = Some(if format == PREWARMED_SURFACE_FORMAT {
         prewarmed_pipeline.clone()

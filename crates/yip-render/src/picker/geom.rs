@@ -108,7 +108,7 @@ pub(super) fn local_uv_for_selection(
   }
 
   // a side is a real rect edge for this monitor only if the unclamped
-  // selection starts/ends within the monitor's bounds; otherwise it's
+  // selection starts/ends within the monitor's bounds. otherwise it's
   // clipped at the boundary and would duplicate against the neighbour's
   // matching side
   let mut edges = 0u32;
@@ -192,7 +192,7 @@ mod tests {
 
   #[test]
   fn selection_corners_alt_extends_from_center() {
-    // alt treats drag_start as center; delta becomes half-extent
+    // alt treats drag_start as center, and the delta becomes half-extent
     let (a, b) = selection_corners((100.0, 100.0), (200.0, 200.0), ALT, DESKTOP);
     assert_eq!(a, (0.0, 0.0));
     assert_eq!(b, (200.0, 200.0));
@@ -264,7 +264,7 @@ mod tests {
   #[test]
   fn local_uv_clipped_left_loses_left_edge() {
     let mon = OutputCapture::for_test(100, 100, 1920, 1080, 1.0);
-    // sel starts to the left of the monitor; left edge is a monitor seam
+    // sel starts to the left of the monitor, so its left edge is a monitor seam
     let sel = local_uv_for_selection((-100.0, 200.0), (500.0, 500.0), &mon).unwrap();
     assert_eq!(sel.edges_mask, 0b1110);
     assert_eq!(sel.min_uv.0, 0.0);
@@ -302,7 +302,7 @@ mod tests {
 
   #[test]
   fn local_uv_touching_edge_returns_none() {
-    // sel's right edge exactly meets monitor's left edge; zero overlap area
+    // sel's right edge exactly meets monitor's left edge, zero overlap area
     let mon = OutputCapture::for_test(0, 0, 1920, 1080, 1.0);
     assert!(local_uv_for_selection((-500.0, 200.0), (0.0, 500.0), &mon).is_none());
   }

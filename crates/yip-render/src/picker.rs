@@ -22,7 +22,7 @@ pub(crate) mod toplevels;
 #[cfg(target_os = "linux")]
 pub use toplevels::hyprland::HyprlandSource;
 
-// `cfg(target_os = "linux")` stands in for `cfg(wayland)`; Rust has no
+// `cfg(target_os = "linux")` stands in for `cfg(wayland)`. Rust has no
 // Wayland cfg and X11 is out of scope
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;

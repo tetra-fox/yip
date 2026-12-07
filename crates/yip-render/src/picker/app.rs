@@ -91,7 +91,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       pressed: false,
     } => {
       // window mode's hover-rect makes `current_corners` return Some
-      // even without a press; gate capture on drag_start so a stray
+      // even without a press. gate capture on drag_start so a stray
       // release can't fire one
       if state.drag_start.is_none() {
         return PickerOutcome::Continue;
@@ -250,7 +250,7 @@ fn animated_corners(state: &mut PickerState) -> Option<Corners> {
       }
     }
     Some(t) => {
-      // target moved mid-flight; rebase from the currently-visible
+      // target moved mid-flight. rebase from the currently-visible
       // position so the rect doesn't jump
       let from = t.at(now);
       state.tween = Some(Tween {
@@ -356,7 +356,7 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
 }
 
 /// populate the tooltip fields on `uniforms`. shown on the monitor whose
-/// logical_rect contains the cursor; hidden elsewhere (tooltip_visible 0)
+/// logical_rect contains the cursor, hidden elsewhere (tooltip_visible 0)
 #[allow(clippy::too_many_arguments)]
 fn fill_tooltip(
   uniforms: &mut Uniforms,
@@ -440,7 +440,7 @@ fn fill_tooltip(
 
   let offset = (8.0 * display_scale).max(chrome_clear_px);
   // snap origin to integer physical pixels so font cells align to the
-  // screen grid; a fractional origin puts glyph edges mid-pixel and
+  // screen grid. a fractional origin puts glyph edges mid-pixel and
   // reads as soft
   let origin_x = (cursor_px_x + offset)
     .clamp(0.0, (win_w_px - tw_px).max(0.0))
@@ -497,7 +497,7 @@ fn fill_magnifier(
   let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
 
   let offset = (8.0 * display_scale).max(chrome_clear_px);
-  // prefer upper-right of the cursor; flip below when there's no room
+  // prefer upper-right of the cursor. flip below when there's no room
   // above. a partially-overlapping magnifier near the edge beats one
   // shoved off-screen
   let mut origin_y = cursor_px_y - offset - mag_size_px;
