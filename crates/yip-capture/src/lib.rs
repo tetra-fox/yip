@@ -58,8 +58,6 @@ pub mod kwin {
 }
 
 /// the program's name, for anything named after it at runtime
-///
-/// that covers the daemon socket and the pipeline cache dir
 pub const NAME: &str = "yip";
 
 /// a captured image, tightly packed RGBA8
