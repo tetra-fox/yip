@@ -455,8 +455,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize)
 
   drop_surface(state);
   state.geom = None;
-  // the server may still read it until it repaints without the old surface
-  state.retired.extend(state.buffer.take());
+  state.buffer = None;
   state.drawn = (u8::MAX, u32::MAX);
   state.clear_rects.clear();
   state.frame_requested = false;
@@ -636,15 +635,9 @@ struct UiState {
   geom: Option<Geom>,
   /// the attached shm buffer
   ///
-  /// redrawn in place once the server releases it. one replaced while the
-  /// server still holds it moves to `retired`
+  /// redrawn in place once the server releases it. a dropped buffer the
+  /// server still holds keeps its pool region until the release
   buffer: Option<Buffer>,
-  /// replaced buffers the server still holds
-  ///
-  /// dropping a `Buffer` returns its pool region to the freelist even while
-  /// the server scans it out (sctk's `Slot::drop` doesn't check activity), so
-  /// these wait here until their slot goes inactive
-  retired: Vec<Buffer>,
   /// the next draw starts from an empty buffer and damages all of it
   ///
   /// set whenever geometry is built: the surface has shown nothing yet, or a
@@ -845,7 +838,6 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     viewport: None,
     geom: None,
     buffer: None,
-    retired: Vec::new(),
     repaint_all: false,
     pointer: None,
     keyboard: None,
@@ -931,8 +923,6 @@ fn show(
       // static case
       state.needs_commit = true;
     }
-    // keep while the server still holds them. drop frees the region
-    state.retired.retain(|b| b.slot().has_active_buffers());
     let drew = redraw(state, phase);
     if std::mem::take(&mut state.needs_commit) && !drew {
       // nothing repainted. an empty commit still latches the
@@ -985,8 +975,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   let stride = bw * 4;
 
   // redraw in place when the server has released the attached buffer,
-  // otherwise take a fresh one and retire the old so its region can't be
-  // reused under the server. shm release means the content was consumed,
+  // otherwise take a fresh one. shm release means the content was consumed,
   // so in-place writes don't tear. KWin releases a buffer only once the
   // next one replaces it, so there every tick takes a fresh one
   let repaint_all = std::mem::take(&mut state.repaint_all);
@@ -1000,9 +989,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
       .pool
       .create_buffer(bw, bh, stride, wl_shm::Format::Argb8888)
       .context("creating the chrome buffer")?;
-    if let Some(old) = state.buffer.replace(new_buf) {
-      state.retired.push(old);
-    }
+    state.buffer = Some(new_buf);
   }
   let clear_rects = std::mem::take(&mut state.clear_rects);
   let countdown_left = state.countdown_left();
