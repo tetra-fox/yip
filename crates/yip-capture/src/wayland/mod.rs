@@ -239,7 +239,7 @@ impl State {
       .map(|info| {
         self.outputs.get(&(info.id as u32)).cloned().ok_or_else(|| {
           anyhow::anyhow!(
-            "output id {} not present (hot-unplug between enumerate and capture?)",
+            "output id {} not present, unplugged since it was listed",
             info.id
           )
         })
@@ -390,8 +390,7 @@ pub struct WaylandCapturer {
 impl WaylandCapturer {
   /// connect, bind globals, and roundtrip until outputs are advertised
   pub fn new() -> Result<Self> {
-    let conn =
-      Connection::connect_to_env().context("WAYLAND_DISPLAY not set or compositor unreachable")?;
+    let conn = Connection::connect_to_env().context("connecting to the wayland compositor")?;
     let (bindings, state, event_queue, toplevel_list) = setup::setup(&conn)?;
     Ok(Self {
       conn,
@@ -515,7 +514,7 @@ impl crate::Capturer for WaylandCapturer {
     tracing::debug!(
       mapped = self.state.toplevels.len(),
       ready = out.len(),
-      "enumerate_toplevels",
+      "enumerated toplevels",
     );
     if tracing::enabled!(tracing::Level::TRACE) {
       for t in &out {
@@ -565,7 +564,7 @@ impl crate::Capturer for WaylandCapturer {
           return self.capture_hyprland_toplevel(toplevel, modifier_query, include_cursor);
         }
         Err(e) => {
-          tracing::warn!("hyprland address {address:?} unparseable ({e}); trying ext path");
+          tracing::warn!("unparseable hyprland address {address:?}, trying ext path: {e}");
         }
       }
     }
