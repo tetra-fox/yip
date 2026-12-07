@@ -317,20 +317,22 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
     }
   };
   match msg {
-    // `yip daemon stop`: wake the main loop so it drops the app in order
-    // and exits, and ack the client so it knows the daemon is going down
+    // `yip daemon stop`: ack the client, then wake the main loop so it drops
+    // the app in order and exits. the ack goes first because the main loop's
+    // exit ends this thread wherever it is
     ClientMessage::Shutdown => {
       tracing::debug!("stop requested by a client");
-      // a closed channel means the main loop already exited
-      let _ = tx.send(DaemonMsg::Shutdown);
-      write_response(
+      let acked = write_response(
         &mut stream,
         &Response {
           exit_code: 0,
           stdout: Vec::new(),
           stderr: format!("{}: daemon stopped\n", yip_capture::NAME),
         },
-      )
+      );
+      // a closed channel means the main loop already exited
+      let _ = tx.send(DaemonMsg::Shutdown);
+      acked
     }
     ClientMessage::Screenshot(cli) => {
       tracing::debug!("screenshot request received");
@@ -349,5 +351,35 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
         .unwrap_or_else(|_| Response::err("daemon dropped response"));
       write_response(&mut stream, &resp)
     }
+  }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+  use std::io::Read;
+  use std::os::unix::net::UnixStream;
+
+  use super::*;
+  use crate::daemon::write_request;
+
+  #[test]
+  fn stop_acks_before_the_main_loop_hears_of_it() {
+    // the main loop's exit ends the connection thread, so an ack written
+    // after Shutdown is posted can be cut off
+    let (mut client, server) = UnixStream::pair().expect("socket pair");
+    write_request(&mut client, &ClientMessage::Shutdown).expect("write the stop request");
+    let (tx, rx) = channel();
+    let conn = thread::spawn(move || handle_connection(server, tx));
+    assert!(matches!(rx.recv(), Ok(DaemonMsg::Shutdown)));
+    client.set_nonblocking(true).expect("nonblocking client");
+    let mut byte = [0u8; 1];
+    assert!(
+      matches!(client.read(&mut byte), Ok(1)),
+      "no ack yet when Shutdown arrived"
+    );
+    conn
+      .join()
+      .expect("connection thread")
+      .expect("handle the stop");
   }
 }
