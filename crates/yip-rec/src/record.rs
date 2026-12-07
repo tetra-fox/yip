@@ -1,8 +1,13 @@
-//! the linux recording front: resolve the target, build the wayland
-//! frame source (dmabuf stream + gpu converter), install unix signal
-//! handling, spawn the chrome, then hand everything to the
-//! platform-neutral loop in [`super::session`]. a windows front is a
-//! sibling of this file; the loop and the finalize policy stay shared
+//! the linux recording front
+//!
+//! - resolves the target, through the picker when it is interactive
+//! - opens the frame source: a wayland dmabuf stream, or a PipeWire node for
+//!   KWin, each with a gpu converter
+//! - installs SIGINT and SIGTERM handling and spawns the chrome
+//! - hands off to the shared loop in [`super::session`]
+//!
+//! the windows front is `record_windows.rs`, and the loop and the finalize
+//! policy stay shared
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,10 +24,10 @@ use super::source::{FrameSource, PipewireFrameSource, WaylandFrameSource};
 use super::{RecCli, RecTarget, audio, encoder, session, ui};
 use yip_render::frames::{Crop, FrameConverter};
 
-/// set from the signal handler; a plain atomic store is
-/// async-signal-safe. ctrl-c during recording finalizes and saves,
-/// matching the eventual Esc semantics; during the countdown it
-/// cancels with no file written
+/// set by the SIGINT and SIGTERM handler, an async-signal-safe atomic store
+///
+/// a signal during the recording finalizes and saves, like Esc. during the
+/// countdown it cancels with no file written
 static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn stop_handler(_: libc::c_int) {
@@ -70,9 +75,8 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
       output: active_output()?,
       area: Area::Whole,
     }),
-    // v1 records single-monitor regions only: a seam-crossing rect
-    // has no single physical coordinate system and the encoder wants
-    // one fixed resolution
+    // regions must fit one monitor: a seam-crossing rect has no single
+    // physical coordinate system and the encoder wants one fixed resolution
     RecTarget::Region(r) => {
       let output = outputs
         .iter()
@@ -122,13 +126,13 @@ fn region_error(r: &yip_capture::Region) -> String {
   )
 }
 
-/// project the resolved area into the output's on-screen pixels, forcing
-/// even dimensions (H.265 4:2:0) and the encoder minimum side. dims
-/// round down so the recording never includes pixels outside what was
-/// asked for. the logical case scales by on-screen/logical; the physical
-/// case is already in pixel units and only needs re-basing onto this
-/// output (they differ only when this monitor's scale isn't the
-/// desktop's max scale)
+/// projects the resolved area into the output's on-screen pixels
+///
+/// sides round down to even (H.265 4:2:0), so the recording never includes
+/// pixels outside the request, and a side under `MIN_RECORD_SIDE_PX` is an
+/// error. the logical case scales by on-screen/logical. the physical case is
+/// already in pixel units and only re-bases onto this output (they differ
+/// only when this monitor's scale isn't the desktop's max scale)
 fn area_crop(
   area: &Area,
   o: &OutputInfo,
@@ -186,8 +190,10 @@ enum Video<'cap> {
 }
 
 impl<'cap> Video<'cap> {
-  /// read `feed`, a PipeWire one through a stream on its node. KWin's cast
-  /// comes back alongside, to stay open until the recording finalizes
+  /// opens `feed`, a PipeWire one through a stream on its node
+  ///
+  /// KWin's cast comes back alongside, to stay open until the recording
+  /// finalizes
   fn open(
     feed: Feed<'cap>,
     warmed: &'cap gpu::Prewarmed,
@@ -202,8 +208,7 @@ impl<'cap> Video<'cap> {
     })
   }
 
-  /// the full frame the source delivers as it shows on screen, before any
-  /// crop
+  /// the source's full on-screen frame size, before any crop
   fn size(&self) -> (u32, u32) {
     match self {
       Self::Wayland(stream) => stream.screen_size(),
@@ -211,8 +216,9 @@ impl<'cap> Video<'cap> {
     }
   }
 
-  /// the converter that turns this source's frames upright and crops them to
-  /// `crop`, an on-screen rect
+  /// builds the converter that turns frames upright and crops to `crop`
+  ///
+  /// `crop` is an on-screen rect
   fn converter(&self, warmed: &gpu::Prewarmed, crop: Option<Crop>) -> FrameConverter {
     match self {
       Self::Wayland(stream) => FrameConverter::new(
@@ -230,7 +236,7 @@ impl<'cap> Video<'cap> {
     }
   }
 
-  /// let frames flow into `conv`, whose output size is the encoder's
+  /// starts frames flowing into `conv`, sized to the encoder
   fn start(
     self,
     conv: FrameConverter,
@@ -274,8 +280,9 @@ enum PickedArea {
   },
 }
 
-/// run the transparent recording picker and map the selection. `Ok(None)`
-/// = cancelled
+/// runs the transparent recording picker and maps the selection
+///
+/// `Ok(None)` means cancelled
 fn pick_recording_area(
   outputs: &[OutputInfo],
   toplevels: Vec<yip_capture::ToplevelInfo>,
@@ -329,8 +336,8 @@ fn pick_recording_area(
   let y = ((min_y - f64::from(output.logical_y)) * ry)
     .round()
     .max(0.0) as u32;
-  // the picker already snapped drag rects to even physical dims; the
-  // round + mask only guards float noise
+  // the picker already snapped drag rects to even physical dims. the round
+  // and mask only guard float noise
   let w = (((max_x - min_x) * rx).round() as u32).min(output.physical_width.saturating_sub(x)) & !1;
   let h =
     (((max_y - min_y) * ry).round() as u32).min(output.physical_height.saturating_sub(y)) & !1;
@@ -347,13 +354,12 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   // cancelled countdown leaves no file behind
   let codec = encoder::pick(rec.encoder, fps)?;
 
-  // the interactive recording target resolves through the picker overlay
   let prewarm = gpu::start_prewarm(true);
   let mut capturer = WaylandCapturer::new()?;
   let outputs = capturer.ready_outputs();
   let warmed = prewarm.wait()?;
-  // the picker target resolves interactively (it needs the gpu for its
-  // overlay); everything else resolves from the output list
+  // the picker target resolves interactively, since its overlay needs the
+  // gpu. everything else resolves from the output list
   enum Setup {
     Output(OutputInfo, Area, Option<Crop>),
     Window(WindowHandle, OutputInfo, crate::ui::Rect),
@@ -376,6 +382,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let query = gpu::dmabuf_modifier_query(&warmed);
   // chrome geometry works in the physical space of the output the
   // chrome sits on, which for windows is not the capture buffer
+  //
   // KWin's cast stays open until the recording finalizes, and closes after
   // the source reading it drops
   let (video, crop, ui_mode, output, _screencast) = match setup {
@@ -399,8 +406,8 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     Setup::Window(handle, output, rect) => {
       let feed = capturer.open_window_feed(&handle, &query, !rec.no_cursor)?;
       let (video, screencast) = Video::open(feed, &warmed, fps)?;
-      // window sizes aren't even-constrained; shave the odd edge
-      // pixel at the converter crop
+      // window sizes aren't even-constrained. shave the odd edge pixel at
+      // the converter crop
       let (w, h) = video.size();
       let (ew, eh) = (w & !1, h & !1);
       let crop = ((ew, eh) != (w, h)).then_some(Crop {
