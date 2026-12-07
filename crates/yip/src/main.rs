@@ -55,9 +55,9 @@ enum Command {
   Daemon(cli::DaemonCli),
   /// list available displays (index, name, geometry, scale)
   ///
-  /// the names are stable per session and what `-d` accepts. backend-
-  /// neutral -- wayland reports `wl_output` names like `DP-1`, the
-  /// future Windows backend would report `\\.\DISPLAY1` or similar
+  /// the names are stable per session and what `-d` accepts: `wl_output`
+  /// names like `DP-1` on wayland, GDI device names like `\\.\DISPLAY1`
+  /// on windows
   Displays,
   /// print a shell completion script to stdout
   ///
