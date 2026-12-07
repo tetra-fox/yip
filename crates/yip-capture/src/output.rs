@@ -1,24 +1,21 @@
-//! captured-frame output type, shared between backends and the picker.
-//! lives here so the `Capturer` trait can name its own return type
-//! without depending on the picker
+//! captured-frame types: a capture's pixels and where they sit on the desktop
 
 use super::OutputInfo;
 #[cfg(target_os = "linux")]
 use super::dmabuf::DmabufHandle;
 use crate::Picture;
 
-/// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared handle
-/// imported into wgpu zero-copy. GPU variants are OS-specific (Linux
-/// dmabuf today)
+/// a capture's pixels: CPU-side RGBA or a linux dmabuf for zero-copy import
 pub enum OutputSource {
   Shm(Vec<u8>),
   #[cfg(target_os = "linux")]
   Dmabuf(DmabufHandle),
 }
 
-/// how a capture's buffer is rotated or mirrored against the image as it
-/// shows on screen, with wl_output.transform's meaning: the buffer holds the
-/// on-screen image with this transform applied
+/// how a capture's buffer is rotated or mirrored against the screen
+///
+/// same meaning as wl_output.transform: the buffer holds the on-screen image
+/// with this transform applied
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BufferTransform {
   #[default]
@@ -35,8 +32,9 @@ pub enum BufferTransform {
   Flipped270,
 }
 
-/// a [`BufferTransform`] as the steps that take an on-screen pixel to its
-/// buffer pixel: swap x and y, then mirror the buffer's x, then its y
+/// a [`BufferTransform`] as steps from an on-screen pixel to its buffer pixel
+///
+/// in order: swap x and y, then mirror the buffer's x, then its y
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferMapping {
   pub swap_axes: bool,
@@ -63,7 +61,7 @@ impl BufferTransform {
     }
   }
 
-  /// the on-screen size of a buffer of `size`
+  /// returns the on-screen size of a buffer of `size`
   #[cfg(target_os = "linux")]
   pub const fn screen_size(self, size: (u32, u32)) -> (u32, u32) {
     if self.mapping().swap_axes {
@@ -73,8 +71,9 @@ impl BufferTransform {
     }
   }
 
-  /// the buffer pixel that shows at on-screen pixel `(x, y)`, for a buffer
-  /// of `buffer_size`
+  /// returns the buffer pixel that shows at on-screen pixel `(x, y)`
+  ///
+  /// `buffer_size` is the buffer's own size, before the transform
   #[cfg(target_os = "linux")]
   pub const fn buffer_pixel(self, x: u32, y: u32, buffer_size: (u32, u32)) -> (u32, u32) {
     let m = self.mapping();
@@ -86,12 +85,19 @@ impl BufferTransform {
   }
 }
 
+/// one captured output or window: its pixels and desktop placement
 pub struct OutputCapture {
-  /// capture buffer dimensions in physical pixels
+  /// on-screen size in physical pixels
+  ///
+  /// a rotated dmabuf's buffer has the axes swapped
   pub physical_size: (u32, u32),
-  /// top-left of the monitor in compositor logical coords (from xdg-output)
+  /// top-left in compositor logical pixels, (0, 0) for a window
+  ///
+  /// an output's comes from its [`OutputInfo`]
   pub logical_origin: (i32, i32),
-  /// monitor dimensions in compositor logical coords (from xdg-output)
+  /// size in compositor logical pixels, equal to `physical_size` for a window
+  ///
+  /// an output's comes from its [`OutputInfo`]
   pub logical_size: (u32, u32),
   pub name: Option<String>,
   pub source: OutputSource,
@@ -113,7 +119,6 @@ impl OutputCapture {
     }
   }
 
-  /// linux-only because dmabufs are
   #[cfg(target_os = "linux")]
   pub(crate) fn from_dmabuf(
     info: &OutputInfo,
@@ -130,9 +135,9 @@ impl OutputCapture {
     }
   }
 
-  /// toplevel frames carry no compositor logical geometry; place them
-  /// at the origin with logical == physical so a stitch over
-  /// (0,0)..(w,h) reads the buffer back pixel for pixel
+  /// toplevel frames carry no compositor logical geometry. placing them at
+  /// the origin with logical == physical makes a stitch over (0,0)..(w,h)
+  /// read the buffer back pixel for pixel
   pub(crate) fn from_toplevel_frame(frame: Picture) -> Self {
     Self {
       physical_size: (frame.width, frame.height),
@@ -163,11 +168,10 @@ impl OutputCapture {
     }
   }
 
-  /// take the CPU-side rgba out of an shm capture as a [`Picture`]. only
-  /// valid on the shm path: the single-output fast path requests
-  /// [`super::OutputDelivery::Cpu`], so its captures are always `Shm`.
-  /// the dmabuf variant has no CPU pixels to hand back (they live on the
-  /// gpu until a stitch reads them), so it's a bug to call this there
+  /// takes the CPU-side rgba out of an shm capture as a [`Picture`]
+  ///
+  /// panics on a dmabuf capture, whose pixels stay on the gpu until a stitch
+  /// reads them. [`crate::OutputDelivery::Cpu`] always yields shm captures
   pub fn into_shm_picture(self) -> Picture {
     match self.source {
       OutputSource::Shm(rgba) => Picture {
@@ -177,12 +181,12 @@ impl OutputCapture {
       },
       #[cfg(target_os = "linux")]
       OutputSource::Dmabuf(_) => {
-        unreachable!("into_shm_picture called on a dmabuf capture")
+        unreachable!("into_shm_picture takes shm captures only")
       }
     }
   }
 
-  /// (x, y, width, height) in compositor logical coords
+  /// returns `(x, y, width, height)` in compositor logical pixels
   pub const fn logical_rect(&self) -> (f64, f64, f64, f64) {
     (
       self.logical_origin.0 as f64,
@@ -192,8 +196,10 @@ impl OutputCapture {
     )
   }
 
-  /// per-axis physical/logical ratio. x and y match under uniform
-  /// scaling; both are computed to stay correct if they ever diverge
+  /// returns the per-axis physical/logical ratio
+  ///
+  /// x and y match under uniform scaling. both are computed to stay correct
+  /// if they ever diverge
   pub fn physical_per_logical(&self) -> (f64, f64) {
     (
       self.physical_size.0 as f64 / self.logical_size.0 as f64,
@@ -206,9 +212,10 @@ impl OutputCapture {
     cx < max_x && cx + cw > min_x && cy < max_y && cy + ch > min_y
   }
 
-  /// max physical/logical scale across placements: the conversion factor
-  /// between the physical max-scale space (`-R`, the PNG's units) and the
-  /// logical space (`-r`, slurp's units). 1.0 for an empty slice
+  /// returns the largest horizontal physical/logical ratio across placements
+  ///
+  /// converts between the physical max-scale space (`-R`, the PNG's pixels)
+  /// and the logical space (`-r`, slurp's units). 1.0 for an empty slice
   pub fn global_scale(placements: &[Self]) -> f64 {
     placements
       .iter()
@@ -217,10 +224,10 @@ impl OutputCapture {
       .unwrap_or(1.0)
   }
 
-  /// like [`Self::global_scale`] but derived from `OutputInfo`
-  /// (wl_output.Mode dimensions), so callers can compute the scale
-  /// before capture. `None` if any output is missing mode info, 1.0 for
-  /// an empty slice
+  /// like [`Self::global_scale`], from [`OutputInfo`] mode sizes
+  ///
+  /// works before capture. `None` if any output lacks a mode or a positive
+  /// logical size. 1.0 for an empty slice
   pub fn info_global_scale(infos: &[OutputInfo]) -> Option<f64> {
     let mut max: Option<f64> = None;
     for i in infos {
@@ -237,8 +244,9 @@ impl OutputCapture {
     Some(max.unwrap_or(1.0))
   }
 
-  /// bounding box `(min_x, min_y, max_x, max_y)` over a slice of placements
-  /// in compositor logical coords. `None` only if the slice is empty
+  /// returns the bounding box `(min_x, min_y, max_x, max_y)` of `placements`
+  ///
+  /// in compositor logical pixels. `None` only if the slice is empty
   pub fn bounding_rect(placements: &[Self]) -> Option<(f64, f64, f64, f64)> {
     let mut iter = placements.iter();
     let first = iter.next()?;
@@ -275,8 +283,8 @@ mod tests {
 
   #[test]
   fn bounding_rect_single_returns_that_rect() {
-    // pins that the fold seeds from the first element's rect, not
-    // (0, 0); seeding from origin would include it on offset displays
+    // pins that the bounds start from the first rect. starting from (0, 0)
+    // would pull the origin into offset displays
     let p = vec![OutputCapture::for_test(100, 200, 1920, 1080, 1.0)];
     assert_eq!(
       OutputCapture::bounding_rect(&p),
@@ -384,9 +392,9 @@ mod tests {
 
   #[test]
   fn logical_intersects_touching_edge_false() {
-    // share a single edge at x=1000; zero-area intersection -> false.
-    // off-by-one here would include the neighbouring monitor in
-    // single-output fast-path detection
+    // the rects share only the edge at x=1000, a zero-area intersection.
+    // counting it would pull the neighbouring monitor into single-output
+    // fast-path detection
     let p = OutputCapture::for_test(0, 0, 1000, 1000, 1.0);
     assert!(!p.logical_intersects(1000.0, 0.0, 2000.0, 1000.0));
   }
