@@ -25,17 +25,13 @@
 //! NVIDIA's proprietary driver from ~545+
 
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use ash::vk;
+use drm::node::{DrmNode, NodeType};
 use drm_fourcc::{DrmFourcc, DrmModifier};
 use gbm::{BufferObject, BufferObjectFlags, Device as GbmDevice};
-
-/// `DRM_FORMAT_MOD_INVALID`: no explicit modifier, driver picks
-const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
 /// an owned dmabuf a compositor wrote into, ready for [`import_to_wgpu`]
 ///
@@ -96,12 +92,11 @@ impl Allocator {
   /// opens the DRM node `dev` as a gbm device
   ///
   /// `dev` is a `dev_t` packed into a u64, from ext-image-copy-capture's
-  /// `DmabufDevice` event. scans /dev/dri and matches by `st_rdev` rather
-  /// than decoding the dev_t, since linux's dev_t encoding isn't a simple
-  /// shift
+  /// `DmabufDevice` event. it can name the primary node, and gbm opens the
+  /// same device's render node, which needs no DRM master
   pub(crate) fn from_dev_t(dev: u64) -> Result<Self> {
     let path = render_node_for_dev(dev)
-      .with_context(|| format!("finding the DRM node for dev_t {dev:#x}"))?;
+      .with_context(|| format!("finding the render node for dev_t {dev:#x}"))?;
     let file = std::fs::OpenOptions::new()
       .read(true)
       .write(true)
@@ -135,7 +130,7 @@ impl Allocator {
     let check = |name: &str, result: std::io::Result<BufferObject<()>>| match result {
       Ok(bo) => {
         let m: u64 = bo.modifier().into();
-        if m != DRM_FORMAT_MOD_INVALID && modifiers.contains(&m) {
+        if DrmModifier::Invalid != m && modifiers.contains(&m) {
           Ok(bo)
         } else {
           Err(anyhow!(
@@ -174,19 +169,11 @@ impl Allocator {
   }
 }
 
-/// finds the /dev/dri/* whose st_rdev matches the compositor-advertised dev_t
+/// finds the render node of the DRM device the compositor advertised
 fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
-  let dir = Path::new("/dev/dri");
-  for entry in std::fs::read_dir(dir).context("reading /dev/dri")? {
-    let entry = entry.context("reading /dev/dri")?;
-    let meta = entry
-      .metadata()
-      .with_context(|| format!("stat {}", entry.path().display()))?;
-    if meta.rdev() == dev {
-      return Ok(entry.path());
-    }
-  }
-  bail!("no /dev/dri entry has rdev {dev:#x}")
+  DrmNode::from_dev_id(dev)?
+    .dev_path_with_type(NodeType::Render)
+    .context("device has no render node")
 }
 
 /// maps a DRM fourcc to its `(wgpu_format, vk_format)` pair
@@ -252,7 +239,7 @@ pub(crate) fn pick_dmabuf_format(
     let drv = driver_supported(*fourcc);
     let intersection: Vec<u64> = comp_mods
       .iter()
-      .filter(|m| **m != DRM_FORMAT_MOD_INVALID)
+      .filter(|m| DrmModifier::Invalid != **m)
       .filter(|m| drv.contains(m))
       .copied()
       .collect();
@@ -261,8 +248,9 @@ pub(crate) fn pick_dmabuf_format(
     }
     // compositor said INVALID and the driver supports LINEAR: try
     // LINEAR. some compositor/driver combos write LINEAR for INVALID
-    if comp_mods.contains(&DRM_FORMAT_MOD_INVALID) && drv.contains(&DRM_FORMAT_MOD_LINEAR) {
-      return Some((*fourcc, vec![DRM_FORMAT_MOD_LINEAR]));
+    let linear = u64::from(DrmModifier::Linear);
+    if comp_mods.iter().any(|m| DrmModifier::Invalid == *m) && drv.contains(&linear) {
+      return Some((*fourcc, vec![linear]));
     }
   }
   None

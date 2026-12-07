@@ -58,6 +58,8 @@ smithay-client-toolkit = "0.20"
 memmap2 = "0.9"
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 drm-fourcc = "2"
+# the version gbm links, so the tree keeps one drm
+drm = "0.14"
 ash = "0.38"
 wl-clipboard-rs = "0.9"
 # default-rt is zbus's own runtime, which zbus::block_on runs

@@ -33,6 +33,8 @@ wayland-protocols-plasma.workspace = true
 memmap2.workspace = true
 gbm.workspace = true
 drm-fourcc.workspace = true
+# DmabufDevice dev_t -> the device's render node
+drm.workspace = true
 ash.workspace = true
 # kwin's ScreenShot2 interface, for stills on compositors without
 # ext-image-copy-capture

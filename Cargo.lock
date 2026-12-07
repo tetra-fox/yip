@@ -3002,6 +3002,7 @@ dependencies = [
  "anyhow",
  "ash",
  "bytemuck",
+ "drm",
  "drm-fourcc",
  "gbm",
  "libc",
