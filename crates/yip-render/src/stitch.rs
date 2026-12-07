@@ -553,6 +553,7 @@ pub fn gpu_stitch(
   // bail before the rgba allocation commits pages we don't have. the
   // picker path pre-checks earlier; the explicit-region and full-desktop
   // entries arrive without that, so run it here
+  crate::png::ensure_encodable(out_w, out_h)?;
   ensure_alloc_fits(out_w, out_h)?;
 
   let row_stride_bytes = (out_w as usize) * 4;
@@ -595,6 +596,7 @@ pub fn gpu_stitch_to_png<W: Write>(
   // strip_h_max * out_w * 4 rather than the full out_h * out_w * 4
   let strip_h_max = tile_size.min(out_h);
   let row_stride_bytes = out_w as usize * 4;
+  crate::png::ensure_encodable(out_w, out_h)?;
   ensure_alloc_fits(out_w, strip_h_max)?;
   let mut strip = vec![0u8; row_stride_bytes * strip_h_max as usize];
 
@@ -944,11 +946,12 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
 /// alloc inside truly-free RAM plus slack for mtpng workers, wgpu staging,
 /// and the rest of the system
 pub(crate) fn ensure_alloc_fits(width: u32, height: u32) -> Result<()> {
-  let bytes_needed: u64 = (width as u64) * (height as u64) * 4;
+  // u128 because u32::MAX squared times 4 overflows u64
+  let bytes_needed = u128::from(width) * u128::from(height) * 4;
   let Some(available) = available_memory_bytes() else {
     return Ok(());
   };
-  if bytes_needed.saturating_mul(2) > available {
+  if bytes_needed * 2 > u128::from(available) {
     const GIB: f64 = (1u64 << 30) as f64;
     bail!(
       "{}x{} would need ~{:.1} GiB with headroom; only {:.1} GiB available",
@@ -978,5 +981,17 @@ fn available_memory_bytes() -> Option<u64> {
   #[cfg(not(target_os = "linux"))]
   {
     None
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  #[cfg(target_os = "linux")]
+  fn alloc_check_rejects_sizes_past_u64() {
+    // 2^31 * 2^31 * 4 bytes is 2^64, which wraps to 0 in u64 arithmetic
+    assert!(ensure_alloc_fits(1 << 31, 1 << 31).is_err());
   }
 }

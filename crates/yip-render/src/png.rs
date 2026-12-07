@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use mtpng::{ColorType, Header, encoder::Options};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -70,7 +70,19 @@ impl PngColor {
   }
 }
 
+/// PNG stores each side as a u32 but caps it at 2^31 - 1, a limit mtpng
+/// doesn't enforce. stitches check it before rendering, so an oversized
+/// rect fails before any allocation
+pub(crate) fn ensure_encodable(width: u32, height: u32) -> Result<()> {
+  const MAX_SIDE: u32 = i32::MAX as u32;
+  if width > MAX_SIDE || height > MAX_SIDE {
+    bail!("{width}x{height} is larger than PNG allows ({MAX_SIDE} pixels per side)");
+  }
+  Ok(())
+}
+
 fn png_header(width: u32, height: u32, color: PngColor) -> Result<Header> {
+  ensure_encodable(width, height)?;
   let mut header = Header::new();
   header
     .set_size(width, height)
@@ -220,6 +232,12 @@ mod tests {
       width: 4,
       height: 4,
     }
+  }
+
+  #[test]
+  fn header_rejects_sides_past_png_limit() {
+    assert!(png_header(1 << 31, 1, PngColor::Rgba).is_err());
+    assert!(png_header(1, 1 << 31, PngColor::Rgba).is_err());
   }
 
   #[test]
