@@ -1,7 +1,6 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
-mod capture;
 mod cli;
 mod clipboard;
 #[cfg(all(target_os = "linux", feature = "rec"))]
@@ -30,7 +29,7 @@ mod prof;
 mod rec;
 mod stitch;
 
-use capture::NAME;
+use yip_capture::NAME;
 
 use cli::{Cli, CompletionShell};
 use output::{output_summary, write_outputs};
@@ -150,11 +149,11 @@ fn main() -> Result<()> {
     },
     Command::Displays => {
       log::init(0);
-      let mut capturer = capture::new_for_platform()?;
+      let mut capturer = yip_capture::new_for_platform()?;
       let outputs = capturer.ready_outputs();
       let stdout = std::io::stdout();
       let aligned = std::io::IsTerminal::is_terminal(&stdout);
-      capture::write_display_list(&mut stdout.lock(), &outputs, aligned)?;
+      yip_capture::write_display_list(&mut stdout.lock(), &outputs, aligned)?;
       Ok(())
     }
     Command::Completions { shell } => {
@@ -209,7 +208,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
 
   #[cfg(yip_prof)]
   let t_start = std::time::Instant::now();
-  let mut capturer = capture::new_for_platform()?;
+  let mut capturer = yip_capture::new_for_platform()?;
   #[cfg(yip_prof)]
   let t_connect = std::time::Instant::now();
   let outputs = capturer.ready_outputs();

@@ -5,8 +5,8 @@ use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
 
-use crate::capture::OutputCapture;
 use crate::gpu::Prewarmed;
+use yip_capture::OutputCapture;
 
 use super::geom::{Modifiers, selection_corners};
 use crate::stitch::{StitchResources, upload_screenshots};
@@ -88,7 +88,7 @@ pub(crate) struct PickerState {
   /// which coordinate space the tooltip's cursor/size readout reports in.
   /// derived from the user's region flag at request start: `-r` -> logical,
   /// `-R` -> physical (max-scale)
-  pub(super) tooltip_space: crate::capture::CoordinateSpace,
+  pub(super) tooltip_space: yip_capture::CoordinateSpace,
   /// one view per placement (parallel indexing), cached so the stitch
   /// loop doesn't recreate views per tile per monitor
   screenshot_views: Vec<wgpu::TextureView>,
@@ -505,7 +505,7 @@ pub(crate) fn create_picker_state(
   warmed: &Prewarmed,
   surfaces: Vec<BackendSurface>,
   toplevels: Vec<crate::picker::toplevels::WindowRect>,
-  tooltip_space: crate::capture::CoordinateSpace,
+  tooltip_space: yip_capture::CoordinateSpace,
   initial_mode: PickerMode,
   base: PickerBase,
 ) -> Result<PickerState> {

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::capture::Picture;
 use crate::png::{Compression, save_image, write_image};
+use yip_capture::Picture;
 
 /// `-o -` writes the PNG to stdout. used as a sentinel inside the path field
 /// because clap's `-o <PATH>` arg is the natural place to express it

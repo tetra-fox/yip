@@ -5,7 +5,7 @@
 use super::OutputInfo;
 #[cfg(target_os = "linux")]
 use super::dmabuf::DmabufHandle;
-use crate::capture::Picture;
+use crate::Picture;
 
 /// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared handle
 /// imported into wgpu zero-copy. GPU variants are OS-specific (Linux
@@ -92,7 +92,7 @@ impl OutputCapture {
   /// [`super::OutputDelivery::Cpu`], so its captures are always `Shm`.
   /// the dmabuf variant has no CPU pixels to hand back (they live on the
   /// gpu until a stitch reads them), so it's a bug to call this there
-  pub(crate) fn into_shm_picture(self) -> Picture {
+  pub fn into_shm_picture(self) -> Picture {
     match self.source {
       OutputSource::Shm(rgba) => Picture {
         rgba,
@@ -107,7 +107,7 @@ impl OutputCapture {
   }
 
   /// (x, y, width, height) in compositor logical coords
-  pub(crate) const fn logical_rect(&self) -> (f64, f64, f64, f64) {
+  pub const fn logical_rect(&self) -> (f64, f64, f64, f64) {
     (
       self.logical_origin.0 as f64,
       self.logical_origin.1 as f64,
@@ -178,10 +178,10 @@ impl OutputCapture {
     Some((min_x, min_y, max_x, max_y))
   }
 
-  /// test placement constructor, for this module's tests and
-  /// `picker::geom`'s, which need an OutputCapture without a real backend
-  #[cfg(test)]
-  pub(crate) fn for_test(origin_x: i32, origin_y: i32, w: u32, h: u32, scale: f64) -> Self {
+  /// test placement constructor, for this module's tests and the picker's,
+  /// which need an OutputCapture without a real backend
+  #[cfg(any(test, feature = "test-util"))]
+  pub fn for_test(origin_x: i32, origin_y: i32, w: u32, h: u32, scale: f64) -> Self {
     Self {
       physical_size: ((w as f64 * scale) as u32, (h as f64 * scale) as u32),
       logical_origin: (origin_x, origin_y),

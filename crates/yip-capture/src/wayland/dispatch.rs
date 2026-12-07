@@ -37,7 +37,6 @@ use wayland_protocols_hyprland::toplevel_export::v1::client::{
   hyprland_toplevel_export_frame_v1::{self, HyprlandToplevelExportFrameV1},
   hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1,
 };
-#[cfg(feature = "rec")]
 use wayland_protocols_plasma::screencast::v1::client::{
   zkde_screencast_stream_unstable_v1::{self, ZkdeScreencastStreamUnstableV1},
   zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1,
@@ -137,7 +136,6 @@ delegate_noop!(State: ignore ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
 delegate_noop!(State: ignore HyprlandToplevelExportManagerV1);
 delegate_noop!(State: ignore ZxdgOutputManagerV1);
-#[cfg(feature = "rec")]
 delegate_noop!(State: ignore ZkdeScreencastUnstableV1);
 // linux-dmabuf-v1's per-device Format/Modifier events are ignored; we
 // use the per-session DmabufFormat events instead
@@ -380,7 +378,6 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
   }
 }
 
-#[cfg(feature = "rec")]
 impl Dispatch<ZkdeScreencastStreamUnstableV1, ()> for State {
   fn event(
     state: &mut Self,

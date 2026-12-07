@@ -8,7 +8,7 @@
 
 use anyhow::Result;
 
-use crate::capture::{ModifierQuery, OutputCapture};
+use crate::{ModifierQuery, OutputCapture};
 
 use super::{
   CaptureSession, ExtCapture, OutputPath, SessionState, TOPLEVEL_SESSION_ID, WaylandCapturer,

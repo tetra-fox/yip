@@ -11,8 +11,8 @@ use anyhow::Result;
 use anyhow::bail;
 use clap::Parser;
 
-use crate::capture::{CoordinateSpace, DisplaySelector, Region};
 use crate::output::resolve_output_path;
+use yip_capture::{CoordinateSpace, DisplaySelector, Region};
 
 mod audio;
 pub(crate) mod encoder;

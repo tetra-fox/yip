@@ -9,7 +9,7 @@ use mtpng::{ColorType, Header, encoder::Options};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::capture::Picture;
+use yip_capture::Picture;
 
 /// PNG compression level, exposing exactly the three buckets mtpng can
 /// actually distinguish. names mirror mtpng's enum

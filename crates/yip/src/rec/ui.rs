@@ -85,7 +85,7 @@ pub enum UiMode {
     rect: Rect,
     /// the picked window's handle, for the compositor's geometry
     /// lookup while following
-    handle: crate::capture::WindowHandle,
+    handle: yip_capture::WindowHandle,
   },
   /// transient centered countdown, no chrome while recording
   Fullscreen,

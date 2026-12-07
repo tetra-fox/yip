@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+yip-capture.workspace = true
 raw-window-handle.workspace = true
 mtpng.workspace = true
 anyhow.workspace = true
@@ -41,15 +42,11 @@ wayland-client.workspace = true
 wayland-backend.workspace = true
 wayland-protocols.workspace = true
 wayland-protocols-wlr.workspace = true
-wayland-protocols-hyprland.workspace = true
 # kwin's zkde_screencast_unstable_v1, which hands recording a pipewire node on
 # compositors without ext-image-copy-capture
 wayland-protocols-plasma.workspace = true
 smithay-client-toolkit.workspace = true
-memmap2.workspace = true
-gbm.workspace = true
 drm-fourcc.workspace = true
-ash.workspace = true
 wl-clipboard-rs.workspace = true
 # kwin's ScreenShot2 interface, for stills on compositors without
 # ext-image-copy-capture
@@ -89,6 +86,9 @@ windows = { workspace = true, features = [
     # daemon autostart: the HKCU Run-key value
     "Win32_System_Registry",
 ] }
+
+[dev-dependencies]
+yip-capture = { workspace = true, features = ["test-util"] }
 
 [features]
 default = ["rec"]

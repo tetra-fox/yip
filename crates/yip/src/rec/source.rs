@@ -38,10 +38,10 @@ pub use wayland::WaylandFrameSource;
 #[cfg(target_os = "linux")]
 mod wayland {
   use super::{FrameSource, Instant, Result};
-  use crate::capture::dmabuf::DmabufHandle;
-  use crate::capture::wayland::stream::{OutputStream, STREAM_BUFFERS, WaitOutcome};
   use crate::gpu::Prewarmed;
   use crate::rec::frames::FrameConverter;
+  use yip_capture::DmabufHandle;
+  use yip_capture::stream::{OutputStream, STREAM_BUFFERS, WaitOutcome};
 
   /// the wayland pair: a continuous dmabuf stream and the gpu
   /// converter reading it. arming the other buffer before converting
@@ -107,12 +107,12 @@ mod wayland {
 // with no wrapper. the impl lives here (not in the capture layer) so the
 // dependency direction stays rec -> capture
 #[cfg(windows)]
-impl FrameSource for crate::capture::windows::DuplicationStream {
+impl FrameSource for yip_capture::stream::DuplicationStream {
   fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
-    crate::capture::windows::DuplicationStream::next_frame(self, deadline)
+    yip_capture::stream::DuplicationStream::next_frame(self, deadline)
   }
 
   fn rgba(&self) -> &[u8] {
-    crate::capture::windows::DuplicationStream::rgba(self)
+    yip_capture::stream::DuplicationStream::rgba(self)
   }
 }

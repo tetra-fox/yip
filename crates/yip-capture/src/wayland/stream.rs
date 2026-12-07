@@ -28,8 +28,8 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
 
-use crate::capture::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
-use crate::capture::{ModifierQuery, OutputInfo, WindowHandle};
+use crate::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
+use crate::{ModifierQuery, OutputInfo, WindowHandle};
 
 use super::screencast::{Cast, Screencast};
 use super::{

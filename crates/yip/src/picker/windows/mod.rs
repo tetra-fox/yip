@@ -5,7 +5,7 @@
 //! and hand the stitch assets back for the pipeline to finish.
 //!
 //! per-monitor-v2 dpi awareness is established by the capture backend
-//! (`capture::windows`) earlier in the process, so CreateWindowExW here
+//! (yip-capture's windows backend) earlier in the process, so CreateWindowExW here
 //! places windows in the same physical-pixel virtual-desktop space the
 //! captures were enumerated in
 
@@ -33,7 +33,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-use crate::capture::{OutputCapture, ToplevelInfo};
 use crate::gpu::Prewarmed;
 use crate::picker::Picked;
 use crate::picker::app::{
@@ -45,6 +44,7 @@ use crate::picker::render::{
   BackendSurface, OsCursorWarp, PickerBase, PickerMode, PickerState, create_picker_state,
   reconfigure_surface, render_window,
 };
+use yip_capture::{OutputCapture, ToplevelInfo};
 
 /// warps the OS pointer to keep it under the picker's arrow-key nudges
 struct WindowsCursorWarp;
@@ -98,7 +98,7 @@ fn push_event(e: RawEvent) {
 pub(crate) fn run(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
-  tooltip_space: crate::capture::CoordinateSpace,
+  tooltip_space: yip_capture::CoordinateSpace,
   initial_mode: PickerMode,
   _capturer_toplevels: Vec<ToplevelInfo>,
   freeze: bool,

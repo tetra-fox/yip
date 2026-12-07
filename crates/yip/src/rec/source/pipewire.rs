@@ -5,7 +5,7 @@
 //! so the producer can't reuse the buffer before the gpu has read it.
 //!
 //! dmabuf only, like the ext path: every format offered is one
-//! [`import_to_wgpu`](crate::capture::dmabuf::import_to_wgpu) samples, with
+//! [`import_to_wgpu`](yip_capture::import_to_wgpu) samples, with
 //! the driver's modifiers and nothing else, so a producer that can't share a
 //! dmabuf fails negotiation instead of falling back to memfd.
 //!
@@ -39,10 +39,10 @@ use spa::pod::{ChoiceValue, Object, Pod, PodPropFlags, Property, PropertyFlags, 
 use spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, SpaTypes};
 
 use super::FrameSource;
-use crate::capture::ModifierQuery;
-use crate::capture::dmabuf::{DmabufHandle, FOURCC_PREFERENCE};
 use crate::gpu::Prewarmed;
 use crate::rec::frames::FrameConverter;
+use yip_capture::ModifierQuery;
+use yip_capture::{DmabufHandle, FOURCC_PREFERENCE};
 
 /// SPA's name for each DRM fourcc. SPA names bytes in memory order, DRM names
 /// little-endian words

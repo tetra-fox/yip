@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 
-use crate::capture::WindowHandle;
+use yip_capture::WindowHandle;
 
 #[cfg(target_os = "linux")]
 mod hyprland;
@@ -87,7 +87,7 @@ pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
 #[cfg(target_os = "linux")]
 pub(crate) fn merge_identifiers(
   mut rects: Vec<WindowRect>,
-  toplevels: Vec<crate::capture::ToplevelInfo>,
+  toplevels: Vec<yip_capture::ToplevelInfo>,
 ) -> Vec<WindowRect> {
   tracing::debug!(
     rects = rects.len(),
@@ -95,7 +95,7 @@ pub(crate) fn merge_identifiers(
     "merge_identifiers",
   );
   // `Option` so take() removes consumed entries without resizing the vec
-  let mut unconsumed: Vec<Option<crate::capture::ToplevelInfo>> =
+  let mut unconsumed: Vec<Option<yip_capture::ToplevelInfo>> =
     toplevels.into_iter().map(Some).collect();
 
   // pass 1: exact (app_id, title), only when the pair is 1-to-1 on both sides
@@ -149,9 +149,9 @@ pub(crate) fn merge_identifiers(
 #[cfg(target_os = "linux")]
 fn match_unique_pass(
   rects: &mut [WindowRect],
-  unconsumed: &mut [Option<crate::capture::ToplevelInfo>],
+  unconsumed: &mut [Option<yip_capture::ToplevelInfo>],
   rect_matches: impl Fn(&WindowRect, &WindowRect) -> bool,
-  toplevel_matches: impl Fn(&crate::capture::ToplevelInfo, &WindowRect) -> bool,
+  toplevel_matches: impl Fn(&yip_capture::ToplevelInfo, &WindowRect) -> bool,
 ) {
   const fn unmatched(r: &WindowRect) -> bool {
     matches!(
@@ -198,7 +198,7 @@ fn match_unique_pass(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
   use super::*;
-  use crate::capture::ToplevelInfo;
+  use yip_capture::ToplevelInfo;
 
   fn rect(app: &str, title: &str) -> WindowRect {
     WindowRect {

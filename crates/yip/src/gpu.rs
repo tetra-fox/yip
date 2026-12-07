@@ -201,7 +201,7 @@ pub(crate) fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u
   #[cfg(target_os = "linux")]
   {
     let device = warmed.device.clone();
-    move |fcc: u32| crate::capture::dmabuf::driver_supported_modifiers(&device, fcc)
+    move |fcc: u32| yip_capture::driver_supported_modifiers(&device, fcc)
   }
   #[cfg(not(target_os = "linux"))]
   {
@@ -226,7 +226,7 @@ fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
   let cache_dir = std::env::var_os("XDG_CACHE_HOME")
     .map(std::path::PathBuf::from)
     .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?
-    .join(crate::capture::NAME);
+    .join(yip_capture::NAME);
   let _ = std::fs::create_dir_all(&cache_dir);
   Some(cache_dir.join(format!(
     "pipeline-cache-{adapter_key}-{shader_hash:016x}.bin"

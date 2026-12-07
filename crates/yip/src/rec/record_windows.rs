@@ -16,8 +16,8 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use crate::capture::OutputInfo;
-use crate::capture::windows::DuplicationStream;
+use yip_capture::OutputInfo;
+use yip_capture::stream::DuplicationStream;
 
 use super::{RecCli, RecTarget, encoder, session};
 
@@ -82,7 +82,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
   }
   let target = rec.target();
 
-  let mut capturer = crate::capture::new_for_platform()?;
+  let mut capturer = yip_capture::new_for_platform()?;
   let outputs = capturer.ready_outputs();
   let output = resolve_monitor(&target, &outputs)?;
 

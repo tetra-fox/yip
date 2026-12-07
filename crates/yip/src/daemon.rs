@@ -9,8 +9,8 @@ use std::io::{Read, Write};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::capture::NAME;
 use crate::cli::Cli;
+use yip_capture::NAME;
 
 #[cfg(windows)]
 pub mod autostart;

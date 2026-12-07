@@ -109,7 +109,6 @@ fn bind_output_path(
     stills,
     // stills don't need it. a missing global only fails a recording, which
     // says so when it asks
-    #[cfg(feature = "rec")]
     screencast: globals.bind(qh, 1..=4, ()).ok(),
   })
 }

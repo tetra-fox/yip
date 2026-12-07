@@ -5,10 +5,10 @@ use std::thread;
 
 use anyhow::Result;
 
-use crate::capture::Capturer;
-use crate::capture::Picture;
 use crate::gpu::{Prewarmed, start_prewarm};
 use crate::output::{Destination, output_summary, write_outputs};
+use yip_capture::Capturer;
+use yip_capture::Picture;
 
 use super::transport;
 
@@ -320,7 +320,7 @@ pub fn run(verbose: u8) -> Result<()> {
 
   // the capture backend re-reads its output list per request, so
   // hot-plug just works without extra wiring
-  let capturer = crate::capture::new_for_platform()?;
+  let capturer = yip_capture::new_for_platform()?;
   let warmed = prewarm_h.wait()?;
 
   let mut app = DaemonApp { capturer, warmed };
@@ -366,7 +366,7 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) {
         &Response {
           exit_code: 0,
           stdout: Vec::new(),
-          stderr: format!("{}: daemon stopped\n", crate::capture::NAME),
+          stderr: format!("{}: daemon stopped\n", yip_capture::NAME),
         },
       );
     }

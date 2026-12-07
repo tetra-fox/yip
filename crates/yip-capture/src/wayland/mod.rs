@@ -1,7 +1,7 @@
 //! Wayland capture backend, split across sibling modules:
 //! - `mod.rs` (here): shared state types ([`State`], [`SessionState`],
 //!   [`WaylandOutput`], [`Bindings`]), the [`WaylandCapturer`] handle, and
-//!   the [`crate::capture::Capturer`] trait impl that routes a request to
+//!   the [`crate::Capturer`] trait impl that routes a request to
 //!   the best protocol path
 //! - `setup.rs`: connection bootstrap + global binding
 //! - `dispatch.rs`: the protocol `Dispatch` event handlers
@@ -39,23 +39,20 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLi
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::ZxdgOutputV1;
 use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
-#[cfg(feature = "rec")]
 use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1;
 
 mod dispatch;
 mod dmabuf;
 mod hyprland;
 pub(crate) mod kwin;
-#[cfg(feature = "rec")]
 pub mod screencast;
 mod setup;
 mod shm;
-#[cfg(feature = "rec")]
 pub mod stream;
 mod toplevel;
 
-use crate::capture::Picture;
-use crate::capture::{OutputCapture, OutputInfo, ToplevelInfo};
+use crate::Picture;
+use crate::{OutputCapture, OutputInfo, ToplevelInfo};
 
 /// in-flight capture session held by both shm and dmabuf paths. the
 /// session id (u32) is also the user-data key on the inner protocol
@@ -91,7 +88,6 @@ pub(super) enum OutputPath {
   /// when KWin doesn't expose that global to this client
   Kwin {
     stills: kwin::KwinScreenshot,
-    #[cfg(feature = "rec")]
     screencast: Option<ZkdeScreencastUnstableV1>,
   },
 }
@@ -149,7 +145,6 @@ pub(super) struct State {
   pub(super) last_dmabuf_dev: Option<u64>,
   /// what KWin answered the pending screencast request with. one request is
   /// in flight at a time, so one slot suffices
-  #[cfg(feature = "rec")]
   pub(super) screencast: Option<screencast::Reply>,
 }
 
@@ -235,7 +230,7 @@ pub(super) struct SessionState {
   pub(super) failed: Option<FailureReason>,
 }
 
-/// module-private mirror of [`crate::capture::OutputInfo`] that also
+/// module-private mirror of [`crate::OutputInfo`] that also
 /// holds the live wl_output / xdg_output proxies. project to neutral via
 /// `OutputInfo::from(&output)`
 #[derive(Clone)]
@@ -315,12 +310,11 @@ pub(super) struct Bindings {
   pub(super) qh: QueueHandle<State>,
 }
 
-/// Wayland [`crate::capture::Capturer`]. owns the connection, event queue,
+/// Wayland [`crate::Capturer`]. owns the connection, event queue,
 /// protocol handles, and per-output state behind the trait
 pub struct WaylandCapturer {
   // must outlive the event queue (sctk globals Arc-hold it). not
   // dispatched against, recording feeds clone it to flush their teardown
-  #[cfg_attr(not(feature = "rec"), allow(dead_code))]
   conn: Connection,
   pub(super) bindings: Bindings,
   pub(super) state: State,
@@ -372,7 +366,7 @@ impl WaylandCapturer {
   }
 }
 
-impl crate::capture::Capturer for WaylandCapturer {
+impl crate::Capturer for WaylandCapturer {
   fn ready_outputs(&mut self) -> Vec<OutputInfo> {
     // a failed read leaves the last known list, which still serves a
     // request on an unchanged desktop
@@ -387,12 +381,9 @@ impl crate::capture::Capturer for WaylandCapturer {
       .collect()
   }
 
-  fn capture_outputs(
-    &mut self,
-    request: crate::capture::OutputRequest<'_>,
-  ) -> Result<Vec<OutputCapture>> {
-    use crate::capture::OutputDelivery;
-    let crate::capture::OutputRequest {
+  fn capture_outputs(&mut self, request: crate::OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
+    use crate::OutputDelivery;
+    let crate::OutputRequest {
       outputs,
       delivery,
       include_cursor,
@@ -479,11 +470,11 @@ impl crate::capture::Capturer for WaylandCapturer {
 
   fn capture_toplevel(
     &mut self,
-    handle: &crate::capture::WindowHandle,
-    delivery: crate::capture::OutputDelivery<'_>,
+    handle: &crate::WindowHandle,
+    delivery: crate::OutputDelivery<'_>,
     include_cursor: bool,
   ) -> Result<OutputCapture> {
-    use crate::capture::{OutputDelivery, WindowHandle};
+    use crate::{OutputDelivery, WindowHandle};
     let modifier_query = match delivery {
       OutputDelivery::Cpu => None,
       OutputDelivery::GpuPreferred(query) => Some(query),
@@ -527,7 +518,7 @@ impl crate::capture::Capturer for WaylandCapturer {
 
 impl Bindings {
   /// dmabuf-preferred output capture with shm fallback, the backing for an
-  /// [`OutputDelivery::GpuPreferred`](crate::capture::OutputDelivery)
+  /// [`OutputDelivery::GpuPreferred`](crate::OutputDelivery)
   /// request. tries a zero-copy dmabuf for every output; any negotiation
   /// hiccup (no dmabuf-v1, multi-GPU, no format overlap, allocation
   /// failure, compositor rejection) drops the whole batch to shm

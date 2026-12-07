@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use super::{WindowRect, WindowSource};
-use crate::capture::WindowHandle;
+use yip_capture::WindowHandle;
 
 /// subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
 /// logical pixels (our VD coords). `focusHistoryID == 0` is topmost.

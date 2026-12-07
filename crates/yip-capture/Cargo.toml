@@ -1,0 +1,59 @@
+[package]
+name = "yip-capture"
+description = "yip's screen capture backends and what they hand back"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+rayon.workspace = true
+bytemuck.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# dmabuf import into the warmed device
+wgpu.workspace = true
+libc.workspace = true
+wayland-client.workspace = true
+wayland-backend.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-hyprland.workspace = true
+# kwin's zkde_screencast_unstable_v1, which hands recording a pipewire node on
+# compositors without ext-image-copy-capture
+wayland-protocols-plasma.workspace = true
+memmap2.workspace = true
+gbm.workspace = true
+drm-fourcc.workspace = true
+ash.workspace = true
+# kwin's ScreenShot2 interface, for stills on compositors without
+# ext-image-copy-capture
+zbus.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    # DXGI desktop duplication + d3d11 readback for the screenshot path. draws
+    # no on-screen capture border, unlike Windows.Graphics.Capture
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_UI_WindowsAndMessaging",
+    # window-mode: enumerate toplevels, their visible frame bounds + cloak state
+    "Win32_Graphics_Dwm",
+    # PrintWindow, for per-window capture (lives under Storage_Xps in the metadata)
+    "Win32_Storage_Xps",
+] }
+
+[features]
+# OutputCapture::for_test, for dependents' unit tests
+test-util = []

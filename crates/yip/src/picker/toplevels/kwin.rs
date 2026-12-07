@@ -20,7 +20,7 @@ use wayland_protocols_plasma::plasma_window_management::client::{
 };
 
 use super::{WindowRect, WindowSource};
-use crate::capture::WindowHandle;
+use yip_capture::WindowHandle;
 
 const WINDOW_MANAGEMENT: &str = "org_kde_plasma_window_management";
 
@@ -122,7 +122,7 @@ impl WindowSource for KwinSource {
 /// `activity_entered`
 fn current_activity() -> Result<String> {
   const SERVICE: &str = "org.kde.ActivityManager";
-  let conn = crate::capture::wayland::kwin::session_bus_with(SERVICE)?;
+  let conn = yip_capture::kwin::session_bus_with(SERVICE)?;
   zbus::block_on(async {
     let reply = conn
       .call_method(

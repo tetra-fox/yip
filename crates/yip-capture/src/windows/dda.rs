@@ -21,17 +21,12 @@ use windows::Win32::Graphics::Dxgi::{
   CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1,
   IDXGIFactory1, IDXGIOutput1, IDXGIResource,
 };
-// duplication types used only by the continuous recording stream
-#[cfg(feature = "rec")]
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_ACCESS_LOST, IDXGIOutputDuplication};
-// refresh-rate query for the recording fps default
-#[cfg(feature = "rec")]
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::core::Interface;
-#[cfg(feature = "rec")]
 use windows::core::PCWSTR;
 
-use crate::capture::Picture;
+use crate::Picture;
 
 /// give up if the desktop never presents a frame into the duplication surface
 /// this long. a live desktop presents within a frame or two; a perfectly
@@ -242,7 +237,6 @@ fn read_texture(
 /// duplication interface, staging texture, and rgba buffer are kept and
 /// reused across pumps so a recording allocates nothing per frame. the
 /// recording loop drives it through the `FrameSource` seam in `rec::source`
-#[cfg(feature = "rec")]
 pub struct DuplicationStream {
   device: ID3D11Device,
   context: ID3D11DeviceContext,
@@ -260,10 +254,9 @@ pub struct DuplicationStream {
   rgba: Vec<u8>,
 }
 
-#[cfg(feature = "rec")]
 impl DuplicationStream {
   /// duplicate the monitor with the given HMONITOR id (matches
-  /// [`crate::capture::OutputInfo::id`]). errors if that monitor is not
+  /// [`crate::OutputInfo::id`]). errors if that monitor is not
   /// among the DXGI outputs
   pub fn new(monitor_id: u64) -> Result<Self> {
     let target = Duplicator::new()?
@@ -440,7 +433,6 @@ impl DuplicationStream {
 
 /// the current refresh rate of the monitor behind `output`, in Hz, from its
 /// active display mode. 60 if the query fails or reports the hardware default
-#[cfg(feature = "rec")]
 fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
   // SAFETY: output is a live DXGI output
   let Ok(desc) = (unsafe { output.GetDesc() }) else {

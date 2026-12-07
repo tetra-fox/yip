@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
-use crate::capture::NAME;
+use yip_capture::NAME;
 
 pub(crate) type Stream = UnixStream;
 pub(crate) type Listener = UnixListener;

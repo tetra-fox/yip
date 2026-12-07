@@ -7,7 +7,7 @@
 use anyhow::{Result, anyhow};
 use windows::Win32::Foundation::HWND;
 
-use crate::capture::{
+use crate::{
   Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, ToplevelInfo, WindowHandle,
 };
 
@@ -18,7 +18,6 @@ mod monitor;
 mod window;
 
 // the continuous duplication stream backs the recording frame source
-#[cfg(feature = "rec")]
 pub use dda::DuplicationStream;
 
 /// an in-flight [`WindowsCapturer::start_background_capture`], joined by the

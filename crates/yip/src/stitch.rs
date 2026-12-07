@@ -16,11 +16,8 @@ use bytemuck::{Pod, Zeroable};
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
-use crate::capture::Picture;
-#[cfg(target_os = "linux")]
-use crate::capture::dmabuf;
-use crate::capture::{OutputCapture, OutputSource};
 use crate::png::write_png_streaming;
+use yip_capture::{OutputCapture, OutputSource, Picture};
 
 use crate::gpu::Prewarmed;
 
@@ -336,7 +333,7 @@ pub(crate) fn upload_screenshots(
       }
       #[cfg(target_os = "linux")]
       OutputSource::Dmabuf(handle) => {
-        let imported = dmabuf::import_to_wgpu(device, handle, "screenshot-dmabuf")?;
+        let imported = yip_capture::import_to_wgpu(device, handle, "screenshot-dmabuf")?;
         if placement.y_invert {
           let flipped = blit_y_flip(
             device,

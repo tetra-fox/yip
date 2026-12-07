@@ -18,7 +18,7 @@ use wayland_client::{
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
 
-use crate::capture::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
+use crate::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
 
 use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
 

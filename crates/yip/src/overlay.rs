@@ -31,7 +31,7 @@ impl Host {
   pub const fn namespace(self) -> &'static str {
     match self {
       Self::Kwin => "utility",
-      Self::Other => crate::capture::NAME,
+      Self::Other => yip_capture::NAME,
     }
   }
 }

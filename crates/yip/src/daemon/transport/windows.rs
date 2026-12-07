@@ -20,7 +20,7 @@ use windows::Win32::System::Pipes::{
 };
 use windows::core::PCWSTR;
 
-use crate::capture::NAME;
+use yip_capture::NAME;
 
 /// per-instance kernel buffer hint. not a message-size cap (writes stream
 /// through as the peer reads), just the buffer the pipe pre-allocates

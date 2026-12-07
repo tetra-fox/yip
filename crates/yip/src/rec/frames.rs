@@ -16,9 +16,9 @@
 use anyhow::{Context as _, Result, anyhow};
 use wgpu::util::DeviceExt;
 
-use crate::capture::dmabuf::{DmabufHandle, import_to_wgpu};
 use crate::gpu::Prewarmed;
 use crate::stitch::{StitchUniforms, rgba8_texture};
+use yip_capture::{DmabufHandle, import_to_wgpu};
 
 /// a sub-rect of the source buffer, in physical pixels. the recording
 /// region path crops at conversion time so the encoder only ever sees

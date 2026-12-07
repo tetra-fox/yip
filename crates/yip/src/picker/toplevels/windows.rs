@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use super::{WindowRect, WindowSource};
-use crate::capture::WindowHandle;
+use yip_capture::WindowHandle;
 
 pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
   Some(Box::new(Win32Windows))

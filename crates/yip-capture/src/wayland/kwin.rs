@@ -13,8 +13,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use wayland_client::protocol::wl_shm;
 use zbus::{Connection, Fd, OwnedVariant, Variant};
 
-use crate::capture::OutputInfo;
-use crate::capture::Picture;
+use crate::OutputInfo;
+use crate::Picture;
 
 use super::shm;
 
@@ -22,7 +22,7 @@ const SERVICE: &str = "org.kde.KWin.ScreenShot2";
 const PATH: &str = "/org/kde/KWin/ScreenShot2";
 const NOT_AUTHORIZED: &str = "org.kde.KWin.ScreenShot2.Error.NoAuthorized";
 
-pub(in crate::capture) struct KwinScreenshot {
+pub(crate) struct KwinScreenshot {
   conn: Connection,
 }
 
@@ -131,7 +131,7 @@ impl KwinScreenshot {
 
 /// a session bus connection, once something owns `service` on it. KWin's
 /// services are only there under KWin, so this doubles as KWin detection
-pub(crate) fn session_bus_with(service: &str) -> Result<Connection> {
+pub fn session_bus_with(service: &str) -> Result<Connection> {
   zbus::block_on(async {
     let conn = Connection::session()
       .await
@@ -250,7 +250,7 @@ impl RawFrame {
 }
 
 /// one entry of a KWin `a{sv}` reply as `T`
-pub(crate) fn field<'a, T>(results: &'a HashMap<String, OwnedVariant>, key: &str) -> Result<T>
+pub fn field<'a, T>(results: &'a HashMap<String, OwnedVariant>, key: &str) -> Result<T>
 where
   T: TryFrom<&'a OwnedVariant, Error = zbus::Error>,
 {

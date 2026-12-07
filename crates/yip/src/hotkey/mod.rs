@@ -82,12 +82,12 @@ pub(crate) fn default_bindings() -> Vec<Binding> {
   vec![
     Binding {
       chord: chord(Key::Digit(3)),
-      action: Action::Screenshot(Cli::parse_from([crate::capture::NAME, "-c"])),
+      action: Action::Screenshot(Cli::parse_from([yip_capture::NAME, "-c"])),
       label: "ctrl+shift+3 full desktop -> clipboard",
     },
     Binding {
       chord: chord(Key::Digit(4)),
-      action: Action::Screenshot(Cli::parse_from([crate::capture::NAME, "-i", "-c"])),
+      action: Action::Screenshot(Cli::parse_from([yip_capture::NAME, "-i", "-c"])),
       label: "ctrl+shift+4 region -> clipboard",
     },
   ]

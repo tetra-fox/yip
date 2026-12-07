@@ -1,22 +1,44 @@
-//! screen capture abstraction. backends impl [`Capturer`] under
-//! [`wayland`] (and future `windows`). core code talks to the trait
+//! screen capture abstraction. backends impl [`Capturer`] under a private
+//! module per platform. callers talk to the trait, the types below and the
+//! recording [`stream`] surface
 
 use anyhow::Result;
 
 #[cfg(target_os = "linux")]
-pub mod dmabuf;
+mod dmabuf;
 
 mod output;
 mod select;
 
 #[cfg(target_os = "linux")]
-pub mod wayland;
+mod wayland;
 
 #[cfg(target_os = "windows")]
-pub mod windows;
+mod windows;
 
+#[cfg(target_os = "linux")]
+pub use dmabuf::{DmabufHandle, FOURCC_PREFERENCE, driver_supported_modifiers, import_to_wgpu};
 pub use output::{OutputCapture, OutputSource};
 pub use select::{CoordinateSpace, DisplaySelector, Region};
+
+/// continuous capture for recording, as opposed to the one-shot [`Capturer`]
+pub mod stream {
+  #[cfg(target_os = "linux")]
+  pub use crate::wayland::{
+    WaylandCapturer,
+    screencast::Screencast,
+    stream::{Feed, OutputStream, STREAM_BUFFERS, WaitOutcome},
+  };
+  #[cfg(target_os = "windows")]
+  pub use crate::windows::DuplicationStream;
+}
+
+/// kwin's D-Bus session, shared by the stills path and anything else that
+/// asks kwin about its windows
+#[cfg(target_os = "linux")]
+pub mod kwin {
+  pub use crate::wayland::kwin::{field, session_bus_with};
+}
 
 /// the program's name, for anything named after it at runtime: the daemon
 /// socket, memfds, the pipeline cache dir
@@ -53,7 +75,7 @@ impl OutputInfo {
   /// ratio. the planner works in this space (`-R` units, the PNG's
   /// pixels), so both the single-output fast-path check and the
   /// region-intersection filter derive each output's footprint here
-  pub(crate) fn physical_bounds(&self, scale: f64) -> (f64, f64, f64, f64) {
+  pub fn physical_bounds(&self, scale: f64) -> (f64, f64, f64, f64) {
     (
       self.logical_x as f64 * scale,
       self.logical_y as f64 * scale,
@@ -224,7 +246,7 @@ pub enum WindowHandle {
 /// query the driver's supported dmabuf modifiers for a DRM fourcc. the
 /// backend calls this while negotiating a GPU-import capture; it's passed
 /// in (rather than the trait depending on wgpu) so the capture layer stays
-/// free of GPU types. [`crate::gpu::dmabuf_modifier_query`] builds one from
+/// free of GPU types. the gpu layer's `dmabuf_modifier_query` builds one from
 /// the warmed wgpu device
 pub type ModifierQuery<'a> = &'a dyn Fn(u32) -> Vec<u64>;
 

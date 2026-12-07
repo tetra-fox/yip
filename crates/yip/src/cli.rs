@@ -4,9 +4,9 @@ use anyhow::Result;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 
-use crate::capture::{CoordinateSpace, DisplaySelector, OutputInfo, Region};
 use crate::output::{Destination, STDOUT_SENTINEL};
 use crate::png::Compression;
+use yip_capture::{CoordinateSpace, DisplaySelector, OutputInfo, Region};
 
 /// figlet rendered on the tty `--version` path. no trailing newline so
 /// the version number can be appended to the last line at print time

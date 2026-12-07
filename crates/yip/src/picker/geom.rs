@@ -1,4 +1,4 @@
-use crate::capture::OutputCapture;
+use yip_capture::OutputCapture;
 
 pub(super) struct LocalSelection {
   pub(super) min_uv: (f32, f32),

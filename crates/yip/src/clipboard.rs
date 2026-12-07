@@ -9,7 +9,7 @@ use anyhow::Result;
 #[cfg(target_os = "linux")]
 use anyhow::{Context, anyhow};
 
-use crate::capture::Picture;
+use yip_capture::Picture;
 
 /// hand `picture` to the system clipboard. on linux this returns once
 /// the serve helper has taken the selection, so a success message

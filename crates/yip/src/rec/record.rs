@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 
-use crate::capture::wayland::WaylandCapturer;
-use crate::capture::wayland::screencast::Screencast;
-use crate::capture::wayland::stream::{Feed, OutputStream};
-use crate::capture::{Capturer, OutputCapture, OutputInfo, WindowHandle};
 use crate::gpu;
+use yip_capture::stream::Screencast;
+use yip_capture::stream::WaylandCapturer;
+use yip_capture::stream::{Feed, OutputStream};
+use yip_capture::{Capturer, OutputCapture, OutputInfo, WindowHandle};
 
 use super::frames::{Crop, FrameConverter};
 use super::source::{FrameSource, PipewireFrameSource, WaylandFrameSource};
@@ -47,9 +47,9 @@ struct ResolvedTarget {
 enum Area {
   Whole,
   /// global logical coords, guaranteed inside `output`
-  Logical(crate::capture::Region),
+  Logical(yip_capture::Region),
   /// global physical max-scale coords, guaranteed inside `output`
-  Physical(crate::capture::Region),
+  Physical(yip_capture::Region),
 }
 
 fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<ResolvedTarget> {
@@ -113,7 +113,7 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
   }
 }
 
-fn region_error(r: &crate::capture::Region) -> String {
+fn region_error(r: &yip_capture::Region) -> String {
   format!(
     "region \"{},{} {}x{}\" must fit inside a single monitor \
          (run `yip displays` to see the layout)",
@@ -250,9 +250,9 @@ enum PickedArea {
 /// = cancelled
 fn pick_recording_area(
   outputs: &[OutputInfo],
-  toplevels: Vec<crate::capture::ToplevelInfo>,
+  toplevels: Vec<yip_capture::ToplevelInfo>,
   warmed: &gpu::Prewarmed,
-  space: crate::capture::CoordinateSpace,
+  space: yip_capture::CoordinateSpace,
 ) -> Result<Option<PickedArea>> {
   let Some(picked) = crate::picker::pick_for_recording(outputs, toplevels, warmed, space)? else {
     return Ok(None);

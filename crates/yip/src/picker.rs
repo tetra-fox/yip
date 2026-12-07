@@ -6,11 +6,11 @@
 
 use anyhow::{Result, bail};
 
-use crate::capture::CoordinateSpace;
-use crate::capture::{OutputCapture, ToplevelInfo, WindowHandle};
 use crate::gpu::Prewarmed;
 use crate::picker::render::PickerMode;
 use crate::stitch::Stitch;
+use yip_capture::CoordinateSpace;
+use yip_capture::{OutputCapture, ToplevelInfo, WindowHandle};
 
 pub(crate) mod app;
 pub(crate) mod geom;
@@ -60,7 +60,7 @@ impl From<InitialMode> for PickerMode {
 /// their geometry can't drift from what the screenshot path feeds the
 /// same machinery
 pub(crate) fn pick_for_recording(
-  outputs: &[crate::capture::OutputInfo],
+  outputs: &[yip_capture::OutputInfo],
   toplevels: Vec<ToplevelInfo>,
   warmed: &Prewarmed,
   tooltip_space: CoordinateSpace,
@@ -73,7 +73,7 @@ pub(crate) fn pick_for_recording(
       logical_size: (o.logical_width as u32, o.logical_height as u32),
       name: o.name.clone(),
       // no pixels: the overlay shows the live desktop through it
-      source: crate::capture::OutputSource::Shm(Vec::new()),
+      source: yip_capture::OutputSource::Shm(Vec::new()),
       y_invert: false,
     })
     .collect();

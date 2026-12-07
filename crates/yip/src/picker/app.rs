@@ -1,4 +1,4 @@
-use crate::capture::OutputCapture;
+use yip_capture::OutputCapture;
 
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
@@ -38,7 +38,7 @@ pub(crate) enum PickerOutcome {
     /// caller hands it to `Capturer::capture_toplevel`, and on any
     /// failure it falls back to cropping the desktop capture at
     /// (corner_a, corner_b)
-    handle: Option<crate::capture::WindowHandle>,
+    handle: Option<yip_capture::WindowHandle>,
   },
   Error(anyhow::Error),
 }
@@ -366,7 +366,7 @@ fn fill_tooltip(
   placement: &OutputCapture,
   pixel_size: [f32; 2],
   all_placements: &[OutputCapture],
-  tooltip_space: crate::capture::CoordinateSpace,
+  tooltip_space: yip_capture::CoordinateSpace,
   chrome_clear_px: f32,
 ) {
   let (lo_x, lo_y, lw, lh) = placement.logical_rect();
@@ -384,8 +384,8 @@ fn fill_tooltip(
   // it matches what gpu_stitch writes
   let global_scale = OutputCapture::global_scale(all_placements);
   let coord_scale = match tooltip_space {
-    crate::capture::CoordinateSpace::Logical => 1.0,
-    crate::capture::CoordinateSpace::Physical => global_scale,
+    yip_capture::CoordinateSpace::Logical => 1.0,
+    yip_capture::CoordinateSpace::Physical => global_scale,
   };
   let line1 = format!(
     "{}, {}",
@@ -398,8 +398,8 @@ fn fill_tooltip(
     let max_x = a.0.max(b.0);
     let max_y = a.1.max(b.1);
     let size_scale = match tooltip_space {
-      crate::capture::CoordinateSpace::Logical => 1.0,
-      crate::capture::CoordinateSpace::Physical => all_placements
+      yip_capture::CoordinateSpace::Logical => 1.0,
+      yip_capture::CoordinateSpace::Physical => all_placements
         .iter()
         .filter(|p| p.logical_intersects(min_x, min_y, max_x, max_y))
         .map(|p| p.physical_per_logical().0)

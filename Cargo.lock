@@ -2937,17 +2937,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
- "ash",
  "bytemuck",
  "clap",
  "clap_complete",
  "clap_complete_nushell",
  "drm-fourcc",
  "ffmpeg-the-third",
- "gbm",
  "jiff",
  "libc",
- "memmap2",
  "mtpng",
  "pipewire",
  "pollster",
@@ -2962,12 +2959,36 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
- "wayland-protocols-hyprland",
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
  "wgpu",
  "windows",
  "wl-clipboard-rs",
+ "yip-capture",
+ "zbus",
+]
+
+[[package]]
+name = "yip-capture"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash",
+ "bytemuck",
+ "drm-fourcc",
+ "gbm",
+ "libc",
+ "memmap2",
+ "rayon",
+ "serde",
+ "tracing",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-hyprland",
+ "wayland-protocols-plasma",
+ "wgpu",
+ "windows",
  "zbus",
 ]
 

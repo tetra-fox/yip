@@ -13,8 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
   CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HICON, ICONINFO,
 };
 
-use crate::capture::OutputInfo;
-use crate::capture::Picture;
+use crate::OutputInfo;
+use crate::Picture;
 
 /// draw the OS cursor into `pic` if it sits over the monitor `info` describes.
 /// no-op when the cursor is hidden or over another monitor. windows keeps

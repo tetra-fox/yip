@@ -65,8 +65,8 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
   zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-use crate::capture::OutputCapture;
 use crate::gpu::Prewarmed;
+use yip_capture::OutputCapture;
 
 use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
 use super::geom::Modifiers;
@@ -75,7 +75,7 @@ use super::render::{
   BackendSurface, OsCursorWarp, PickerMode, PickerState, create_picker_state, reconfigure_surface,
   render_window,
 };
-use crate::capture::ToplevelInfo;
+use yip_capture::ToplevelInfo;
 
 /// fractional is preferred; `Integer` falls back when
 /// wp_viewporter/wp_fractional_scale aren't bound
@@ -187,7 +187,7 @@ struct AppState {
 pub(crate) fn run(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
-  tooltip_space: crate::capture::CoordinateSpace,
+  tooltip_space: yip_capture::CoordinateSpace,
   initial_mode: PickerMode,
   capturer_toplevels: Vec<ToplevelInfo>,
   freeze: bool,

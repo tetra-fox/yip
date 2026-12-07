@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, bail};
 use zbus::OwnedVariant;
 
-use crate::capture::{OutputInfo, WindowHandle};
+use yip_capture::{OutputInfo, WindowHandle};
 
 pub trait CompositorInfo {
   /// the output the user is on: the one under the pointer on hyprland,
@@ -76,7 +76,7 @@ struct Kwin {
 impl Kwin {
   fn connect() -> Result<Self> {
     Ok(Self {
-      conn: crate::capture::wayland::kwin::session_bus_with(KWIN_SERVICE)?,
+      conn: yip_capture::kwin::session_bus_with(KWIN_SERVICE)?,
     })
   }
 }
@@ -121,7 +121,7 @@ impl CompositorInfo for Kwin {
     if info.is_empty() {
       bail!("KWin has no window {uuid}");
     }
-    let field = |key| crate::capture::wayland::kwin::field::<f64>(&info, key);
+    let field = |key| yip_capture::kwin::field::<f64>(&info, key);
     Ok((field("x")?, field("y")?, field("width")?, field("height")?))
   }
 }

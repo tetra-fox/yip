@@ -33,7 +33,7 @@ pub fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
 /// note when nothing is running, so it's safe to call unconditionally
 pub fn stop() -> Result<()> {
   let Ok(mut stream) = transport::connect() else {
-    eprintln!("{}: no daemon running", crate::capture::NAME);
+    eprintln!("{}: no daemon running", yip_capture::NAME);
     return Ok(());
   };
   write_msg(&mut stream, &ClientMessage::Shutdown)?;

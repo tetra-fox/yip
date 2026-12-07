@@ -11,12 +11,12 @@ use wayland_protocols_plasma::screencast::v1::client::{
   zkde_screencast_unstable_v1::{Pointer, ZkdeScreencastUnstableV1},
 };
 
-use crate::capture::OutputInfo;
+use crate::OutputInfo;
 
 use super::{OutputPath, WaylandCapturer};
 
 /// KWin's answer to a stream request, folded in by the Dispatch handler
-pub(in crate::capture) enum Reply {
+pub(crate) enum Reply {
   Created(u32),
   Failed(String),
   Closed,

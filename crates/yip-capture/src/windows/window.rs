@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PW_RENDERFULLCONTENT};
 
-use crate::capture::Picture;
+use crate::Picture;
 
 pub fn capture_window(hwnd: HWND) -> Result<Picture> {
   let wr = window_rect(hwnd)?;

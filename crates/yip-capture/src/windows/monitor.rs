@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::core::{BOOL, PCWSTR};
 
-use crate::capture::OutputInfo;
+use crate::OutputInfo;
 
 /// per-monitor facts gathered in the enum callback before projecting to the
 /// neutral `OutputInfo`
