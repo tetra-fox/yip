@@ -20,7 +20,7 @@ use tracing_subscriber::fmt::format::FmtSpan;
 /// a span prints one `close` line with its `time.busy` and `time.idle`
 /// when it ends, so the debug-level phase spans time each capture at -vv.
 /// from -vv, or with `RUST_LOG`, each line also names its source file and
-/// line.
+/// line
 ///
 /// the `yip` directive keeps dependencies' logs out of stderr. it also
 /// covers yip_capture, yip_render and yip_rec, since EnvFilter matches
@@ -45,10 +45,14 @@ pub(crate) fn init(verbosity: u8) {
     .with_span_events(FmtSpan::CLOSE)
     // colors only on a tty, so redirected logs stay grep-able
     .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-    // no timestamps. without_time() would also drop the span timings
-    .with_timer(())
-    .with_file(located)
-    .with_line_number(located)
-    .compact()
+    // no timestamps. the format's own without_time() keeps the span timings
+    // that the layer's without_time() would drop, and leaves no empty column
+    .event_format(
+      tracing_subscriber::fmt::format()
+        .compact()
+        .without_time()
+        .with_file(located)
+        .with_line_number(located),
+    )
     .init();
 }
