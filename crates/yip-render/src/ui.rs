@@ -4,11 +4,13 @@
 //! shape and glyph. text is sized by digit height, so a size reads as how tall
 //! the numbers stand
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 use ab_glyph::{Font as _, FontRef, OutlineCurve};
 use tiny_skia::{
-  BlendMode, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapMut, Rect, Stroke, Transform,
+  BlendMode, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Rect, Stroke,
+  Transform,
 };
 
 /// the chrome's colors, in sRGB
@@ -175,17 +177,11 @@ impl<'a> Canvas<'a> {
     })
   }
 
-  /// returns `c` as tiny-skia should write it into this canvas
-  ///
-  /// tiny-skia writes RGBA. fills, AA and glyph coverage all work per channel,
-  /// so swapping R and B going in gives exact BGRA
+  /// returns a solid paint of `c` for this canvas
   fn paint(&self, c: Rgba) -> Paint<'static> {
-    let (r, b) = match self.order {
-      PixelOrder::Rgba => (c.r, c.b),
-      PixelOrder::Bgra => (c.b, c.r),
-    };
+    let [r, g, b, a] = self.paint_rgba(c);
     let mut paint = Paint::default();
-    paint.set_color_rgba8(r, c.g, b, c.a);
+    paint.set_color_rgba8(r, g, b, a);
     paint
   }
 
@@ -275,63 +271,61 @@ impl<'a> Canvas<'a> {
   }
 
   /// draws `text` from `x`, its digits `height` px tall with their tops at `top`
+  ///
+  /// glyphs land on a quarter-pixel grid, where the cache keeps them
   pub fn text(&mut self, text: &str, x: f32, top: f32, height: f32, color: Rgba) {
     let font = &*FONT;
-    let scale = height / font.digit_top;
-    let baseline = top + height;
-    let mut pb = PathBuilder::new();
-    let mut pen = x;
+    let s = self.scale as f32;
+    // everything from here is in buffer px
+    let px_height = height * s;
+    let units = px_height / font.digit_top;
+    let baseline = Quarter::of((top + height) * s);
+    let rgba = self.paint_rgba(color);
+    let mut pen = x * s;
+    // a poisoned lock only means another thread panicked mid-insert. the map
+    // holds whole entries or none, so it stays usable
+    let mut cache = GLYPHS
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
     for c in text.chars() {
       let id = font.face.glyph_id(c);
       debug_assert!(
         id.0 != 0,
         "{c:?} is in the embedded font subset (see `just subset-font`)"
       );
-      if let Some(outline) = font.face.outline(id) {
-        // font units are y-up from the baseline
-        let at = |p: ab_glyph::Point| (pen + p.x * scale, baseline - p.y * scale);
-        let mut end = None;
-        for curve in &outline.curves {
-          let start = match curve {
-            OutlineCurve::Line(p0, _)
-            | OutlineCurve::Quad(p0, ..)
-            | OutlineCurve::Cubic(p0, ..) => *p0,
-          };
-          // a curve that doesn't continue the last one starts a new contour
-          if end != Some(start) {
-            if end.is_some() {
-              pb.close();
-            }
-            let (sx, sy) = at(start);
-            pb.move_to(sx, sy);
-          }
-          end = Some(match *curve {
-            OutlineCurve::Line(_, p1) => {
-              let (x1, y1) = at(p1);
-              pb.line_to(x1, y1);
-              p1
-            }
-            OutlineCurve::Quad(_, p1, p2) => {
-              let ((x1, y1), (x2, y2)) = (at(p1), at(p2));
-              pb.quad_to(x1, y1, x2, y2);
-              p2
-            }
-            OutlineCurve::Cubic(_, p1, p2, p3) => {
-              let ((x1, y1), (x2, y2), (x3, y3)) = (at(p1), at(p2), at(p3));
-              pb.cubic_to(x1, y1, x2, y2, x3, y3);
-              p3
-            }
-          });
-        }
-        if end.is_some() {
-          pb.close();
-        }
+      let at = Quarter::of(pen);
+      let key = GlyphKey {
+        id: id.0,
+        height: px_height.to_bits(),
+        rgba,
+        sub: (at.sub, baseline.sub),
+      };
+      let glyph = cache
+        .entry(key)
+        .or_insert_with(|| CachedGlyph::render(font, id, units, key.sub, rgba));
+      if let Some(image) = &glyph.image {
+        self.pixmap.draw_pixmap(
+          at.whole + glyph.left,
+          baseline.whole + glyph.top,
+          image.as_ref(),
+          &PixmapPaint::default(),
+          Transform::identity(),
+          None,
+        );
       }
-      pen += font.face.h_advance_unscaled(id) * scale;
+      pen += font.face.h_advance_unscaled(id) * units;
     }
-    // a string of spaces has no outline to fill
-    if let Some(path) = pb.finish() {
-      self.fill(&path, color);
+    drop(cache);
+  }
+
+  /// returns `c` in the byte order this canvas stores
+  ///
+  /// tiny-skia writes RGBA. fills, AA and glyph coverage all work per channel,
+  /// so swapping R and B going in gives exact BGRA
+  const fn paint_rgba(&self, c: Rgba) -> [u8; 4] {
+    match self.order {
+      PixelOrder::Rgba => [c.r, c.g, c.b, c.a],
+      PixelOrder::Bgra => [c.b, c.g, c.r, c.a],
     }
   }
 
@@ -342,6 +336,143 @@ impl<'a> Canvas<'a> {
       .pixmap
       .fill_path(path, &paint, FillRule::Winding, transform, None);
   }
+}
+
+/// a position split into whole pixels and quarters of a pixel
+#[derive(Copy, Clone)]
+struct Quarter {
+  whole: i32,
+  /// 0..4
+  sub: u8,
+}
+
+impl Quarter {
+  fn of(v: f32) -> Self {
+    let q = (v * 4.0).round() as i32;
+    Self {
+      whole: q.div_euclid(4),
+      sub: q.rem_euclid(4) as u8,
+    }
+  }
+
+  fn offset(sub: u8) -> f32 {
+    f32::from(sub) / 4.0
+  }
+}
+
+/// what makes one drawn glyph image differ from another
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+struct GlyphKey {
+  id: u16,
+  /// pixel height, as f32 bits
+  height: u32,
+  /// color in the target canvas's byte order
+  rgba: [u8; 4],
+  /// quarter-pixel offset of the pen and the baseline
+  sub: (u8, u8),
+}
+
+/// a glyph drawn once, composited wherever it lands again
+struct CachedGlyph {
+  /// premultiplied, `None` for a glyph with no outline (a space)
+  image: Option<Pixmap>,
+  /// the image's top-left relative to the pen and baseline pixels
+  left: i32,
+  top: i32,
+}
+
+impl CachedGlyph {
+  fn render(font: &Font, id: ab_glyph::GlyphId, units: f32, sub: (u8, u8), rgba: [u8; 4]) -> Self {
+    let blank = Self {
+      image: None,
+      left: 0,
+      top: 0,
+    };
+    let Some(outline) = font.face.outline(id) else {
+      return blank;
+    };
+    let (ox, oy) = (Quarter::offset(sub.0), Quarter::offset(sub.1));
+    // bounds.min is the top-left in font units (y-up), so min.y is the top.
+    // one spare pixel each side holds the AA fringe
+    let b = outline.bounds;
+    let left = (ox + b.min.x * units).floor() as i32 - 1;
+    let top = (oy - b.min.y * units).floor() as i32 - 1;
+    let right = (ox + b.max.x * units).ceil() as i32 + 1;
+    let bottom = (oy - b.max.y * units).ceil() as i32 + 1;
+    let (Ok(w), Ok(h)) = (u32::try_from(right - left), u32::try_from(bottom - top)) else {
+      return blank;
+    };
+    let Some(mut image) = Pixmap::new(w, h) else {
+      return blank;
+    };
+    let (dx, dy) = (ox - left as f32, oy - top as f32);
+    // font units are y-up from the baseline
+    let Some(path) = outline_path(&outline, |p| (dx + p.x * units, dy - p.y * units)) else {
+      return blank;
+    };
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+    image.fill_path(
+      &path,
+      &paint,
+      FillRule::Winding,
+      Transform::identity(),
+      None,
+    );
+    Self {
+      image: Some(image),
+      left,
+      top,
+    }
+  }
+}
+
+// the chrome draws a few dozen glyphs at a handful of sizes and colors, so the
+// cache stays small without eviction
+static GLYPHS: LazyLock<Mutex<HashMap<GlyphKey, CachedGlyph>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// returns a glyph outline as a path, its points mapped through `at`
+fn outline_path(
+  outline: &ab_glyph::Outline,
+  at: impl Fn(ab_glyph::Point) -> (f32, f32),
+) -> Option<tiny_skia::Path> {
+  let mut pb = PathBuilder::new();
+  let mut end = None;
+  for curve in &outline.curves {
+    let start = match curve {
+      OutlineCurve::Line(p0, _) | OutlineCurve::Quad(p0, ..) | OutlineCurve::Cubic(p0, ..) => *p0,
+    };
+    // a curve that doesn't continue the last one starts a new contour
+    if end != Some(start) {
+      if end.is_some() {
+        pb.close();
+      }
+      let (sx, sy) = at(start);
+      pb.move_to(sx, sy);
+    }
+    end = Some(match *curve {
+      OutlineCurve::Line(_, p1) => {
+        let (x1, y1) = at(p1);
+        pb.line_to(x1, y1);
+        p1
+      }
+      OutlineCurve::Quad(_, p1, p2) => {
+        let ((x1, y1), (x2, y2)) = (at(p1), at(p2));
+        pb.quad_to(x1, y1, x2, y2);
+        p2
+      }
+      OutlineCurve::Cubic(_, p1, p2, p3) => {
+        let ((x1, y1), (x2, y2), (x3, y3)) = (at(p1), at(p2), at(p3));
+        pb.cubic_to(x1, y1, x2, y2, x3, y3);
+        p3
+      }
+    });
+  }
+  if end.is_some() {
+    pb.close();
+  }
+  pb.finish()
 }
 
 /// returns a rect path with circular corners, `None` when it has no area
