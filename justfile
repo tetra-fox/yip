@@ -89,8 +89,7 @@ bench-cold: release
 bench-daemon: release
     #!/usr/bin/env bash
     set -euo pipefail
-    # fails when no daemon is running, which is the state wanted
-    ./target/release/yip daemon stop >/dev/null 2>&1 || true
+    ./target/release/yip daemon stop >/dev/null 2>&1
     ./target/release/yip daemon start &
     daemon_pid=$!
     trap "kill $daemon_pid 2>/dev/null || true" EXIT
