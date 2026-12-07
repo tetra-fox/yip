@@ -1,6 +1,6 @@
 //! backend-agnostic toplevel enumeration. no portable wayland protocol
-//! gives window bounds, so each compositor/host gets its own sibling
-//! module here (today: hyprland, kwin). [`detect`] is the fan-out
+//! gives window bounds, so each compositor or host gets its own sibling
+//! module here. [`detect`] is the fan-out
 
 use anyhow::Result;
 
@@ -19,11 +19,17 @@ mod windows;
 pub(crate) struct WindowRect {
   /// `(x, y, width, height)`. width/height > 0
   pub vd_rect: (f64, f64, f64, f64),
-  /// Wayland app_id / X11 WM_CLASS / Win32 window class. reserved for a
-  /// planned hover tooltip; the hit-test only uses `vd_rect`
-  #[allow(dead_code)]
+  /// Wayland app_id / X11 WM_CLASS / Win32 window class. with `title`,
+  /// the key [`merge_identifiers`] pairs this rect with a wayland toplevel on
+  #[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only merge_identifiers reads it")
+  )]
   pub app_id: String,
-  #[allow(dead_code)]
+  #[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only merge_identifiers reads it")
+  )]
   pub title: String,
   /// what the picker hands to `capture_toplevel` when this rect is
   /// clicked. a hyprland handle's ext identifier starts `None` and
