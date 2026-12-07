@@ -35,11 +35,11 @@ pub(crate) struct WindowsCapturer {
 }
 
 impl WindowsCapturer {
-  pub(crate) fn new() -> Result<Self> {
+  pub(crate) fn new() -> Self {
     // must precede any monitor query so rects/sizes come back in
     // physical pixels and per-monitor dpi is meaningful
     dpi::ensure_per_monitor_v2();
-    Ok(Self { pending: None })
+    Self { pending: None }
   }
 }
 

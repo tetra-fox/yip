@@ -43,7 +43,7 @@ pub(super) fn enumerate() -> Vec<OutputInfo> {
       None,
       None,
       Some(monitor_enum_proc),
-      LPARAM(&mut raw as *mut Vec<RawMonitor> as isize),
+      LPARAM(std::ptr::from_mut(&mut raw) as isize),
     )
   };
   if !ok.as_bool() {
@@ -90,8 +90,10 @@ unsafe extern "system" fn monitor_enum_proc(
 
   let mut mi = MONITORINFOEXW::default();
   mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-  // GetMonitorInfoW fills the trailing szDevice when cbSize covers the
-  // EXW struct; the api types the out-param as the base MONITORINFO
+  // SAFETY: hmon is the live handle the enum passed in, and mi is a
+  // MONITORINFOEXW with cbSize set to its full size. GetMonitorInfoW fills
+  // the trailing szDevice when cbSize covers the EXW struct, though the api
+  // types the out-param as the base MONITORINFO
   let got = unsafe { GetMonitorInfoW(hmon, std::ptr::from_mut(&mut mi.monitorInfo)) };
   if !got.as_bool() {
     // skip this monitor, keep enumerating the rest
@@ -100,10 +102,12 @@ unsafe extern "system" fn monitor_enum_proc(
 
   let name = wide_to_string(&mi.szDevice);
   let rect = mi.monitorInfo.rcMonitor;
-  let physical = native_mode(&mi.szDevice).unwrap_or((
-    (rect.right - rect.left).max(0) as u32,
-    (rect.bottom - rect.top).max(0) as u32,
-  ));
+  let physical = native_mode(&mi.szDevice).unwrap_or_else(|| {
+    (
+      (rect.right - rect.left).max(0) as u32,
+      (rect.bottom - rect.top).max(0) as u32,
+    )
+  });
 
   monitors.push(RawMonitor {
     id: hmon.0 as usize as u64,
@@ -119,8 +123,10 @@ unsafe extern "system" fn monitor_enum_proc(
 /// for physical size regardless of dpi awareness; `None` if the query fails
 /// (caller falls back to the rect size)
 fn native_mode(device: &[u16; 32]) -> Option<(u32, u32)> {
-  let mut dm = DEVMODEW::default();
-  dm.dmSize = size_of::<DEVMODEW>() as u16;
+  let mut dm = DEVMODEW {
+    dmSize: size_of::<DEVMODEW>() as u16,
+    ..Default::default()
+  };
   // SAFETY: `device` is the null-terminated wide device name from
   // MONITORINFOEXW; `dm` is a valid DEVMODEW with dmSize set
   let ok = unsafe { EnumDisplaySettingsW(PCWSTR(device.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm) };

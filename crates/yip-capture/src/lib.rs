@@ -327,7 +327,7 @@ pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
 
 #[cfg(target_os = "windows")]
 pub fn new_for_platform() -> Result<Box<dyn Capturer>> {
-  Ok(Box::new(self::windows::WindowsCapturer::new()?))
+  Ok(Box::new(self::windows::WindowsCapturer::new()))
 }
 
 // stub so other platforms reach a clean runtime bail instead of a link

@@ -52,10 +52,12 @@ struct MonitorTarget {
 
 impl Duplicator {
   pub(super) fn new() -> Result<Self> {
+    // SAFETY: no preconditions. the factory comes back as an owned interface
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.context("CreateDXGIFactory1")?;
     let mut monitors = Vec::new();
     let mut ai = 0u32;
-    // SAFETY: enum indices walk until the api returns an error (NOT_FOUND)
+    // SAFETY: factory is live, and an index past the last adapter returns
+    // DXGI_ERROR_NOT_FOUND, which ends the walk
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(ai) } {
       ai += 1;
       // collect this adapter's attached outputs before creating a device.
@@ -67,6 +69,8 @@ impl Duplicator {
       // adapters that own no output
       let mut outs: Vec<(u64, IDXGIOutput1)> = Vec::new();
       let mut oi = 0u32;
+      // SAFETY: adapter is live, and an index past the last output returns
+      // DXGI_ERROR_NOT_FOUND, which ends the walk
       while let Ok(output) = unsafe { adapter.EnumOutputs(oi) } {
         oi += 1;
         let Ok(output1) = output.cast::<IDXGIOutput1>() else {
@@ -177,7 +181,8 @@ fn capture_output(
         // SAFETY: pairs the successful AcquireNextFrame
         unsafe { dupl.ReleaseFrame() }.context("ReleaseFrame")?;
       }
-      Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+      // no present yet, the deadline check at the top decides
+      Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
       Err(e) => return Err(e).context("AcquireNextFrame"),
     }
   };
@@ -581,8 +586,10 @@ fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
   let Ok(desc) = (unsafe { output.GetDesc() }) else {
     return 60;
   };
-  let mut dm = DEVMODEW::default();
-  dm.dmSize = size_of::<DEVMODEW>() as u16;
+  let mut dm = DEVMODEW {
+    dmSize: size_of::<DEVMODEW>() as u16,
+    ..Default::default()
+  };
   // SAFETY: DeviceName is the null-terminated wide device name; dm is a valid
   // out-param
   let ok = unsafe {

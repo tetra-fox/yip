@@ -42,7 +42,7 @@ pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
       biHeight: -wh,
       biPlanes: 1,
       biBitCount: 32,
-      biCompression: BI_RGB.0 as u32,
+      biCompression: BI_RGB.0,
       ..Default::default()
     },
     ..Default::default()
@@ -142,7 +142,7 @@ fn crop_bgra_to_rgba(src: *const u8, win_w: i32, crop: &Crop) -> Picture {
     // within the bitmap, so (oy+y) < win_h and ox..ox+fw stays in the row
     let s = unsafe { std::slice::from_raw_parts(src.add((oy + y) * stride + ox * 4), out_row) };
     let d = &mut rgba[y * out_row..(y + 1) * out_row];
-    for (sp, dp) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
+    for (sp, dp) in s.as_chunks::<4>().0.iter().zip(d.as_chunks_mut::<4>().0) {
       dp[0] = sp[2];
       dp[1] = sp[1];
       dp[2] = sp[0];

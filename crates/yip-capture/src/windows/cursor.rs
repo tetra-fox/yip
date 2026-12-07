@@ -82,7 +82,7 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
       biHeight: -h,
       biPlanes: 1,
       biBitCount: 32,
-      biCompression: BI_RGB.0 as u32,
+      biCompression: BI_RGB.0,
       ..Default::default()
     },
     ..Default::default()
@@ -114,7 +114,12 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   let dib = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize) };
   // load the capture into the DIB, reordering our RGBA to the DIB's BGRA.
   // the fourth byte of a BI_RGB DIB is reserved and GDI doesn't keep it
-  for (d, s) in dib.chunks_exact_mut(4).zip(pic.rgba.chunks_exact(4)) {
+  for (d, s) in dib
+    .as_chunks_mut::<4>()
+    .0
+    .iter_mut()
+    .zip(pic.rgba.as_chunks::<4>().0)
+  {
     d[0] = s[2];
     d[1] = s[1];
     d[2] = s[0];
@@ -140,7 +145,12 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   // read the composited pixels back, reordering BGRA to our RGBA. the
   // reserved byte comes back zeroed wherever DrawIconEx blitted, and every
   // capture is opaque anyway
-  for (s, d) in dib.chunks_exact(4).zip(pic.rgba.chunks_exact_mut(4)) {
+  for (s, d) in dib
+    .as_chunks::<4>()
+    .0
+    .iter()
+    .zip(pic.rgba.as_chunks_mut::<4>().0)
+  {
     d[0] = s[2];
     d[1] = s[1];
     d[2] = s[0];
