@@ -1,6 +1,6 @@
-// final-stitch shader: copy a sub-rect of a source monitor texture into
-// the destination. one draw per intersecting placement; the per-quad
-// uniform encodes the destination clip-space rect and the source UV rect
+// copies a sub-rect of a source texture into a destination rect. the stitch
+// draws it once per intersecting placement. the per-quad uniform encodes the
+// destination clip-space rect and the source UV rect
 
 struct Uniforms {
     // (clip_x_left, clip_y_top, clip_x_right, clip_y_bottom)
@@ -43,6 +43,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // force opaque alpha: XRGB / XBGR sources have an undefined X byte the
     // dmabuf import samples as alpha (most compositors fill 0xff, but the
     // spec doesn't require it). ARGB / ABGR alpha is dropped too, matching
-    // the shm path, which sets alpha to 0xff in decode_to_rgba
+    // the shm path, which sets alpha to 0xff in decode_rows
     return vec4<f32>(textureSample(t, s, in.uv).rgb, 1.0);
 }
