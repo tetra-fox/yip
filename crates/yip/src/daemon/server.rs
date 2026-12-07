@@ -287,6 +287,8 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
     let hk_tx = tx.clone();
     let sink: crate::hotkey::ActionSink = Box::new(move |action| match action {
       crate::hotkey::Action::Screenshot(cli) => {
+        // a closed channel means the main loop exited and the daemon is
+        // going down
         let _ = hk_tx.send(DaemonMsg::Fire(cli.clone()));
       }
     });
@@ -343,8 +345,12 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
         let _ = respond.send(resp);
       }
       DaemonMsg::Fire(cli) => {
-        // hotkey-fired: run it, drop the response (no client)
-        let _ = app.handle_request(cli);
+        // no client waits on a hotkey, so the log is the only place a
+        // failure can show. a cancelled picker exits 1 with no message
+        let resp = app.handle_request(cli);
+        if resp.exit_code != 0 && !resp.stderr.is_empty() {
+          tracing::warn!("hotkey request failed: {}", resp.stderr.trim_end());
+        }
       }
       DaemonMsg::Shutdown => break,
     }
