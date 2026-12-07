@@ -83,17 +83,18 @@ impl std::fmt::Debug for DmabufHandle {
 
 /// gbm allocator pinned to one DRM render node
 ///
-/// built once per capturer
+/// built for each dmabuf negotiation: a capture batch, a hyprland window
+/// export or a recording's buffer pair
 pub(crate) struct Allocator {
   gbm: GbmDevice<std::fs::File>,
 }
 
 impl Allocator {
-  /// opens the DRM node `dev` as a gbm device
+  /// opens the render node of the DRM device `dev` names, as a gbm device
   ///
-  /// `dev` is a `dev_t` packed into a u64, from ext-image-copy-capture's
-  /// `DmabufDevice` event. it can name the primary node, and gbm opens the
-  /// same device's render node, which needs no DRM master
+  /// `dev` is a `dev_t` packed into a u64, from the compositor's dmabuf
+  /// device event. it can name the primary node. [`render_node_for_dev`]
+  /// maps it to the device's render node, which needs no DRM master
   pub(crate) fn from_dev_t(dev: u64) -> Result<Self> {
     let path = render_node_for_dev(dev)
       .with_context(|| format!("finding the render node for dev_t {dev:#x}"))?;
