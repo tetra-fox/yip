@@ -25,9 +25,10 @@ use super::{RecCli, RecTarget, encoder, session};
 /// finalizes. mirrors the linux front's signal-set STOP
 static STOP: AtomicBool = AtomicBool::new(false);
 
-/// windows console control handler for Ctrl-C / console close. returns TRUE
-/// so windows does not run the default handler, which would terminate the
-/// process before [`session::run_recording`] writes the mp4 trailer
+/// console control handler. for Ctrl-C and Ctrl-Break, returning TRUE skips
+/// the default handler, which would terminate the process before
+/// [`session::run_recording`] writes the mp4 trailer. a console close still
+/// ends the process once this returns
 unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core::BOOL {
   STOP.store(true, Ordering::Release);
   windows::core::BOOL(1)
