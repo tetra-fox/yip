@@ -175,10 +175,9 @@ pub(crate) struct Cli {
 
   /// set the PNG compression level
   ///
-  /// fast, default and high are zlib levels 1, 6 and 9 in mtpng. every
-  /// other zlib level gives the same output as one of these three. `fast`
-  /// is the default because screenshots aren't archival and encode latency
-  /// matters more than file size
+  /// fast, default and high are mtpng's three levels, zlib 1, 6 and 9.
+  /// `fast` is the default because screenshots aren't archival and encode
+  /// latency matters more than file size
   #[arg(short = 'l', long = "compression", default_value_t = Compression::Fast, value_enum)]
   pub compression: Compression,
 
