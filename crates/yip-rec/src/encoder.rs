@@ -180,7 +180,6 @@ pub(crate) struct Encoder {
   /// stream's own base
   in_time_base: ff::Rational,
   frame_index: i64,
-  finished: bool,
   audio: Option<AudioTrack>,
   /// resolved codec name, for the caller's messaging
   pub codec: &'static str,
@@ -289,7 +288,6 @@ pub(crate) fn open(
     sws,
     in_time_base,
     frame_index: 0,
-    finished: false,
     audio,
     codec: c.codec,
   })
@@ -429,7 +427,6 @@ impl Encoder {
   /// runs through here too so partial files stay playable. a partial
   /// trailing aac frame (under 21 ms) is dropped rather than padded
   pub(crate) fn finish(mut self) -> Result<()> {
-    self.finished = true;
     self.enc.send_eof().context("send_eof")?;
     self.drain()?;
     if let Some(track) = self.audio.as_mut() {
