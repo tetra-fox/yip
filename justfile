@@ -8,7 +8,7 @@ default:
 build:
     cargo build
 
-# release build (LTO, codegen-units=1, strip)
+# release build (target/release/yip)
 release:
     cargo build --release
 
@@ -25,13 +25,14 @@ lint:
 
 windows_target := "--target x86_64-pc-windows-gnu --no-default-features --all-targets"
 
-# the windows port as it builds for windows, without recording: bindgen makes the ffmpeg bindings
-# from the linux headers, whose layouts don't match the windows target. the whole windows build is
-# held to the lint set, since the linux lint run never compiles its cfg(windows) code
+# bindgen makes the ffmpeg bindings from the linux headers, whose layouts don't match the windows
+# target, so yip-rec stays out. the linux lint run never compiles cfg(windows) code
+
+# lint the windows build, without recording
 check-windows:
     cargo clippy --workspace --exclude yip-rec {{ windows_target }} -- -D warnings
 
-# the gate for every push; ci.yml runs it
+# the gate ci.yml runs on main and on pull requests
 ci: lint test check-windows
 
 fmt:
@@ -64,7 +65,7 @@ daemon-restart: daemon-stop daemon
 daemon-status:
     -@cargo run --quiet -- daemon status
 
-# sampling profiler (samply). Pass-through args, e.g. `just profile -r -c`
+# samply with pass-through args, e.g. `just profile -r "0,0 1920x1080" -c`
 profile *ARGS: profile-build
     samply record ./target/release-debug/yip "$@"
 
@@ -84,7 +85,7 @@ profile-region RECT: profile-build
 bench-cold: release
     hyperfine --warmup 2 --runs 10 './target/release/yip -o /tmp/snap-bench.png'
 
-# daemon hot-path latency. Spins up a fresh daemon, benches against it, stops it
+# daemon hot-path latency against a fresh daemon, stopped afterwards
 bench-daemon: release
     #!/usr/bin/env bash
     set -euo pipefail
@@ -96,8 +97,7 @@ bench-daemon: release
     sleep 0.3
     hyperfine --warmup 2 --runs 10 './target/release/yip -o /tmp/snap-bench.png'
 
-# full benchmark sweep (one-shot + daemon, 5 capture shapes each). uses
-# release-debug so the `[prof] ...` per-request breakdown lines show up
+# benchmark sweep against grim and wayshot, release-debug for the [prof] lines
 bench-table: profile-build
     ./bench.sh
 
