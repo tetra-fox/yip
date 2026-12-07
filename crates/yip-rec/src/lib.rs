@@ -53,7 +53,7 @@ pub struct RecCli {
 
   /// record one display by index or name, skipping the picker
   ///
-  /// run `yip --list-displays` to see what's available
+  /// `yip displays` lists them
   #[arg(short, long, value_name = "INDEX|NAME", conflicts_with = "region")]
   pub display: Option<DisplaySelector>,
 
