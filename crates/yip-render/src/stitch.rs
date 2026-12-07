@@ -137,7 +137,7 @@ impl StitchUniforms {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 impl StitchUniforms {
   /// the source uv the vertex shader interpolates to at `corner`, a point of
   /// the quad in 0..1 from its top-left
@@ -266,21 +266,14 @@ pub(crate) fn build_stitch_resources(
 pub fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Stitch> {
   let device = warmed.device.clone();
   let queue = warmed.queue.clone();
+  let (placements, screenshot_views, _) =
+    upload_screenshots(&device, &queue, captures, &warmed.stitch_resources, false)?;
   let StitchResources {
     bind_group_layout,
     stitch_pipeline,
     stitch_sampler,
     ..
   } = warmed.stitch_resources.clone();
-  let (placements, screenshot_views, _) = upload_screenshots(
-    &device,
-    &queue,
-    captures,
-    &stitch_pipeline,
-    &stitch_sampler,
-    &bind_group_layout,
-    false,
-  )?;
   Ok(Stitch {
     device,
     queue,
@@ -307,13 +300,22 @@ pub(crate) type UploadedScreenshots = (
 /// capture gets a one-shot GPU blit so downstream code sees upright views.
 /// each view Arc-holds its texture. Shm sources are emptied so the original
 /// bytes drop, and `transform` comes back reset
+#[cfg_attr(
+  not(target_os = "linux"),
+  expect(
+    clippy::unnecessary_wraps,
+    reason = "only the dmabuf import can fail, and dmabufs are linux-only"
+  )
+)]
 pub(crate) fn upload_screenshots(
   device: &wgpu::Device,
   queue: &wgpu::Queue,
   placements: Vec<OutputCapture>,
-  stitch_pipeline: &wgpu::RenderPipeline,
-  stitch_sampler: &wgpu::Sampler,
-  bind_group_layout: &wgpu::BindGroupLayout,
+  #[cfg_attr(
+    not(target_os = "linux"),
+    expect(unused_variables, reason = "only the dmabuf upright blit reads it")
+  )]
+  resources: &StitchResources,
   live_write_targets: bool,
 ) -> Result<UploadedScreenshots> {
   let mut views: Vec<wgpu::TextureView> = Vec::with_capacity(placements.len());
@@ -405,15 +407,7 @@ pub(crate) fn upload_screenshots(
         if placement.transform == BufferTransform::Normal {
           imported.create_view(&wgpu::TextureViewDescriptor::default())
         } else {
-          let upright = blit_upright(
-            device,
-            queue,
-            &imported,
-            &placement,
-            stitch_pipeline,
-            stitch_sampler,
-            bind_group_layout,
-          );
+          let upright = blit_upright(device, queue, &imported, &placement, resources);
           placement.transform = BufferTransform::Normal;
           upright.create_view(&wgpu::TextureViewDescriptor::default())
         }
@@ -434,9 +428,7 @@ fn blit_upright(
   queue: &wgpu::Queue,
   source: &wgpu::Texture,
   placement: &OutputCapture,
-  stitch_pipeline: &wgpu::RenderPipeline,
-  stitch_sampler: &wgpu::Sampler,
-  bind_group_layout: &wgpu::BindGroupLayout,
+  resources: &StitchResources,
 ) -> wgpu::Texture {
   let dest = rgba8_texture(
     device,
@@ -455,7 +447,7 @@ fn blit_upright(
   });
   let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
     label: Some("upright-bg"),
-    layout: bind_group_layout,
+    layout: &resources.bind_group_layout,
     entries: &[
       wgpu::BindGroupEntry {
         binding: 0,
@@ -463,7 +455,7 @@ fn blit_upright(
       },
       wgpu::BindGroupEntry {
         binding: 1,
-        resource: wgpu::BindingResource::Sampler(stitch_sampler),
+        resource: wgpu::BindingResource::Sampler(&resources.stitch_sampler),
       },
       wgpu::BindGroupEntry {
         binding: 2,
@@ -491,7 +483,7 @@ fn blit_upright(
       occlusion_query_set: None,
       multiview_mask: None,
     });
-    rpass.set_pipeline(stitch_pipeline);
+    rpass.set_pipeline(&resources.stitch_pipeline);
     rpass.set_bind_group(0, &bg, &[]);
     rpass.draw(0..4, 0..1);
   }
@@ -1012,24 +1004,24 @@ pub(crate) fn ensure_alloc_fits(width: u32, height: u32) -> Result<()> {
   Ok(())
 }
 
-/// parse MemAvailable from /proc/meminfo. None on non-linux or any parse
-/// failure, which callers treat as skip-the-check
+/// parse MemAvailable from /proc/meminfo. None on any parse failure, which
+/// callers treat as skip-the-check
+#[cfg(target_os = "linux")]
 fn available_memory_bytes() -> Option<u64> {
-  #[cfg(target_os = "linux")]
-  {
-    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
-    for line in s.lines() {
-      if let Some(rest) = line.strip_prefix("MemAvailable:") {
-        let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
-        return Some(kib * 1024);
-      }
+  let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+  for line in s.lines() {
+    if let Some(rest) = line.strip_prefix("MemAvailable:") {
+      let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
+      return Some(kib * 1024);
     }
-    None
   }
-  #[cfg(not(target_os = "linux"))]
-  {
-    None
-  }
+  None
+}
+
+/// MemAvailable is linux-only, so elsewhere the check is skipped
+#[cfg(not(target_os = "linux"))]
+const fn available_memory_bytes() -> Option<u64> {
+  None
 }
 
 // MemAvailable, which the check reads, exists only on linux

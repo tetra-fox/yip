@@ -568,9 +568,7 @@ pub(crate) fn create_picker_state(
     &device,
     &queue,
     captures,
-    &stitch_pipeline,
-    &stitch_sampler,
-    &bind_group_layout,
+    &warmed.stitch_resources,
     live_mag,
   )?;
 
