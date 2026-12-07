@@ -12,8 +12,6 @@
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use anyhow::Result;
-
 #[cfg(target_os = "linux")]
 mod pipewire;
 
@@ -57,19 +55,11 @@ impl AudioCapture {
   ///
   /// blocks until the backend is streaming, so a broken audio stack fails the
   /// recording up front
-  pub(crate) fn desktop() -> Result<Self> {
+  #[cfg(target_os = "linux")]
+  pub(crate) fn desktop() -> anyhow::Result<Self> {
     let (tx, rx) = std::sync::mpsc::channel::<AudioChunk>();
-    #[cfg(target_os = "linux")]
-    {
-      let backend = pipewire::start(tx)?;
-      Ok(Self { rx, backend })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-      let _ = tx;
-      let _ = &rx;
-      anyhow::bail!("--audio is not implemented on this platform yet");
-    }
+    let backend = pipewire::start(tx)?;
+    Ok(Self { rx, backend })
   }
 
   /// a capture fed by the test holding the other end of `rx`

@@ -35,6 +35,13 @@ use super::source::FrameSource;
 
 pub(crate) const PHASE_COUNTDOWN: u8 = 0;
 pub(crate) const PHASE_RECORDING: u8 = 1;
+#[cfg_attr(
+  not(target_os = "linux"),
+  expect(
+    dead_code,
+    reason = "only the chrome tears down on it, and windows has no chrome yet"
+  )
+)]
 pub(crate) const PHASE_DONE: u8 = 2;
 
 /// flags shared by the recording loop and the chrome

@@ -145,10 +145,10 @@ mod wayland {
 #[cfg(windows)]
 impl FrameSource for yip_capture::stream::DuplicationStream {
   fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
-    yip_capture::stream::DuplicationStream::next_frame(self, deadline)
+    Self::next_frame(self, deadline)
   }
 
   fn rgba(&self) -> &[u8] {
-    yip_capture::stream::DuplicationStream::rgba(self)
+    Self::rgba(self)
   }
 }
