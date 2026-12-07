@@ -9,6 +9,11 @@ use anyhow::{Context, Result, anyhow};
 use crate::png::{Compression, write_png};
 use yip_capture::Picture;
 
+/// capacity of the buffered writers images are written through. bigger
+/// than the std 8 KiB default so mtpng's strip-sized writes take one
+/// syscall each
+const WRITE_BUFFER_BYTES: usize = 256 * 1024;
+
 /// `-o -` writes the PNG to stdout. used as a sentinel inside the path field
 /// because clap's `-o <PATH>` arg is the natural place to express it
 pub const STDOUT_SENTINEL: &str = "-";
@@ -31,17 +36,15 @@ impl std::fmt::Display for Destination {
 impl Destination {
   /// open a buffered writer for this destination. the BufWriter flushes
   /// on Drop. stdout takes the lock for the writer's lifetime so writes
-  /// don't contend. 256 KiB capacity (vs the std 8 KiB default) cuts the
-  /// syscall count on mtpng's strip-sized writes
+  /// don't contend
   pub fn open(&self) -> Result<Box<dyn Write>> {
-    let cap = 256 * 1024;
     match self {
       Self::File(path) => {
         let file = File::create(path).map_err(|e| anyhow!("creating {}: {e}", path.display()))?;
-        Ok(Box::new(BufWriter::with_capacity(cap, file)))
+        Ok(Box::new(BufWriter::with_capacity(WRITE_BUFFER_BYTES, file)))
       }
       Self::Stdout => Ok(Box::new(BufWriter::with_capacity(
-        cap,
+        WRITE_BUFFER_BYTES,
         std::io::stdout().lock(),
       ))),
     }
