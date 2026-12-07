@@ -245,6 +245,7 @@ impl FrameConverter {
     let slice = self.staging.slice(..);
     let (sender, recv) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
+      // the receiver is gone only when an error path already dropped the readback
       let _ = sender.send(result);
     });
     self

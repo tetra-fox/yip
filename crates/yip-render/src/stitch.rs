@@ -867,6 +867,7 @@ fn submit_tile(
   let slice = staging.slice(..staging_bytes);
   let (sender, recv) = std::sync::mpsc::channel();
   slice.map_async(wgpu::MapMode::Read, move |result| {
+    // the receiver is gone only when an error path already dropped the readback
     let _ = sender.send(result);
   });
 

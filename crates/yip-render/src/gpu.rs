@@ -236,7 +236,6 @@ fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
     .map(std::path::PathBuf::from)
     .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?
     .join(yip_capture::NAME);
-  let _ = std::fs::create_dir_all(&cache_dir);
   Some(cache_dir.join(format!(
     "pipeline-cache-{adapter_key}-{shader_hash:016x}.bin"
   )))
@@ -281,6 +280,13 @@ pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::A
     return;
   };
   std::thread::spawn(move || {
-    let _ = std::fs::write(&path, &data);
+    let written = path
+      .parent()
+      .map_or(Ok(()), std::fs::create_dir_all)
+      .and_then(|()| std::fs::write(&path, &data));
+    // the cache only speeds up the next start, so a failed write is logged, not fatal
+    if let Err(e) = written {
+      tracing::debug!("saving pipeline cache to {}: {e}", path.display());
+    }
   });
 }
