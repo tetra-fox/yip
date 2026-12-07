@@ -3,12 +3,12 @@
 //! binds the compositor globals the capturer needs and roundtrips until
 //! every wl_output has reported its xdg-output logical layout.
 //! [`super::WaylandCapturer::new`] calls [`setup`] once at connect.
-//! hot-plugged outputs are bound later by the wl_registry Dispatch handler
-//! in `dispatch.rs`
+//! hot-plugged outputs are bound later by sctk's registry handler, which
+//! `dispatch.rs` wires to the output state
 
 use anyhow::{Context, Result, bail};
 use wayland_client::{
-    Connection, EventQueue, Proxy, QueueHandle,
+    Connection, EventQueue, QueueHandle,
     globals::{GlobalList, registry_queue_init},
     protocol::{wl_output, wl_shm},
 };
@@ -44,10 +44,18 @@ pub(super) fn setup(
   // v3 gives `add(fd, plane, offset, stride, mod_hi, mod_lo)`. optional:
   // missing dmabuf-v1 means the shm path
   let linux_dmabuf: Option<ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=4, ()).ok();
-  let xdg_output_mgr: ZxdgOutputManagerV1 = globals.bind(&qh, 1..=3, ()).context(
-    "compositor does not expose xdg-output-unstable-v1 (needed for accurate \
-         logical layout under fractional scaling)",
-  )?;
+  let mut state = State::new(&globals, &qh);
+  if !state.advertises::<wl_output::WlOutput>() {
+    bail!("no wl_output globals available");
+  }
+  // sctk treats xdg-output as optional, but an output is only ready once
+  // xdg-output has sent its logical size
+  if !state.advertises::<ZxdgOutputManagerV1>() {
+    bail!(
+      "compositor does not expose xdg-output-unstable-v1 (needed for accurate \
+       logical layout under fractional scaling)"
+    );
+  }
   // optional. with the ext toplevel source manager it gives hyprland
   // windows an ext identifier, which their stills fall back to and their
   // recording needs
@@ -56,9 +64,6 @@ pub(super) fn setup(
   // Hyprland-only, preferred when present (address-based capture has no
   // metadata-matching ambiguity). other compositors use the ext path
   let hypr_export_mgr: Option<HyprlandToplevelExportManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
-
-  let mut state = State::new(xdg_output_mgr);
-  bind_outputs(&globals, &qh, &mut state)?;
 
   while !state.all_outputs_ready() {
     event_queue.blocking_dispatch(&mut state)?;
@@ -113,23 +118,4 @@ fn bind_output_path(
     // says so when it asks
     screencast: globals.bind(qh, 1..=4, ()).ok(),
   })
-}
-
-fn bind_outputs(globals: &GlobalList, qh: &QueueHandle<State>, state: &mut State) -> Result<()> {
-  let iface = wl_output::WlOutput::interface().name;
-  let outputs: Vec<(u32, u32)> = globals.contents().with_list(|list| {
-    list
-      .iter()
-      .filter(|g| g.interface == iface)
-      .map(|g| (g.name, g.version))
-      .collect()
-  });
-  if outputs.is_empty() {
-    bail!("no wl_output globals available");
-  }
-  let registry = globals.registry();
-  for (name, version) in outputs {
-    state.bind_output(registry, name, version, qh);
-  }
-  Ok(())
 }

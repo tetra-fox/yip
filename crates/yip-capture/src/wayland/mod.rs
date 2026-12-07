@@ -18,10 +18,13 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
+use smithay_client_toolkit::output::{Mode, OutputState};
+use smithay_client_toolkit::registry::RegistryState;
 use wayland_backend::client::ObjectId;
 use wayland_client::{
-  Connection, EventQueue, QueueHandle,
-  protocol::{wl_output, wl_registry, wl_shm},
+  Connection, EventQueue, Proxy, QueueHandle,
+  globals::GlobalList,
+  protocol::{wl_output, wl_shm},
 };
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
   ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
@@ -38,8 +41,6 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
   ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
-use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
-use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::ZxdgOutputV1;
 use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
 use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1;
 
@@ -126,10 +127,10 @@ impl ExtCapture {
     state: &mut State,
   ) -> Vec<CaptureSession> {
     let mut sessions = Vec::with_capacity(outputs.len());
-    for info in outputs {
-      let id = info.global_name;
+    for output in outputs {
+      let id = output.global_name;
       state.sessions.insert(id, SessionState::default());
-      let source = self.source_mgr.create_source(&info.output, qh, ());
+      let source = self.source_mgr.create_source(&output.output, qh, ());
       let session = self.capture_mgr.create_session(&source, opts, qh, id);
       sessions.push((id, source, session));
     }
@@ -140,9 +141,9 @@ impl ExtCapture {
 /// event-queue state. module-private, outside callers use [`WaylandCapturer`]
 pub(super) struct State {
   pub(super) sessions: HashMap<u32, SessionState>,
-  outputs: HashMap<u32, WaylandOutput>,
-  /// binds xdg_output for every wl_output, including hot-plugged ones
-  xdg_output_mgr: ZxdgOutputManagerV1,
+  /// the live global list. its handler binds hot-plugged outputs
+  registry: RegistryState,
+  outputs: OutputState,
   /// currently-mapped toplevels, keyed by the handle proxy's ObjectId
   ///
   /// populated by ext-foreign-toplevel-list-v1 events, removed on `closed`.
@@ -205,11 +206,11 @@ pub(super) struct ToplevelEntry {
 }
 
 impl State {
-  fn new(xdg_output_mgr: ZxdgOutputManagerV1) -> Self {
+  fn new(globals: &GlobalList, qh: &QueueHandle<Self>) -> Self {
     Self {
       sessions: HashMap::new(),
-      outputs: HashMap::new(),
-      xdg_output_mgr,
+      registry: RegistryState::new(globals),
+      outputs: OutputState::new(globals, qh),
       toplevels: HashMap::new(),
       hypr_session: None,
       last_dmabuf_dev: None,
@@ -217,41 +218,31 @@ impl State {
     }
   }
 
-  /// binds a wl_output global and its xdg_output
-  ///
-  /// keyed by the global name. `version` is the one the global advertised
-  fn bind_output(
-    &mut self,
-    registry: &wl_registry::WlRegistry,
-    name: u32,
-    version: u32,
-    qh: &QueueHandle<Self>,
-  ) {
-    // binding above the advertised version is a fatal protocol error. below
-    // v4 there's no name event and the output stays unnamed
-    let version = version.min(4);
-    let output = registry.bind::<wl_output::WlOutput, _, _>(name, version, qh, name);
-    let xdg_output = self.xdg_output_mgr.get_xdg_output(&output, qh, name);
-    self
-      .outputs
-      .insert(name, WaylandOutput::new(output, xdg_output, name));
+  /// whether the compositor currently advertises the global `I`
+  pub(super) fn advertises<I: Proxy>(&self) -> bool {
+    let name = I::interface().name;
+    self.registry.globals_by_interface(name).next().is_some()
   }
 
   /// fully-advertised outputs, sorted by global_name for stable order
-  pub(super) fn ready_outputs(&self) -> Vec<WaylandOutput> {
-    let mut o: Vec<WaylandOutput> = self
+  pub(super) fn ready_outputs(&self) -> Vec<OutputInfo> {
+    let mut o: Vec<OutputInfo> = self
       .outputs
-      .values()
-      .filter(|o| o.is_ready())
-      .cloned()
+      .outputs()
+      .filter_map(|output| ready_info(&self.outputs.info(&output)?))
       .collect();
-    o.sort_by_key(|o| o.global_name);
+    o.sort_by_key(|o| o.id);
     o
   }
 
   /// true once every bound wl_output has finished advertising itself
   pub(super) fn all_outputs_ready(&self) -> bool {
-    self.outputs.values().all(WaylandOutput::is_ready)
+    self.outputs.outputs().all(|output| {
+      self
+        .outputs
+        .info(&output)
+        .is_some_and(|info| ready_info(&info).is_some())
+    })
   }
 
   /// resolves neutral output ids to wayland records
@@ -261,12 +252,22 @@ impl State {
     outputs
       .iter()
       .map(|info| {
-        self.outputs.get(&(info.id as u32)).cloned().ok_or_else(|| {
-          anyhow::anyhow!(
-            "output id {} not present, unplugged since it was listed",
-            info.id
-          )
-        })
+        self
+          .outputs
+          .outputs()
+          .find_map(|output| {
+            let global_name = self.outputs.info(&output)?.id;
+            (u64::from(global_name) == info.id).then_some(WaylandOutput {
+              global_name,
+              output,
+            })
+          })
+          .ok_or_else(|| {
+            anyhow::anyhow!(
+              "output id {} not present, unplugged since it was listed",
+              info.id
+            )
+          })
       })
       .collect()
   }
@@ -312,80 +313,48 @@ pub(super) const fn buffer_transform(t: wl_output::Transform) -> BufferTransform
   }
 }
 
-/// an output's info plus its live wl_output and xdg_output
-///
-/// module-private mirror of [`crate::OutputInfo`] that also holds the live
-/// wl_output / xdg_output proxies. project to neutral via
-/// `OutputInfo::from(&output)`
-#[derive(Clone)]
+/// a listed output's live wl_output, keyed by its global name
 pub(super) struct WaylandOutput {
   pub(super) global_name: u32,
-  pub(super) name: Option<String>,
-  pub(super) logical_x: i32,
-  pub(super) logical_y: i32,
-  pub(super) logical_width: i32,
-  pub(super) logical_height: i32,
-  /// panel mode in physical pixels, from wl_output.Mode
-  ///
-  /// taken from the mode with the Current flag, in the panel's own
-  /// orientation. zero until the event arrives
-  pub(super) physical_width: i32,
-  pub(super) physical_height: i32,
-  /// wl_output.geometry's transform
-  ///
-  /// a rotated output's mode is turned against its logical size
-  pub(super) transform: BufferTransform,
   pub(super) output: wl_output::WlOutput,
-  /// held so an unplug can destroy it. its events flow into `logical_*`
-  xdg_output: ZxdgOutputV1,
-  done: bool,
 }
 
-impl From<&WaylandOutput> for OutputInfo {
-  fn from(o: &WaylandOutput) -> Self {
-    let (physical_width, physical_height) = o.transform.screen_size((
-      o.physical_width.max(0) as u32,
-      o.physical_height.max(0) as u32,
-    ));
-    Self {
-      id: o.global_name as u64,
-      name: o.name.clone(),
-      logical_x: o.logical_x,
-      logical_y: o.logical_y,
-      logical_width: o.logical_width,
-      logical_height: o.logical_height,
-      physical_width,
-      physical_height,
-    }
+/// projects sctk's output info to the neutral form once it is ready
+///
+/// ready means wl_output.done and a non-zero xdg-output logical size have
+/// arrived. xdg_output.done is deprecated in v3, so the logical size is the
+/// signal that xdg-output finished
+fn ready_info(info: &smithay_client_toolkit::output::OutputInfo) -> Option<OutputInfo> {
+  let (logical_width, logical_height) = info.logical_size?;
+  if logical_width <= 0 || logical_height <= 0 {
+    return None;
   }
+  // xdg-output sends the position with the size, so a missing one only
+  // comes from a compositor that skips it, which reads as the origin
+  let (logical_x, logical_y) = info.logical_position.unwrap_or((0, 0));
+  let (physical_width, physical_height) = on_screen_mode(&info.modes, info.transform);
+  Some(OutputInfo {
+    id: u64::from(info.id),
+    name: info.name.clone(),
+    logical_x,
+    logical_y,
+    logical_width,
+    logical_height,
+    physical_width,
+    physical_height,
+  })
 }
 
-impl WaylandOutput {
-  const fn new(output: wl_output::WlOutput, xdg_output: ZxdgOutputV1, global_name: u32) -> Self {
-    Self {
-      output,
-      xdg_output,
-      global_name,
-      name: None,
-      done: false,
-      logical_x: 0,
-      logical_y: 0,
-      logical_width: 0,
-      logical_height: 0,
-      physical_width: 0,
-      physical_height: 0,
-      transform: BufferTransform::Normal,
-    }
-  }
-
-  /// whether wl_output.done and a logical size have arrived
-  ///
-  /// the logical size is xdg-output's, and must be non-zero. xdg_output.done
-  /// is deprecated in v3, so the logical size is the signal that xdg-output
-  /// finished
-  const fn is_ready(&self) -> bool {
-    self.done && self.logical_width > 0 && self.logical_height > 0
-  }
+/// returns the current mode's size as it shows on screen
+///
+/// the mode is in the panel's own orientation, so a rotated output's mode is
+/// turned against its logical size. zero when no mode is current
+fn on_screen_mode(modes: &[Mode], transform: wl_output::Transform) -> (u32, u32) {
+  let (w, h) = modes
+    .iter()
+    .find(|m| m.current)
+    .map_or((0, 0), |m| m.dimensions);
+  buffer_transform(transform).screen_size((w.max(0) as u32, h.max(0) as u32))
 }
 
 /// owned handles to the compositor globals
@@ -475,12 +444,7 @@ impl crate::Capturer for WaylandCapturer {
     if let Err(e) = self.refresh_outputs() {
       tracing::warn!("reading output events: {e:#}");
     }
-    self
-      .state
-      .ready_outputs()
-      .iter()
-      .map(OutputInfo::from)
-      .collect()
+    self.state.ready_outputs()
   }
 
   fn capture_outputs(&mut self, request: crate::OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
@@ -686,29 +650,19 @@ fn shm_frames_to_captures(outputs: &[OutputInfo], frames: Vec<Picture>) -> Vec<O
 
 #[cfg(test)]
 mod tests {
-  use std::os::unix::net::UnixStream;
-
-  use wayland_backend::client::Backend;
-  use wayland_client::Proxy;
-
   use super::*;
 
   #[test]
   fn rotated_output_reports_its_on_screen_mode() {
-    // inert proxies over a socketpair, since the projection never sends
-    let (stream, _peer) = UnixStream::pair().unwrap();
-    let backend = Backend::connect(stream).unwrap();
-    let mut o = WaylandOutput::new(
-      wl_output::WlOutput::inert(backend.downgrade()),
-      ZxdgOutputV1::inert(backend.downgrade()),
-      1,
+    let modes = [Mode {
+      dimensions: (1920, 1080),
+      refresh_rate: 60_000,
+      current: true,
+      preferred: true,
+    }];
+    assert_eq!(
+      on_screen_mode(&modes, wl_output::Transform::_90),
+      (1080, 1920)
     );
-    o.logical_width = 1080;
-    o.logical_height = 1920;
-    o.physical_width = 1920;
-    o.physical_height = 1080;
-    o.transform = BufferTransform::Rotate90;
-    let info = OutputInfo::from(&o);
-    assert_eq!((info.physical_width, info.physical_height), (1080, 1920));
   }
 }

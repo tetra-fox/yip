@@ -3057,6 +3057,7 @@ dependencies = [
  "postcard-schema",
  "rayon",
  "serde",
+ "smithay-client-toolkit",
  "tracing",
  "wayland-backend",
  "wayland-client",

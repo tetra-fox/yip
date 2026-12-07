@@ -24,6 +24,8 @@ bytemuck.workspace = true
 wgpu.workspace = true
 libc.workspace = true
 wayland-client.workspace = true
+# output tracking, the toplevel list and shm pools
+smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-protocols.workspace = true
 wayland-protocols-hyprland.workspace = true

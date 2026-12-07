@@ -1,14 +1,17 @@
 //! Wayland `Dispatch` event handlers for [`super::State`]
 //!
 //! each handler folds one protocol's events into the matching `State` field
-//! (output layout, capture-session progress, toplevel list, hyprland frame
-//! state, KWin screencast replies). the capture drivers and recording feeds
-//! read those fields between blocking dispatches
+//! (capture-session progress, toplevel list, hyprland frame state, KWin
+//! screencast replies). the capture drivers and recording feeds read those
+//! fields between blocking dispatches. the registry and output layout go
+//! through sctk's handlers
 
+use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::{delegate_output, delegate_registry, registry_handlers};
 use wayland_client::{
   Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
-  globals::GlobalListContents,
-  protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool},
+  protocol::{wl_buffer, wl_output, wl_shm, wl_shm_pool},
 };
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
   ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
@@ -28,10 +31,6 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
   zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
   zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
-use wayland_protocols::xdg::xdg_output::zv1::client::{
-  zxdg_output_manager_v1::ZxdgOutputManagerV1,
-  zxdg_output_v1::{self, ZxdgOutputV1},
-};
 use wayland_protocols_hyprland::toplevel_export::v1::client::{
   hyprland_toplevel_export_frame_v1::{self, HyprlandToplevelExportFrameV1},
   hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1,
@@ -43,43 +42,6 @@ use wayland_protocols_plasma::screencast::v1::client::{
 
 use super::{SessionState, State, ToplevelEntry};
 use crate::BufferTransform;
-
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-  fn event(
-    state: &mut Self,
-    registry: &wl_registry::WlRegistry,
-    event: wl_registry::Event,
-    _: &GlobalListContents,
-    _: &Connection,
-    qh: &QueueHandle<Self>,
-  ) {
-    match event {
-      wl_registry::Event::Global {
-        name,
-        interface,
-        version,
-      } if interface == wl_output::WlOutput::interface().name => {
-        // monitor hot-plugged. bind it so later captures include it.
-        // ready_outputs() filters it out until wl_output.done +
-        // xdg_output.logical_size arrive
-        state.bind_output(registry, name, version, qh);
-      }
-      wl_registry::Event::GlobalRemove { name } => {
-        // monitor unplugged. the lookup is keyed by name, so an
-        // unrelated global's removal is a no-op
-        if let Some(output) = state.outputs.remove(&name) {
-          output.xdg_output.destroy();
-          // wl_output has no destructor before v3, so the server keeps
-          // the object until disconnect
-          if output.output.version() >= 3 {
-            output.output.release();
-          }
-        }
-      }
-      _ => {}
-    }
-  }
-}
 
 impl Dispatch<wl_shm::WlShm, ()> for State {
   fn event(
@@ -93,45 +55,29 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
   }
 }
 
-impl Dispatch<wl_output::WlOutput, u32> for State {
-  fn event(
-    state: &mut Self,
-    _: &wl_output::WlOutput,
-    event: wl_output::Event,
-    global_name: &u32,
-    _: &Connection,
-    _: &QueueHandle<Self>,
-  ) {
-    let Some(info) = state.outputs.get_mut(global_name) else {
-      return;
-    };
-    match event {
-      wl_output::Event::Name { name } => info.name = Some(name),
-      wl_output::Event::Geometry {
-        transform: WEnum::Value(t),
-        ..
-      } => info.transform = super::buffer_transform(t),
-      wl_output::Event::Done => info.done = true,
-      wl_output::Event::Mode {
-        flags,
-        width,
-        height,
-        refresh: _,
-      } => {
-        // wl_output fires Mode once per supported mode. only the
-        // Current one gives the panel's pixel dimensions. v4 still
-        // emits these even though logical layout moved to xdg-output
-        if let WEnum::Value(f) = flags
-          && f.contains(wl_output::Mode::Current)
-        {
-          info.physical_width = width;
-          info.physical_height = height;
-        }
-      }
-      _ => {}
-    }
+impl ProvidesRegistryState for State {
+  fn registry(&mut self) -> &mut RegistryState {
+    &mut self.registry
   }
+  registry_handlers!(OutputState);
 }
+
+// readiness is read from OutputState on each request, so a change needs no
+// bookkeeping here
+impl OutputHandler for State {
+  fn output_state(&mut self) -> &mut OutputState {
+    &mut self.outputs
+  }
+
+  fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+  fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+  fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+delegate_registry!(State);
+delegate_output!(State);
 
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_buffer::WlBuffer);
@@ -140,7 +86,6 @@ delegate_noop!(State: ignore ExtImageCaptureSourceV1);
 delegate_noop!(State: ignore ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
 delegate_noop!(State: ignore HyprlandToplevelExportManagerV1);
-delegate_noop!(State: ignore ZxdgOutputManagerV1);
 delegate_noop!(State: ignore ZkdeScreencastUnstableV1);
 // linux-dmabuf-v1's per-device Format/Modifier events (deprecated since
 // v4) are ignored. we use the per-session DmabufFormat/DmabufDevice events
@@ -159,32 +104,6 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ()> for State {
     // create_immed never sends created. a failed import arrives as a fatal
     // protocol error or as the frame's failed event, which the dmabuf
     // driver turns into the shm fallback
-  }
-}
-
-impl Dispatch<ZxdgOutputV1, u32> for State {
-  fn event(
-    state: &mut Self,
-    _: &ZxdgOutputV1,
-    event: zxdg_output_v1::Event,
-    global_name: &u32,
-    _: &Connection,
-    _: &QueueHandle<Self>,
-  ) {
-    let Some(info) = state.outputs.get_mut(global_name) else {
-      return;
-    };
-    match event {
-      zxdg_output_v1::Event::LogicalPosition { x, y } => {
-        info.logical_x = x;
-        info.logical_y = y;
-      }
-      zxdg_output_v1::Event::LogicalSize { width, height } => {
-        info.logical_width = width;
-        info.logical_height = height;
-      }
-      _ => {}
-    }
   }
 }
 
