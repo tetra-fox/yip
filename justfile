@@ -1,3 +1,6 @@
+# recipe arguments reach the shell as "$@", so a quoted `-r "0,0 100x100"` stays one word
+set positional-arguments
+
 default:
     @just --list
 
@@ -35,9 +38,9 @@ ci: lint test check-windows
 fmt:
     cargo fmt --all
 
-# pass-through. e.g. `just run -- -r -o /tmp/snap.png`
+# pass-through. e.g. `just run -r "0,0 100x100" -o /tmp/snap.png`
 run *ARGS:
-    cargo run -- {{ ARGS }}
+    cargo run -- "$@"
 
 # interactive picker -> clipboard (most common dev loop)
 pick:
@@ -65,7 +68,7 @@ daemon-status:
 
 # sampling profiler (samply). Pass-through args, e.g. `just profile -r -c`
 profile *ARGS: profile-build
-    samply record ./target/release-debug/yip {{ ARGS }}
+    samply record ./target/release-debug/yip "$@"
 
 # samply on the common dev path (picker -> clipboard)
 profile-pick: profile-build
