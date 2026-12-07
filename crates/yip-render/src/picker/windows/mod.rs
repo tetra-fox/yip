@@ -469,12 +469,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
   }
 }
 
-/// signed low word of a 32-bit-packed lparam value (GET_X_LPARAM)
+/// returns the signed low word of a 32-bit-packed lparam (GET_X_LPARAM)
 const fn loword_signed(v: isize) -> i32 {
   (v & 0xffff) as u16 as i16 as i32
 }
 
-/// signed high word (GET_Y_LPARAM / GET_WHEEL_DELTA_WPARAM)
+/// returns the signed high word (GET_Y_LPARAM / GET_WHEEL_DELTA_WPARAM)
 const fn hiword_signed(v: isize) -> i32 {
   ((v >> 16) & 0xffff) as u16 as i16 as i32
 }
@@ -505,7 +505,7 @@ fn current_modifiers() -> Modifiers {
   }
 }
 
-/// true if the virtual key's high-order bit is set (currently pressed)
+/// checks whether the virtual key is pressed (high-order bit set)
 fn key_down(vk: VIRTUAL_KEY) -> bool {
   // SAFETY: no preconditions, any virtual-key code is accepted
   (unsafe { GetKeyState(vk.0 as i32) } as u16 & 0x8000) != 0

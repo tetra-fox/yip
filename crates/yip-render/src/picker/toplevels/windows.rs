@@ -116,7 +116,7 @@ fn is_cloaked(hwnd: HWND) -> bool {
   hr.is_ok() && cloaked != 0
 }
 
-/// visible frame bounds (no drop shadow), falling back to the raw window rect
+/// returns the visible frame bounds (no drop shadow), else the raw window rect
 fn frame_bounds(hwnd: HWND) -> Option<RECT> {
   let mut rect = RECT::default();
   // SAFETY: rect is a valid RECT out-param, cbAttribute matches its size
