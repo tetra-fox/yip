@@ -1,11 +1,12 @@
-//! continuous dmabuf capture of an output or window for recording. one
-//! ext-image-copy-capture session stays alive for the whole recording
-//! (the session model is built for repeated frames). the compositor
-//! alternates between two gbm buffers, with a fresh frame proxy armed
-//! per capture. single-threaded sequencing makes the double buffer
-//! safe: the caller arms the other buffer only after consuming the
-//! ready one, so the compositor never writes a buffer the gpu is
-//! still sampling
+//! continuous dmabuf capture of an output or window
+//!
+//! the capture feeds recording. one ext-image-copy-capture session stays
+//! alive for the whole recording (the session model is built for repeated
+//! frames). the compositor alternates between two gbm buffers, with a fresh
+//! frame proxy armed per capture. single-threaded sequencing makes the
+//! double buffer safe: the caller arms the other buffer only after consuming
+//! the ready one, so the compositor never writes a buffer the gpu is still
+//! sampling
 //!
 //! this path has no shm fallback: a readback-decode-upload round trip
 //! per frame can't hold 4k60, so an ext-image-copy-capture compositor
@@ -43,24 +44,26 @@ use super::{
 /// recording loop doesn't
 pub const STREAM_BUFFERS: usize = 2;
 
-/// how long a stream waits for its first frame at open. a frame request
-/// makes the compositor render one, so this only bounds a stuck source or a
-/// switched-off output
+/// how long a stream waits for its first frame
+///
+/// applies at open. a frame request makes the compositor render one, so this
+/// only bounds a stuck source or a switched-off output
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// a live recording stream on one output or window
 ///
-/// exclusive-borrows the capturer: recording never captures anything else concurrently, and
-/// the borrow keeps the screenshot paths from clearing this session's
-/// state out from under it
+/// exclusive-borrows the capturer: recording never captures anything else
+/// concurrently, and the borrow keeps the screenshot paths from clearing
+/// this session's state out from under it
 pub struct OutputStream<'a> {
   cap: &'a mut WaylandCapturer,
   session_id: u32,
   source: ExtImageCaptureSourceV1,
   session: ExtImageCopyCaptureSessionV1,
   buffers: [wl_buffer::WlBuffer; STREAM_BUFFERS],
-  /// import descriptions for the two buffers, handed to the caller
-  /// once (the fds are consumed by the wgpu import)
+  /// import descriptions for the two buffers
+  ///
+  /// handed to the caller once (the fds are consumed by the wgpu import)
   handles: Option<[DmabufHandle; STREAM_BUFFERS]>,
   /// the in-flight frame proxy and which buffer it captures into
   armed: Option<(ExtImageCopyCaptureFrameV1, usize)>,
@@ -68,8 +71,9 @@ pub struct OutputStream<'a> {
   first_frame: usize,
   pub width: u32,
   pub height: u32,
-  /// the driver's modifiers per fourcc, matched against each constraint
-  /// batch the session sends
+  /// the driver's modifiers per fourcc
+  ///
+  /// matched against each constraint batch the session sends
   modifier_query: ModifierQuery<'a>,
 }
 
@@ -148,9 +152,10 @@ impl WaylandCapturer {
     }
   }
 
-  /// open a recording stream on `output`. negotiates the session's
-  /// dmabuf format against the driver's modifiers, allocates the
-  /// buffer pair, and leaves the stream ready to arm
+  /// opens a recording stream on `output`
+  ///
+  /// negotiates the session's dmabuf format against the driver's modifiers,
+  /// allocates the buffer pair, and leaves the stream ready to arm
   fn open_output_stream<'a>(
     &'a mut self,
     output: &OutputInfo,
@@ -169,12 +174,14 @@ impl WaylandCapturer {
     )
   }
 
+  /// opens a recording stream on a window by its ext identifier
+  ///
   /// like [`Self::open_output_stream`] for a window, via the ext
   /// foreign-toplevel source addressed by its ext-foreign-toplevel-list
   /// identifier. the session machinery past the source is identical.
   /// hyprland windows record only through this path.
-  /// hyprland-toplevel-export-v1 stays screenshot-only, and the ext
-  /// session model is what captures continuously
+  /// hyprland-toplevel-export-v1 stays screenshot-only, and the ext session
+  /// model is what captures continuously
   fn open_toplevel_stream<'a>(
     &'a mut self,
     identifier: &str,
@@ -205,8 +212,11 @@ impl WaylandCapturer {
     )
   }
 
-  /// shared body: create the session on a source, negotiate, allocate
-  /// the buffer pair, and capture a first frame for its transform
+  /// opens a stream on a source and captures a first frame
+  ///
+  /// the shared body of both openers: creates the session on a source,
+  /// negotiates, allocates the buffer pair, and captures a first frame for
+  /// its transform
   fn open_stream_from<'a>(
     &'a mut self,
     make_source: impl FnOnce(&ExtCapture, &QueueHandle<State>) -> Result<ExtImageCaptureSourceV1>,
@@ -267,8 +277,10 @@ impl WaylandCapturer {
     Ok(stream)
   }
 
-  /// wait for session `id` to finish its constraint batch, then resolve the
-  /// buffer layout the same way the one-shot dmabuf path does, minus its
+  /// resolves the buffer layout once session `id` finishes negotiating
+  ///
+  /// waits for session `id` to finish its constraint batch, then resolves
+  /// the buffer layout the same way the one-shot dmabuf path does, minus its
   /// multi-output and shm-fallback shapes
   fn negotiate(&mut self, id: u32, modifier_query: ModifierQuery<'_>) -> Result<Layout> {
     while {
@@ -300,8 +312,9 @@ impl WaylandCapturer {
   }
 }
 
-/// the buffers one constraint batch asks for, with the format matched
-/// against the driver's modifiers
+/// the buffers one constraint batch asks for
+///
+/// the format is matched against the driver's modifiers
 struct Layout {
   width: u32,
   height: u32,
@@ -310,9 +323,10 @@ struct Layout {
   modifiers: Vec<u64>,
 }
 
-/// allocate the double-buffer pair for `layout`: gbm dmabufs wrapped as
-/// wl_buffers, plus their import descriptions. shared by open and
-/// renegotiate
+/// allocates the double-buffer pair for `layout`
+///
+/// the pair is gbm dmabufs wrapped as wl_buffers, plus their import
+/// descriptions. shared by open and renegotiate
 fn allocate_pair(
   bindings: &super::Bindings,
   layout: &Layout,
@@ -341,7 +355,7 @@ fn allocate_pair(
   )
 }
 
-/// split the allocated pair into the import descriptions and the wl_buffers
+/// splits the allocated pair into the import descriptions and the wl_buffers
 fn split_pair(
   pairs: [(DmabufHandle, wl_buffer::WlBuffer); STREAM_BUFFERS],
 ) -> (
@@ -373,9 +387,11 @@ impl OutputStream<'_> {
     self.transform().screen_size((self.width, self.height))
   }
 
-  /// capture one frame, so [`Self::transform`] is the source's before the
-  /// caller sizes the encoder or maps a crop. the frame stays in
-  /// [`Self::first_frame`] for the recording to start from
+  /// captures one frame to learn the source's transform
+  ///
+  /// [`Self::transform`] is then the source's before the caller sizes the
+  /// encoder or maps a crop. the frame stays in [`Self::first_frame`] for
+  /// the recording to start from
   fn capture_first_frame(&mut self) -> Result<()> {
     let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
     loop {
@@ -395,8 +411,9 @@ impl OutputStream<'_> {
 
   /// the buffer holding the frame captured at open
   ///
-  /// ext-image-copy-capture only promises a prompt copy for a session's first frame, later ones may
-  /// wait for damage, so a static source has nothing else to start from
+  /// ext-image-copy-capture only promises a prompt copy for a session's
+  /// first frame, later ones may wait for damage, so a static source has
+  /// nothing else to start from
   pub const fn first_frame(&self) -> usize {
     self.first_frame
   }
