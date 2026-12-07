@@ -19,7 +19,7 @@ use super::{
 impl Bindings {
   /// open one image-copy-capture session against the ext toplevel
   /// source manager, keyed by [`TOPLEVEL_SESSION_ID`]. both the dmabuf
-  /// and shm drivers consume the result; each attempt opens a fresh
+  /// and shm drivers consume the result. each attempt opens a fresh
   /// session because the drive functions tear theirs down on every exit
   fn open_ext_toplevel_session(
     &self,
@@ -36,7 +36,9 @@ impl Bindings {
       ..
     }) = &self.output_path
     else {
-      anyhow::bail!("compositor does not advertise ext toplevel capture");
+      anyhow::bail!(
+        "compositor does not advertise ext-foreign-toplevel-image-capture-source-manager-v1"
+      );
     };
     let handle = state
       .toplevels
@@ -56,10 +58,8 @@ impl Bindings {
 }
 
 impl WaylandCapturer {
-  /// capture against `ext-foreign-toplevel-image-capture-source-manager-v1`.
-  /// toplevel sessions ride the same ext-image-copy-capture machinery as
-  /// outputs, so the dmabuf negotiation is entirely shared; any hiccup
-  /// falls through to a fresh shm session, mirroring the output path
+  /// capture against `ext-foreign-toplevel-image-capture-source-manager-v1`,
+  /// dmabuf first, then a fresh shm session like the output path
   pub(super) fn capture_ext_toplevel(
     &mut self,
     identifier: &str,

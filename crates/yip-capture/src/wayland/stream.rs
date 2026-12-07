@@ -192,10 +192,11 @@ impl WaylandCapturer {
       .ok_or_else(|| anyhow!("toplevel {identifier:?} is no longer mapped or was never seen"))?;
     self.open_stream_from(
       |ext, qh| {
-        let mgr = ext
-          .toplevel_source_mgr
-          .as_ref()
-          .ok_or_else(|| anyhow!("compositor does not advertise ext toplevel capture"))?;
+        let mgr = ext.toplevel_source_mgr.as_ref().ok_or_else(|| {
+          anyhow!(
+            "compositor does not advertise ext-foreign-toplevel-image-capture-source-manager-v1"
+          )
+        })?;
         Ok(mgr.create_source(&handle, qh, ()))
       },
       TOPLEVEL_SESSION_ID,
