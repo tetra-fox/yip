@@ -87,6 +87,8 @@
           pkgs.just
           pkgs.samply
           pkgs.hyperfine
+          # reads hyperfine's json export in bench.sh
+          pkgs.jq
         ];
 
         # the mingw compiler builds the x86_64-pc-windows-gnu check of `just check-windows`

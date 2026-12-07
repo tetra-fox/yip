@@ -117,26 +117,15 @@ avg_prof() {
     '
 }
 
-# runs hyperfine over `$1` and returns "MEAN ± STDDEV ms" pulled from
-# its "Time (mean ± σ)" line. handles both ms and s units (hyperfine
-# switches to seconds once the time goes past ~1s)
+# runs hyperfine over `$1` and returns "MEAN ± STDDEV ms" from its json
+# export. a single run has no stddev, which reads as 0
 measure() {
-    local cmd=$1
-    hyperfine --warmup "$WARMUP" --runs "$RUNS" -i "$cmd" 2>/dev/null \
-        | grep "Time (mean" \
-        | awk '{
-            sub(/\[.*$/, "")
-            mean = ""; stddev = ""
-            for (i = 1; i <= NF; i++) {
-                if ($i == "ms" || $i == "s") {
-                    if (mean == "") { mean = $(i-1); mean_u = $i }
-                    else            { stddev = $(i-1); stddev_u = $i }
-                }
-            }
-            mean_ms   = (mean_u   == "s" ? mean   * 1000 : mean)
-            stddev_ms = (stddev_u == "s" ? stddev * 1000 : stddev)
-            printf "%.1f ± %.1f ms\n", mean_ms, stddev_ms
-        }'
+    local cmd=$1 json mean stddev
+    json=$(mktemp)
+    hyperfine --warmup "$WARMUP" --runs "$RUNS" -i --export-json "$json" "$cmd" >/dev/null 2>&1
+    read -r mean stddev < <(jq -r '.results[0].summary.time_wall_clock | "\(.mean * 1000) \((.stddev // 0) * 1000)"' "$json")
+    rm -f "$json"
+    printf "%.1f ± %.1f ms\n" "$mean" "$stddev"
 }
 
 # accumulator for the summary table: keys are "row|tool"
