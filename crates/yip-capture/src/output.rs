@@ -137,14 +137,16 @@ impl OutputCapture {
     placements
       .iter()
       .map(|p| p.physical_per_logical().0)
-      .fold(1.0_f64, f64::max)
+      .reduce(f64::max)
+      .unwrap_or(1.0)
   }
 
   /// like [`Self::global_scale`] but derived from `OutputInfo`
   /// (wl_output.Mode dimensions), so callers can compute the scale
-  /// before capture. `None` if any output is missing mode info
+  /// before capture. `None` if any output is missing mode info, 1.0 for
+  /// an empty slice
   pub fn info_global_scale(infos: &[OutputInfo]) -> Option<f64> {
-    let mut max = 1.0_f64;
+    let mut max: Option<f64> = None;
     for i in infos {
       if i.physical_width == 0
         || i.physical_height == 0
@@ -154,11 +156,9 @@ impl OutputCapture {
         return None;
       }
       let s = i.physical_width as f64 / i.logical_width as f64;
-      if s > max {
-        max = s;
-      }
+      max = Some(max.map_or(s, |m| m.max(s)));
     }
-    Some(max)
+    Some(max.unwrap_or(1.0))
   }
 
   /// bounding box `(min_x, min_y, max_x, max_y)` over a slice of placements
@@ -239,6 +239,30 @@ mod tests {
       OutputCapture::for_test(1920, 0, 1920, 1080, 2.0),
     ];
     assert_eq!(OutputCapture::global_scale(&p), 2.0);
+  }
+
+  #[test]
+  fn global_scale_below_one_is_kept() {
+    let p = vec![
+      OutputCapture::for_test(0, 0, 3840, 2160, 0.5),
+      OutputCapture::for_test(3840, 0, 3840, 2160, 0.5),
+    ];
+    assert_eq!(OutputCapture::global_scale(&p), 0.5);
+  }
+
+  #[test]
+  fn info_global_scale_below_one_is_kept() {
+    let info = OutputInfo {
+      id: 0,
+      name: None,
+      logical_x: 0,
+      logical_y: 0,
+      logical_width: 3840,
+      logical_height: 2160,
+      physical_width: 1920,
+      physical_height: 1080,
+    };
+    assert_eq!(OutputCapture::info_global_scale(&[info]), Some(0.5));
   }
 
   #[test]
