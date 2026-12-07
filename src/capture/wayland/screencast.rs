@@ -1,10 +1,10 @@
 //! recording feeds on KWin, which has no ext-image-copy-capture-v1. KWin's
-//! private `zkde_screencast_unstable_v1` protocol casts an output into a
-//! PipeWire node, and the recorder reads the frames from that node. KWin 6.8
-//! and later expose the global to any unsandboxed client, and leave the
-//! asking process's own windows out of the cast.
+//! private `zkde_screencast_unstable_v1` protocol casts an output or a window
+//! into a PipeWire node, and the recorder reads the frames from that node.
+//! KWin 6.8 and later expose the global to any unsandboxed client, and leave
+//! the asking process's own windows out of an output cast.
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use wayland_client::Connection;
 use wayland_protocols_plasma::screencast::v1::client::{
   zkde_screencast_stream_unstable_v1::ZkdeScreencastStreamUnstableV1,
@@ -13,7 +13,7 @@ use wayland_protocols_plasma::screencast::v1::client::{
 
 use crate::capture::OutputInfo;
 
-use super::WaylandCapturer;
+use super::{OutputPath, WaylandCapturer};
 
 /// KWin's answer to a stream request, folded in by the Dispatch handler
 pub(in crate::capture) enum Reply {
@@ -22,38 +22,62 @@ pub(in crate::capture) enum Reply {
   Closed,
 }
 
-/// a live KWin cast of one output. dropping it closes the cast, which ends
-/// KWin's PipeWire stream
+/// what KWin casts
+pub(super) enum Cast<'a> {
+  Output(&'a OutputInfo),
+  /// a window by KWin's internal uuid
+  Window(&'a str),
+}
+
+/// a live KWin cast of one output or window. dropping it closes the cast,
+/// which ends KWin's PipeWire stream
 pub struct Screencast {
   stream: ZkdeScreencastStreamUnstableV1,
   conn: Connection,
-  /// the PipeWire node KWin streams the output into
+  /// the PipeWire node KWin streams into
   pub node: u32,
 }
 
 impl WaylandCapturer {
-  /// ask KWin to cast `output` and wait for the PipeWire node it streams into
+  /// ask KWin to cast `what` and wait for the PipeWire node it streams into
   pub(super) fn open_screencast(
     &mut self,
-    manager: &ZkdeScreencastUnstableV1,
-    output: &OutputInfo,
+    what: Cast<'_>,
     include_cursor: bool,
   ) -> Result<Screencast> {
-    let resolved = self.state.resolve(std::slice::from_ref(output))?;
-    let pointer = if include_cursor {
+    let OutputPath::Kwin { screencast, .. } = &self.bindings.output_path else {
+      bail!("this compositor offers ext-image-copy-capture, not KWin's screencast");
+    };
+    // a proxy is a refcounted handle. the clone lets the request go out while
+    // the reply wait borrows the capturer mutably
+    let manager: ZkdeScreencastUnstableV1 = screencast.clone().context(
+      "KWin doesn't expose zkde_screencast_unstable_v1 to yip; \
+       Plasma before 6.8 only lets apps allowlisted in a .desktop file record",
+    )?;
+    let pointer = u32::from(if include_cursor {
       Pointer::Embedded
     } else {
       Pointer::Hidden
-    };
+    });
     self.state.screencast = None;
-    let stream = manager.stream_output(&resolved[0].output, pointer.into(), &self.bindings.qh, ());
+    let (stream, name) = match what {
+      Cast::Output(output) => {
+        let resolved = self.state.resolve(std::slice::from_ref(output))?;
+        let stream = manager.stream_output(&resolved[0].output, pointer, &self.bindings.qh, ());
+        let name = output.name.as_deref().unwrap_or("the output").to_owned();
+        (stream, name)
+      }
+      Cast::Window(uuid) => {
+        let stream = manager.stream_window(uuid.to_owned(), pointer, &self.bindings.qh, ());
+        (stream, format!("window {uuid}"))
+      }
+    };
     let reply = loop {
       if let Some(reply) = self.state.screencast.take() {
         break reply;
       }
       self.event_queue.blocking_dispatch(&mut self.state)?;
     };
-    let name = output.name.as_deref().unwrap_or("the output");
     let error = match reply {
       Reply::Created(node) => {
         return Ok(Screencast {

@@ -47,7 +47,7 @@ mod dmabuf;
 mod hyprland;
 pub(crate) mod kwin;
 #[cfg(feature = "rec")]
-mod screencast;
+pub mod screencast;
 mod setup;
 mod shm;
 #[cfg(feature = "rec")]

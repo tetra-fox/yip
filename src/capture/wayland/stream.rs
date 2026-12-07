@@ -11,8 +11,9 @@
 //! per frame can't hold 4k60, so a compositor that can't do dmabuf
 //! can't record. the error says so instead of degrading.
 //!
-//! [`WaylandCapturer::open_output_feed`] is where an output recording
-//! picks this session or KWin's screencast (`screencast.rs`)
+//! [`WaylandCapturer::open_output_feed`] and
+//! [`WaylandCapturer::open_window_feed`] are where a recording picks this
+//! session or KWin's screencast (`screencast.rs`)
 
 use std::os::fd::AsFd;
 use std::time::Instant;
@@ -28,9 +29,9 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
 
 use crate::capture::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
-use crate::capture::{ModifierQuery, OutputInfo};
+use crate::capture::{ModifierQuery, OutputInfo, WindowHandle};
 
-use super::screencast::Screencast;
+use super::screencast::{Cast, Screencast};
 use super::{
   ExtCapture, OutputPath, SessionState, State, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts,
 };
@@ -76,12 +77,12 @@ pub enum WaitOutcome {
   Resized,
 }
 
-/// a live feed of one output for recording, by whichever route the
-/// compositor offers
+/// a live feed of one output or window for recording, by whichever route
+/// the compositor offers
 // one value per recording, moved a few times before it settles, so the
 // size gap costs nothing worth a box
 #[allow(clippy::large_enum_variant)]
-pub enum OutputFeed<'a> {
+pub enum Feed<'a> {
   /// an ext-image-copy-capture session pumped through this connection
   Ext(OutputStream<'a>),
   /// KWin's cast into a PipeWire node, which the recorder reads directly
@@ -90,38 +91,47 @@ pub enum OutputFeed<'a> {
 
 impl WaylandCapturer {
   /// open a recording feed on `output`, the one place that picks the
-  /// ext session or KWin's screencast
+  /// ext session or KWin's screencast for an output
   pub fn open_output_feed(
     &mut self,
     output: &OutputInfo,
     modifier_query: ModifierQuery<'_>,
     include_cursor: bool,
-  ) -> Result<OutputFeed<'_>> {
+  ) -> Result<Feed<'_>> {
     match &self.bindings.output_path {
-      OutputPath::Ext(_) => Ok(OutputFeed::Ext(self.open_output_stream(
+      OutputPath::Ext(_) => Ok(Feed::Ext(self.open_output_stream(
         output,
         modifier_query,
         include_cursor,
       )?)),
-      OutputPath::Kwin {
-        screencast: Some(manager),
-        ..
-      } => {
-        // a proxy is a refcounted handle. the clone lets the request go
-        // out while the reply wait borrows the capturer mutably
-        let manager = manager.clone();
-        Ok(OutputFeed::Pipewire(self.open_screencast(
-          &manager,
-          output,
+      OutputPath::Kwin { .. } => Ok(Feed::Pipewire(
+        self.open_screencast(Cast::Output(output), include_cursor)?,
+      )),
+    }
+  }
+
+  /// open a recording feed on the window `handle` names, by the route its
+  /// compositor keys that handle to
+  pub fn open_window_feed(
+    &mut self,
+    handle: &WindowHandle,
+    modifier_query: ModifierQuery<'_>,
+    include_cursor: bool,
+  ) -> Result<Feed<'_>> {
+    match handle {
+      WindowHandle::Hyprland { identifier, .. } => {
+        let identifier = identifier.as_deref().context(
+          "this window matched no ext-foreign-toplevel-list entry, which recording a hyprland window needs",
+        )?;
+        Ok(Feed::Ext(self.open_toplevel_stream(
+          identifier,
+          modifier_query,
           include_cursor,
         )?))
       }
-      OutputPath::Kwin {
-        screencast: None, ..
-      } => bail!(
-        "KWin doesn't expose zkde_screencast_unstable_v1 to yip; \
-         Plasma before 6.8 only lets apps allowlisted in a .desktop file record"
-      ),
+      WindowHandle::Kwin { uuid } => Ok(Feed::Pipewire(
+        self.open_screencast(Cast::Window(uuid), include_cursor)?,
+      )),
     }
   }
 
@@ -152,7 +162,7 @@ impl WaylandCapturer {
   /// windows only get the ext path (the session model is what makes
   /// continuous capture work); hyprland-toplevel-export stays
   /// screenshot-only
-  pub fn open_toplevel_stream(
+  fn open_toplevel_stream(
     &mut self,
     identifier: &str,
     modifier_query: ModifierQuery<'_>,
