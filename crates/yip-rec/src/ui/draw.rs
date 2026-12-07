@@ -47,8 +47,7 @@ pub(super) fn redraw(state: &mut UiState, phase: u8) -> bool {
 fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   let geom = state.geom.as_ref().expect("geometry is built");
   let ratio = geom.ratio;
-  let out = &state.spec.outputs[state.current_output];
-  let (bw, bh) = geom.buffer_size(out);
+  let (bw, bh) = geom.buffer_size;
   let stride = bw * 4;
 
   // redraw in place when the server has released the attached buffer,

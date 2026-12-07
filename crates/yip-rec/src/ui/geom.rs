@@ -72,6 +72,8 @@ pub(super) struct Geom {
   pub(super) scale: f64,
   /// wl_surface buffer scale: 1 with a viewport, else the integer scale
   pub(super) buffer_scale: u32,
+  /// buffer size in buffer px
+  pub(super) buffer_size: (i32, i32),
   /// buffer px per physical px: 1.0 with a viewport, else at least 1.0
   pub(super) ratio: f64,
   /// ring line thickness
@@ -101,10 +103,13 @@ pub(super) fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exa
   };
   // a viewport maps a native-resolution buffer onto the surface. without
   // one the buffer is the logical size at the integer scale
-  let buffer_w = if exact {
-    out.physical_width
+  let (buffer_w, buffer_h) = if exact {
+    (out.physical_width, out.physical_height)
   } else {
-    logical.0.max(1) * buffer_scale
+    (
+      logical.0.max(1) * buffer_scale,
+      logical.1.max(1) * buffer_scale,
+    )
   };
   let ratio = f64::from(buffer_w) / f64::from(out.physical_width);
   let border = to_phys(1.0, scale);
@@ -112,6 +117,7 @@ pub(super) fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exa
   let mut geom = Geom {
     scale,
     buffer_scale,
+    buffer_size: (buffer_w as i32, buffer_h as i32),
     ratio,
     border,
     gap: if exact { 0 } else { border },
@@ -155,14 +161,6 @@ fn to_phys(logical: f64, scale: f64) -> u32 {
 impl Geom {
   pub(super) fn px(&self, logical: f64) -> u32 {
     to_phys(logical, self.scale)
-  }
-
-  /// returns the size of a buffer covering `out`, in buffer px
-  pub(super) fn buffer_size(&self, out: &OutputInfo) -> (i32, i32) {
-    (
-      (f64::from(out.physical_width) * self.ratio).round() as i32,
-      (f64::from(out.physical_height) * self.ratio).round() as i32,
-    )
   }
 
   /// returns the ring's four strips around `target`, corners included
@@ -298,11 +296,22 @@ mod tests {
   #[test]
   fn buffer_is_native_with_a_viewport_and_integer_scaled_without() {
     let spec = window_spec(Rect::ZERO);
-    let out = &spec.outputs[0];
     let exact = build_geom(&spec, 0, (2560, 1440), true);
-    assert_eq!(exact.buffer_size(out), (3840, 2160));
+    assert_eq!(exact.buffer_size, (3840, 2160));
     let fallback = build_geom(&spec, 0, (2560, 1440), false);
-    assert_eq!(fallback.buffer_size(out), (5120, 2880));
+    assert_eq!(fallback.buffer_size, (5120, 2880));
+  }
+
+  #[test]
+  fn fallback_buffer_scales_each_logical_side() {
+    // 1504x1003 logical is not the output's aspect ratio. the buffer must be
+    // exactly the logical size times the buffer scale or the commit is invalid
+    let mut spec = window_spec(Rect::ZERO);
+    spec.outputs[0].physical_width = 2256;
+    spec.outputs[0].physical_height = 1504;
+    let geom = build_geom(&spec, 0, (1504, 1003), false);
+    assert_eq!(geom.buffer_scale, 2);
+    assert_eq!(geom.buffer_size, (3008, 2006));
   }
 
   #[test]
