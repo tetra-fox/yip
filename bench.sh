@@ -118,11 +118,13 @@ avg_prof() {
 }
 
 # runs hyperfine over `$1` and returns "MEAN ± STDDEV ms" from its json
-# export. a single run has no stddev, which reads as 0
+# export. a single run has no stddev, which reads as 0. the commands carry
+# quoting and redirects, so they need a shell, which hyperfine 2 no
+# longer uses by default
 measure() {
     local cmd=$1 json mean stddev
     json=$(mktemp)
-    hyperfine --warmup "$WARMUP" --runs "$RUNS" -i --export-json "$json" "$cmd" >/dev/null 2>&1
+    hyperfine --shell=default --warmup "$WARMUP" --runs "$RUNS" -i --export-json "$json" "$cmd" >/dev/null 2>&1
     read -r mean stddev < <(jq -r '.results[0].summary.time_wall_clock | "\(.mean * 1000) \((.stddev // 0) * 1000)"' "$json")
     rm -f "$json"
     printf "%.1f ± %.1f ms\n" "$mean" "$stddev"
