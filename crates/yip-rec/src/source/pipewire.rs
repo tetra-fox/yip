@@ -45,8 +45,9 @@ use yip_capture::{BufferTransform, DmabufHandle, FOURCC_PREFERENCE};
 use yip_render::frames::FrameConverter;
 use yip_render::gpu::Prewarmed;
 
-/// SPA's name for each DRM fourcc. SPA names bytes in memory order, DRM names
-/// little-endian words
+/// SPA's name for each DRM fourcc
+///
+/// SPA names bytes in memory order, DRM names little-endian words
 const SPA_FORMATS: [(u32, VideoFormat); 4] = [
   (DrmFourcc::Argb8888 as u32, VideoFormat::BGRA),
   (DrmFourcc::Xrgb8888 as u32, VideoFormat::BGRx),
@@ -54,8 +55,9 @@ const SPA_FORMATS: [(u32, VideoFormat); 4] = [
   (DrmFourcc::Xbgr8888 as u32, VideoFormat::RGBx),
 ];
 
-/// how long the producer gets to settle on a format before the recording
-/// gives up instead of waiting forever on a stalled negotiation
+/// how long the producer gets to settle on a format
+///
+/// past this the recording gives up on a stalled negotiation
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// the format the producer fixated: one fourcc, one modifier, one size
@@ -67,17 +69,21 @@ struct Negotiated {
   height: u32,
 }
 
-/// state the stream callbacks and the source share. a C-callback listener and
-/// its owner on one thread, which is what `Rc<RefCell>` is for here. the
-/// callbacks only run inside `Loop::iterate`, which is never called with a
-/// borrow held
+/// state the stream callbacks and the source share
+///
+/// a C-callback listener and its owner on one thread, which is what
+/// `Rc<RefCell>` is for here. the callbacks only run inside `Loop::iterate`,
+/// which is never called with a borrow held
 #[derive(Default)]
 struct Shared {
-  /// the newest fixated format. its size moves when the producer
-  /// renegotiates
+  /// the newest fixated format
+  ///
+  /// its size moves when the producer renegotiates
   format: Option<Negotiated>,
-  /// set by [`PipewireFrameSource::start`], with the source size it was
-  /// built for. frames from before that are handed straight back
+  /// the converter and the source size it was built for
+  ///
+  /// set by [`PipewireFrameSource::start`]. frames from before that are
+  /// handed straight back
   conv: Option<(FrameConverter, (u32, u32))>,
   /// a frame landed in `conv.rgba` since the last `next_frame`
   fresh: bool,
@@ -100,9 +106,10 @@ pub(crate) struct PipewireFrameSource<'w> {
   shared: Rc<RefCell<Shared>>,
   /// rebuilds the converter when the size changes
   warmed: &'w Prewarmed,
-  /// the newest frame, swapped out of the converter after each convert. it
-  /// stays the last frame across a converter rebuild, so a resize shows no
-  /// black frames
+  /// the newest frame, swapped out of the converter after each convert
+  ///
+  /// it stays the last frame across a converter rebuild, so a resize shows
+  /// no black frames
   rgba: Vec<u8>,
   /// the size at connect, which the first converter is built for
   pub width: u32,
@@ -305,8 +312,10 @@ impl PipewireFrameSource<'_> {
   }
 }
 
-/// one EnumFormat per importable fourcc the driver has modifiers for, in
-/// preference order, each with every modifier left for the producer to pick
+/// builds one EnumFormat per importable fourcc, in preference order
+///
+/// only fourccs the driver has modifiers for, each with every modifier left
+/// for the producer to pick
 fn format_pods(modifier_query: ModifierQuery<'_>, fps: u32) -> Result<Vec<Vec<u8>>> {
   let max_rate = Fraction { num: fps, denom: 1 };
   let mut pods = Vec::new();
@@ -387,9 +396,10 @@ fn serialize(object: Object) -> Result<Vec<u8>> {
   )
 }
 
-/// the producer announced a format. an unfixated modifier list waits for the
-/// producer's pick, a fixated one is taken and answered with dmabuf-only
-/// buffers
+/// handles a format the producer announced
+///
+/// an unfixated modifier list waits for the producer's pick. a fixated one is
+/// taken and answered with dmabuf-only buffers
 fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod) -> Result<()> {
   let object = param
     .as_object()
