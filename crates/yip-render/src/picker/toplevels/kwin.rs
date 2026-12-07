@@ -173,13 +173,15 @@ struct Desktop {
   id: String,
   active: bool,
   done: bool,
-  /// removed before or after its `done`. kwin drops a get_virtual_desktop for
-  /// an id it no longer has, so that proxy never gets `done`
+  /// whether KWin removed this desktop, before or after its `done`
+  ///
+  /// KWin drops a `get_virtual_desktop` for an id it no longer has, so that
+  /// proxy never gets `done`
   removed: bool,
 }
 
 impl Desktop {
-  /// tells whether kwin has nothing more to send at bind
+  /// tells whether KWin has nothing more to send at bind
   const fn settled(&self) -> bool {
     self.done || self.removed
   }
