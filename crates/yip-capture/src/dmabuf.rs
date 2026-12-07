@@ -109,9 +109,11 @@ impl Allocator {
 
   /// allocates a dmabuf restricted to the given modifiers
   ///
-  /// the dmabuf has the given size + format. `modifiers` is the caller's
-  /// intersection of compositor-advertised and driver-supported modifiers.
-  /// the caller checks `bo.modifier()` to learn which gbm/driver picked
+  /// the dmabuf has the given size + format. an ext capture passes
+  /// [`pick_dmabuf_format`]'s list, which is LINEAR alone when the offer
+  /// holds INVALID and shares no explicit modifier with the driver. a hyprland
+  /// export, which offers no modifier list, passes the driver's own. the
+  /// caller checks `bo.modifier()` to learn which gbm/driver picked
   pub(crate) fn allocate(
     &self,
     width: u32,
@@ -221,15 +223,17 @@ pub const FOURCC_PREFERENCE: [u32; 4] = [
   DrmFourcc::Xbgr8888 as u32,
 ];
 
-/// picks a `(fourcc, modifier-intersection)` pair from the compositor's offer
+/// picks a fourcc and the modifiers gbm may allocate it with
 ///
 /// `driver_supported` is the driver's per-format supported-modifier table.
-/// the intersection is the list passed to gbm, which picks one when
-/// allocating
+/// fourccs go in [`FOURCC_PREFERENCE`] order, and the first one with a usable
+/// list wins. gbm picks one modifier from the list when allocating
 ///
-/// fourccs go in [`FOURCC_PREFERENCE`] order. INVALID is dropped: it is a
-/// wildcard and can't go through the explicit-modifier import. LINEAR is an
-/// explicit modifier like any other and stays eligible
+/// the list is normally the explicit modifiers both the compositor and the
+/// driver support. INVALID is dropped from it: it is a wildcard and can't go
+/// through the explicit-modifier import. when the offer holds INVALID and no
+/// explicit modifier is shared, the list is LINEAR alone if the driver
+/// supports it, even though the compositor never offered LINEAR
 pub(crate) fn pick_dmabuf_format(
   compositor_offered: &[(u32, Vec<u64>)],
   driver_supported: &dyn Fn(u32) -> Vec<u64>,
@@ -253,13 +257,12 @@ pub(crate) fn pick_dmabuf_format(
       driver_mods = drv.len(),
       "no explicit modifier overlap for fourcc",
     );
-    // compositor said INVALID and the driver supports LINEAR: try
-    // LINEAR. some compositor/driver combos write LINEAR for INVALID
+    // some compositor/driver combos write LINEAR for INVALID
     let linear = u64::from(DrmModifier::Linear);
     if comp_mods.iter().any(|m| DrmModifier::Invalid == *m) && drv.contains(&linear) {
       tracing::debug!(
         fourcc = format_args!("{fourcc:#x}"),
-        "compositor offers only implicit modifiers, trying linear",
+        "no shared explicit modifier, trying linear for the implicit one",
       );
       return Some((*fourcc, vec![linear]));
     }
