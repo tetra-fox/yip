@@ -43,7 +43,7 @@ pub struct RecCli {
   #[arg(short, long)]
   pub output: PathBuf,
 
-  /// record the monitor you're on at launch, skipping the picker
+  /// record the active monitor at launch, skipping the picker
   ///
   /// on hyprland, the monitor under the cursor. on KDE, the monitor KWin
   /// considers active, which is where the pointer last moved or a window
@@ -109,7 +109,7 @@ pub struct RecCli {
   #[arg(long, default_value_t = 3)]
   pub countdown: u32,
 
-  /// record desktop audio (what you hear) into an AAC track
+  /// record desktop audio into an AAC track
   ///
   /// captures the default output's monitor, not the microphone.
   /// failing to reach the audio graph is an error, never a silently

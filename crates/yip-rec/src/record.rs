@@ -56,8 +56,8 @@ enum Area {
 fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<ResolvedTarget> {
   let active_output = || -> Result<OutputInfo> {
     let desk = crate::compositor::detect().context(
-      "--fullscreen asks the compositor which monitor you're on, which this \
-       compositor doesn't say; pick the monitor with -d",
+      "--fullscreen needs the compositor to report the active monitor, and \
+       this compositor doesn't. pick the monitor with -d",
     )?;
     desk.active_output(outputs).cloned()
   };
