@@ -157,7 +157,7 @@ impl WaylandCapturer {
     Ok(())
   }
 
-  /// shm driver for the hyprland path
+  /// captures the Hyprland window at `handle` over shm
   fn hyprland_toplevel_shm(&mut self, handle: u32, include_cursor: bool) -> Result<Picture> {
     use std::os::fd::AsFd;
 

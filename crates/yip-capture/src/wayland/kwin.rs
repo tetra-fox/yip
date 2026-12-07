@@ -221,7 +221,7 @@ impl RawFrame {
     })
   }
 
-  /// read the whole frame off `pipe` and convert it to RGBA
+  /// reads the whole frame off `pipe` and converts it to RGBA
   fn read(&self, mut pipe: PipeReader) -> Result<Picture> {
     let mut data = vec![0u8; self.len];
     pipe.read_exact(&mut data).context("reading the pipe")?;

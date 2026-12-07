@@ -42,7 +42,7 @@ pub struct Screencast {
 }
 
 impl WaylandCapturer {
-  /// ask KWin to cast `what` and wait for the PipeWire node it streams into
+  /// asks KWin to cast `what` and waits for the PipeWire node it streams into
   pub(super) fn open_screencast(
     &mut self,
     what: Cast<'_>,
