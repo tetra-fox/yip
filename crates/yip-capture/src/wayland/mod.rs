@@ -278,9 +278,7 @@ pub(super) struct WaylandOutput {
   pub(super) physical_width: i32,
   pub(super) physical_height: i32,
   pub(super) output: wl_output::WlOutput,
-  /// held to keep the xdg_output proxy alive; events flow into
-  /// `logical_*` via Dispatch
-  #[allow(dead_code)]
+  /// held so an unplug can destroy it. its events flow into `logical_*`
   xdg_output: ZxdgOutputV1,
   done: bool,
 }

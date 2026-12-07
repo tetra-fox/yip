@@ -65,7 +65,14 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
       wl_registry::Event::GlobalRemove { name } => {
         // monitor unplugged. the lookup is keyed by name, so an
         // unrelated global's removal is a no-op
-        state.outputs.remove(&name);
+        if let Some(output) = state.outputs.remove(&name) {
+          output.xdg_output.destroy();
+          // wl_output has no destructor before v3, so the server keeps
+          // the object until disconnect
+          if output.output.version() >= 3 {
+            output.output.release();
+          }
+        }
       }
       _ => {}
     }
