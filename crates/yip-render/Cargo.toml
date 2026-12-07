@@ -40,7 +40,7 @@ wayland-protocols.workspace = true
 wayland-protocols-wlr.workspace = true
 wayland-protocols-plasma.workspace = true
 smithay-client-toolkit.workspace = true
-# kwin's window list for the picker
+# the current plasma activity, which filters the picker's kwin window list
 zbus.workspace = true
 
 [target.'cfg(windows)'.dependencies]
