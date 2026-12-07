@@ -19,8 +19,8 @@ use windows::core::BOOL;
 use super::{WindowRect, WindowSource};
 use yip_capture::WindowHandle;
 
-pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
-  Some(Box::new(Win32Windows))
+pub(super) fn detect() -> Box<dyn WindowSource> {
+  Box::new(Win32Windows)
 }
 
 struct Win32Windows;

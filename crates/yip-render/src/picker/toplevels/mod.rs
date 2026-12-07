@@ -47,25 +47,24 @@ pub(crate) trait WindowSource {
 }
 
 /// `None` when no compositor backend matches the env, leaving window-mode
-/// on the per-monitor fallback. each backend's `detect()` sniffs its own
-/// env var or socket
+/// on the per-monitor fallback. each linux backend's `detect()` sniffs its
+/// own env var or socket. win32 always has a source
+#[cfg_attr(
+  target_os = "windows",
+  expect(
+    clippy::unnecessary_wraps,
+    reason = "the linux backends can find no compositor"
+  )
+)]
 pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
   #[cfg(target_os = "linux")]
   {
-    if let Some(src) = hyprland::detect() {
-      return Some(src);
-    }
-    if let Some(src) = kwin::detect() {
-      return Some(src);
-    }
+    hyprland::detect().or_else(kwin::detect)
   }
   #[cfg(target_os = "windows")]
   {
-    if let Some(src) = windows::detect() {
-      return Some(src);
-    }
+    Some(windows::detect())
   }
-  None
 }
 
 /// associate hyprctl-style rects with wayland identifiers in two passes.
