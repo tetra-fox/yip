@@ -1,62 +1,13 @@
-name: CI
+name: ci
 
 on:
-  pull_request:
   push:
     branches: [main]
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  pull_request:
 
 permissions:
   contents: read
-  actions: write
-
-env:
-  CARGO_TERM_COLOR: always
-
-# all jobs build inside `nix develop` so system deps (libjxl, wayland, etc)
-# and the rust toolchain come from the same flake the dev shell uses.
-# avoids drift between dev and CI, and dodges the apt libjxl 0.7 vs
-# jpegxl-sys >= 0.11.1 version gap on ubuntu-latest.
 
 jobs:
-  fmt:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-nix
-        with:
-          cache-prefix: fmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - run: nix develop --command just fmt-check
-
-  clippy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-nix
-        with:
-          cache-prefix: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - run: nix develop --command just clippy
-
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-nix
-        with:
-          cache-prefix: test
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - run: nix develop --command just test
+  ci:
+    uses: tetra-fox/ci/.github/workflows/check.yml@main

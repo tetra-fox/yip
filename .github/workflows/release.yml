@@ -1,28 +1,60 @@
-name: Release
+# a v* tag makes a draft release with the linux binaries, to be published by hand. run by hand it
+# only builds them and keeps them as the run's artifacts. linux only: windows has no ffmpeg
+# toolchain here and no audio capture yet, see src/rec/audio/mod.rs
+name: release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  # calls build.yml as a reusable workflow, so the build matrix lives in one
-  # place. it runs as part of this run, so its uploaded artifacts are here for
-  # the release job to download.
-  build:
-    uses: ./.github/workflows/build.yml
+  check:
+    if: github.event_name == 'push'
+    uses: tetra-fox/ci/.github/workflows/release-check.yml@main
+    with:
+      timeout-minutes: 60
+
+  # the flake's package: ffmpeg linked in statically and the ELF interpreter reset, so it runs off
+  # the nix store. each runner builds its own arch natively
+  binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            artifact: yip-linux-amd64
+          - runner: ubuntu-24.04-arm
+            artifact: yip-linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: tetra-fox/ci/setup-nix@main
+      # the static ffmpeg is built from source, which cache.nixos.org does not have
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', '**/*.nix', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+      - run: nix build .#yip -L
+      - run: install -m755 result/bin/yip ${{ matrix.artifact }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
 
   release:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          generate_release_notes: true
-          files: yip-*
+    if: github.event_name == 'push'
+    needs: [check, binaries]
+    uses: tetra-fox/ci/.github/workflows/draft-release.yml@main
+    permissions:
+      contents: write
+    with:
+      artifacts: yip-*
+      files: yip-*
