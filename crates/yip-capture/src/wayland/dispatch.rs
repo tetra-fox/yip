@@ -141,8 +141,9 @@ delegate_noop!(State: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
 delegate_noop!(State: ignore HyprlandToplevelExportManagerV1);
 delegate_noop!(State: ignore ZxdgOutputManagerV1);
 delegate_noop!(State: ignore ZkdeScreencastUnstableV1);
-// linux-dmabuf-v1's per-device Format/Modifier events are ignored. we
-// use the per-session DmabufFormat events instead
+// linux-dmabuf-v1's per-device Format/Modifier events (deprecated since
+// v4) are ignored. we use the per-session DmabufFormat/DmabufDevice events
+// instead
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);
 
 impl Dispatch<ZwpLinuxBufferParamsV1, ()> for State {

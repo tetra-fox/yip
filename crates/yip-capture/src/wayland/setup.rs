@@ -1,7 +1,7 @@
 //! Wayland connection bootstrap: bind the compositor globals the capturer
 //! needs and roundtrip until every wl_output has reported its xdg-output
 //! logical layout. [`super::WaylandCapturer::new`] calls [`setup`] once at
-//! connect; hot-plugged outputs are bound later by the wl_registry Dispatch
+//! connect. hot-plugged outputs are bound later by the wl_registry Dispatch
 //! handler in `dispatch.rs`
 
 use anyhow::{Context, Result, bail};
@@ -37,10 +37,8 @@ pub(super) fn setup(
   let shm: wl_shm::WlShm = globals
     .bind(&qh, 1..=1, ())
     .context("compositor does not expose wl_shm")?;
-  // v3 gives `add(fd, plane, offset, stride, mod_hi, mod_lo)`. the
-  // per-device format/modifier events (deprecated since v4) go unused;
-  // we read the per-session DmabufFormat/DmabufDevice events instead.
-  // optional: missing dmabuf-v1 means the shm path
+  // v3 gives `add(fd, plane, offset, stride, mod_hi, mod_lo)`. optional:
+  // missing dmabuf-v1 means the shm path
   let linux_dmabuf: Option<ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=4, ()).ok();
   let xdg_output_mgr: ZxdgOutputManagerV1 = globals.bind(&qh, 1..=3, ()).context(
     "compositor does not expose xdg-output-unstable-v1 (needed for accurate \
