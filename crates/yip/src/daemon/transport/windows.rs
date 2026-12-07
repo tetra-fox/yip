@@ -285,8 +285,8 @@ pub(crate) fn connect() -> io::Result<Stream> {
 pub(crate) fn listen() -> Result<Listener> {
   let name = pipe_name_wide().context("naming the daemon pipe")?;
   let security = UserOnlySecurity::new().context("building the daemon pipe's DACL")?;
-  let handle =
-    create_instance(&name, &security, true).context("create named pipe (already running?)")?;
+  let handle = create_instance(&name, &security, true)
+    .context("creating the daemon pipe (is a daemon already running?)")?;
   Ok(Listener {
     name,
     security,
