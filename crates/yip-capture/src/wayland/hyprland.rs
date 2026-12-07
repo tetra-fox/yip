@@ -231,18 +231,16 @@ impl WaylandCapturer {
                      (window may have closed since picker enumeration)"
         );
       }
-      let (format, width, height, stride) = {
+      let (format, width, height, stride, pool_size) = {
         let s = self.state.hypr_session.as_ref().unwrap();
         let format = s.format.ok_or_else(|| {
           anyhow::anyhow!("compositor advertised no wl_shm format for hyprland toplevel export")
         })?;
-        if s.width == 0 || s.height == 0 {
-          anyhow::bail!("compositor advertised zero-sized buffer for hyprland export");
-        }
-        (format, s.width, s.height, s.stride)
+        let pool_size = shm_pool_size(s.width, s.height, s.stride)?;
+        (format, s.width, s.height, s.stride, pool_size)
       };
       // phase 2: allocate matching shm buffer + request copy
-      let size = (stride as usize) * (height as usize);
+      let size = pool_size as usize;
       let fd = shm::create_memfd(&format!("{}-hypr-frame", crate::NAME), size)?;
       // SAFETY: `fd` is a freshly-created memfd we own; nothing else
       // maps or writes to it. the resulting MmapMut lives until we
@@ -251,7 +249,7 @@ impl WaylandCapturer {
       let pool = self
         .bindings
         .shm
-        .create_pool(fd.as_fd(), size as i32, &self.bindings.qh, ());
+        .create_pool(fd.as_fd(), pool_size, &self.bindings.qh, ());
       let buffer = pool.create_buffer(
         0,
         width as i32,
@@ -294,6 +292,23 @@ impl WaylandCapturer {
   }
 }
 
+/// the byte size of the shm pool for the layout the compositor announced,
+/// checked before anything is sized from it. decode reads `width * 4` bytes
+/// from each stride-spaced row, and `wl_shm.create_pool` takes an i32
+fn shm_pool_size(width: u32, height: u32, stride: u32) -> Result<i32> {
+  if width == 0 || height == 0 {
+    anyhow::bail!("compositor advertised a {width}x{height} buffer for hyprland export");
+  }
+  if u64::from(stride) < u64::from(width) * 4 {
+    anyhow::bail!(
+      "compositor advertised stride {stride} for hyprland export, too short for {width} pixels of 4 bytes"
+    );
+  }
+  i32::try_from(u64::from(stride) * u64::from(height)).with_context(|| {
+    format!("hyprland export's {stride}x{height} buffer is too large for a wl_shm pool")
+  })
+}
+
 /// parse a hyprctl `address` string (hex, optional `0x` prefix) and
 /// truncate to the low 32 bits `hyprland-toplevel-export-v1` uses: Hyprland
 /// casts its CWindow pointer to `uint32_t` and the protocol's `uint` arg
@@ -303,4 +318,24 @@ pub(super) fn parse_hyprland_address(s: &str) -> Result<u32> {
   let full =
     u64::from_str_radix(trimmed, 16).with_context(|| format!("not a hex integer: {s:?}"))?;
   Ok(full as u32)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::shm_pool_size;
+
+  #[test]
+  fn shm_pool_size_rejects_layouts_decode_cant_read() {
+    assert!(shm_pool_size(100, 10, 4).is_err());
+    assert!(shm_pool_size(0, 10, 400).is_err());
+    assert!(shm_pool_size(100, 0, 400).is_err());
+    // fits u64 but not the i32 create_pool takes
+    assert!(shm_pool_size(1 << 20, 1 << 12, 4 << 20).is_err());
+  }
+
+  #[test]
+  fn shm_pool_size_accepts_padded_rows() {
+    assert_eq!(shm_pool_size(100, 10, 400).unwrap(), 4000);
+    assert_eq!(shm_pool_size(100, 10, 512).unwrap(), 5120);
+  }
 }
