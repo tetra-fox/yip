@@ -187,13 +187,15 @@ pub(crate) fn spawn(spec: UiSpec) -> UiHandle {
 }
 
 // ui element sizes in logical units so apparent size holds across
-// display densities; scaled to physical once at geometry build
+// display densities. `Geom::px` scales them to physical
 const PANEL_W: f64 = 148.0;
 const PANEL_H: f64 = 32.0;
 /// gap between the ring and the panel
 const PANEL_GAP: f64 = 6.0;
 const TEXT_AREA_W: f64 = 88.0;
+/// (x, y, w, h) of the stop button inside the panel
 const STOP_RECT: (f64, f64, f64, f64) = (88.0, 4.0, 26.0, 24.0);
+/// (x, y, w, h) of the abort button inside the panel
 const ABORT_RECT: (f64, f64, f64, f64) = (118.0, 4.0, 26.0, 24.0);
 const OVERLAY_W: f64 = 260.0;
 const OVERLAY_H: f64 = 104.0;
@@ -208,9 +210,10 @@ const COLOR_TEXT: u32 = 0xFFF2_F2F2;
 const COLOR_GRAY: u32 = 0xFF6A_6A6A;
 const COLOR_RED: u32 = 0xFFE0_5050;
 
-/// a rectangle in physical pixels, possibly poking past the output
-/// (drawing clips; windows can hang off any screen edge, so the origin
-/// must stay signed)
+/// a rectangle in physical pixels, possibly past the output's edges
+///
+/// the origin is signed since windows can hang off any screen edge.
+/// drawing clips
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rect {
   pub x: i32,
@@ -235,25 +238,26 @@ impl Rect {
   }
 }
 
-/// chrome geometry, all physical pixels, computed once after the
-/// surface's first configure reports the logical size (needed for the
-/// physical-per-logical ratio that sizes ui elements)
+/// chrome geometry in physical pixels
+///
+/// built on each configure of the surface, whose logical size gives the
+/// physical-per-logical ratio that sizes ui elements. window following moves
+/// the ring and panel
 struct Geom {
-  /// physical px per logical px, for element sizing and pointer
-  /// coordinate conversion
+  /// physical px per logical px, for element sizes and pointer positions
   scale: f64,
-  /// the wl_surface buffer scale: 1 on the viewport path, the integer
-  /// scale on the fallback
+  /// wl_surface buffer scale: 1 with a viewport, else the integer scale
   buffer_scale: u32,
-  /// buffer px per physical px: 1.0 on the viewport path, larger on
-  /// the integer-scale fallback
+  /// buffer px per physical px: 1.0 with a viewport, else at least 1.0
   ratio: f64,
   /// ring line thickness
   border: u32,
-  /// air between the target and the ring. zero on the viewport path
-  /// (buffer pixels are hardware pixels, nothing can bleed). one border
-  /// width on the fallback, where the compositor's downsampling can smear
-  /// a fraction of the line into the neighboring physical pixel
+  /// space between the target and the ring
+  ///
+  /// zero with a viewport, where buffer pixels are hardware pixels and nothing
+  /// can bleed. one border width on the fallback, where the compositor's
+  /// downsampling can smear a fraction of the line into the neighboring
+  /// physical pixel
   gap: u32,
   ring: Vec<Rect>,
   panel: Option<Rect>,
@@ -310,8 +314,9 @@ fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exact: bool) -
   geom
 }
 
-/// a logical length in physical px, never below one so a hairline
-/// survives any scale
+/// converts a logical length to physical px, at least one
+///
+/// the floor keeps a hairline visible at any scale
 fn to_phys(logical: f64, scale: f64) -> u32 {
   ((logical * scale).round() as u32).max(1)
 }
@@ -321,8 +326,7 @@ impl Geom {
     to_phys(logical, self.scale)
   }
 
-  /// the four ring strips around a target rect: horizontals span the
-  /// corners, verticals fill between them
+  /// returns the ring's four strips around `target`, corners included
   fn ring_around(&self, target: &Rect) -> Vec<Rect> {
     let (border, gap) = (self.border, self.gap);
     let (cx, cy) = (target.x, target.y);
@@ -358,13 +362,13 @@ impl Geom {
     ]
   }
 
-  /// panel position for a target rect: below it right-aligned, else
-  /// above. when overlap is allowed (window recording: the capture is
-  /// the window's own buffer, so chrome can't land in it) the panel
-  /// clamps inside the target's bottom-right instead of vanishing,
-  /// tooltip-style. region recording keeps outside-only, because there
-  /// the capture is the screen and an overlapping panel would be in the
-  /// frames. either way the panel stays within the output
+  /// places the panel for `target`: below it right-aligned, else above
+  ///
+  /// with no room on either side, `allow_overlap` (window recording, where the
+  /// capture is the window's own buffer) puts the panel inside the target's
+  /// bottom-right corner. without it (region recording, where the panel would
+  /// be in the frames) the result is `None`. the panel always stays within the
+  /// output
   fn panel_for(&self, target: &Rect, out_w: i32, out_h: i32, allow_overlap: bool) -> Option<Rect> {
     let (cx, cy) = (target.x, target.y);
     // clear of the ring's outer edge
@@ -392,7 +396,8 @@ impl Geom {
     })
   }
 
-  /// move the ring and panel to a followed window's new rect on `out`.
+  /// moves the ring and panel to a followed window's rect on `out`
+  ///
   /// returns the rects they left, or `None` when nothing moved
   fn follow(&mut self, window: &Rect, out: &OutputInfo) -> Option<Vec<Rect>> {
     let (out_w, out_h) = (out.physical_width as i32, out.physical_height as i32);
@@ -408,7 +413,9 @@ impl Geom {
     Some(vacated)
   }
 
-  /// the stop and abort hit boxes inside `panel`, empty without one
+  /// returns the stop and abort hit boxes inside `panel`
+  ///
+  /// both are empty without a panel
   fn buttons(&self, panel: Option<&Rect>) -> (Rect, Rect) {
     let button = |r: (f64, f64, f64, f64)| {
       panel.map_or(Rect::ZERO, |p| Rect {
@@ -422,10 +429,11 @@ impl Geom {
   }
 }
 
-/// create the chrome surface on output `target` and home the chrome
-/// there, replacing any previous surface (window-follow re-homing across
-/// monitors). on error the previous surface stays as it was. the new
-/// surface has no geometry until its configure arrives
+/// moves the chrome to a new surface on output `target`
+///
+/// replaces any previous surface, which window following needs across
+/// monitors. on error the previous surface stays as it was. the new surface
+/// has no geometry until its configure arrives
 fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize) -> Result<()> {
   let name = state.spec.outputs[target]
     .name
@@ -484,8 +492,10 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize)
   Ok(())
 }
 
-/// destroy the chrome surface. a dropped wayland-client proxy sends no
-/// destroy request, and the viewport goes before the surface it scales
+/// destroys the chrome surface
+///
+/// a dropped wayland-client proxy sends no destroy request, so the viewport
+/// is destroyed explicitly, before the surface it scales
 fn drop_surface(state: &mut UiState) {
   if let Some(vp) = state.viewport.take() {
     vp.destroy();
@@ -493,9 +503,11 @@ fn drop_surface(state: &mut UiState) {
   state.layer = None;
 }
 
-/// clicks outside the panel fall through to the desktop; the panel
-/// itself takes pointer input (and keyboard focus when clicked).
-/// re-run whenever the panel moves
+/// sets the surface's input region to the panel
+///
+/// clicks outside the panel fall through to the desktop. the panel takes
+/// pointer input, and keyboard focus when clicked. re-run whenever the panel
+/// moves
 fn apply_input_region(state: &mut UiState) -> Result<()> {
   state.input_region_stale = false;
   let Some(layer) = state.layer.as_ref() else {
