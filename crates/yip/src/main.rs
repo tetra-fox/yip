@@ -159,7 +159,7 @@ fn run() -> Result<ExitCode> {
           }
           daemon::server::run()
         }
-        cli::DaemonAction::Stop => daemon::client::stop(),
+        cli::DaemonAction::Stop => return daemon::client::stop(),
         cli::DaemonAction::Status => {
           return Ok(if daemon::client::status() {
             ExitCode::SUCCESS
@@ -240,8 +240,7 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
   if cli.verbose == 0
     && let Some(code) = daemon::client::try_dispatch(&cli)?
   {
-    // the daemon sends 0 or 1. anything else still reports failure
-    return Ok(u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from));
+    return Ok(code);
   }
 
   // the phase spans' close events carry their timings, printed at -vv

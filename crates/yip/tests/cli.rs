@@ -218,3 +218,48 @@ fn names_the_step_when_the_daemon_hangs_up() {
   daemon.join().expect("fake daemon thread");
   std::fs::remove_dir_all(&dir).expect("remove the runtime dir");
 }
+
+#[cfg(unix)]
+#[test]
+fn stop_fails_when_the_daemon_refuses() {
+  use std::io::{Read, Write};
+  use std::os::unix::net::UnixListener;
+
+  // a daemon from another build can't decode the stop and keeps running.
+  // stop has to report that, not exit 0 as if it stopped
+  let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("daemon-refuses-stop");
+  // a socket left by an aborted run would fail the bind. none is fine too
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).expect("create the runtime dir");
+  let listener = UnixListener::bind(dir.join("yip.sock")).expect("bind the fake daemon");
+  const REFUSAL: &str = "yip: read request: decode: unknown variant\n";
+  let daemon = std::thread::spawn(move || {
+    let (mut stream, _) = listener.accept().expect("accept the client");
+    let mut len = [0u8; 4];
+    stream.read_exact(&mut len).expect("read the frame length");
+    let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
+    stream.read_exact(&mut body).expect("read the frame body");
+    // exit code, stderr, then an empty stdout, as write_response lays it out
+    let mut reply = 1i32.to_le_bytes().to_vec();
+    reply.extend_from_slice(
+      &u32::try_from(REFUSAL.len())
+        .expect("refusal fits a u32 length")
+        .to_le_bytes(),
+    );
+    reply.extend_from_slice(REFUSAL.as_bytes());
+    reply.extend_from_slice(&0u32.to_le_bytes());
+    stream.write_all(&reply).expect("send the refusal");
+  });
+
+  let out = yip()
+    .args(["daemon", "stop"])
+    .env("XDG_RUNTIME_DIR", &dir)
+    .output()
+    .expect("spawn yip");
+  // checked before the join, which blocks forever in accept if the client
+  // never found the fake daemon
+  assert!(!out.status.success(), "expected non-zero exit");
+  assert_eq!(String::from_utf8_lossy(&out.stderr), REFUSAL);
+  daemon.join().expect("fake daemon thread");
+  std::fs::remove_dir_all(&dir).expect("remove the runtime dir");
+}
