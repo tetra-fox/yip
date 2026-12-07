@@ -99,6 +99,22 @@ fn push_event(e: RawEvent) {
   EVENTS.with_borrow_mut(|q| q.push(e));
 }
 
+/// the overlay windows. destroyed on drop, so every exit from `run`, errors
+/// included, takes the topmost windows off the monitors
+struct Overlays(Vec<HWND>);
+
+impl Drop for Overlays {
+  fn drop(&mut self) {
+    for &hwnd in &self.0 {
+      // SAFETY: each hwnd came from CreateWindowExW on this thread, which
+      // DestroyWindow requires, and nothing else destroys it
+      if let Err(e) = unsafe { DestroyWindow(hwnd) } {
+        tracing::warn!("destroying a picker overlay: {e}");
+      }
+    }
+  }
+}
+
 pub(crate) fn run(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
@@ -111,16 +127,18 @@ pub(crate) fn run(
   let hinstance = HINSTANCE(hmodule.0);
   register_class(hinstance)?;
 
-  let mut hwnds: Vec<HWND> = Vec::with_capacity(captures.len());
+  // declared before `picker` so the wgpu surfaces, which reference these
+  // windows, drop first
+  let mut overlays = Overlays(Vec::with_capacity(captures.len()));
   let mut surfaces: Vec<BackendSurface> = Vec::with_capacity(captures.len());
   for (i, cap) in captures.iter().enumerate() {
     let (ox, oy) = cap.logical_origin;
     let (w, h) = cap.physical_size;
     let hwnd = create_overlay(hinstance, ox, oy, w, h)?;
+    overlays.0.push(hwnd);
     // stash the window index so the wndproc can tag pointer events for
     // the VD-coordinate translation in `drain_events`
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, i as isize) };
-    hwnds.push(hwnd);
 
     let mut win = Win32WindowHandle::new(
       NonZeroIsize::new(hwnd.0 as isize).context("CreateWindowExW returned a null HWND")?,
@@ -178,7 +196,7 @@ pub(crate) fn run(
   // show. a swapchain configured while hidden stays occluded, so reconfigure
   // on the now-visible window, then render before moving on: the window's
   // first composited frame is the fade=0 scene rather than a black buffer
-  for (idx, &hwnd) in hwnds.iter().enumerate() {
+  for (idx, &hwnd) in overlays.0.iter().enumerate() {
     let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
     reconfigure_surface(&mut picker, idx);
     render_window(&mut picker, idx)?;
@@ -186,43 +204,28 @@ pub(crate) fn run(
 
   // pull keyboard focus to an overlay so key events (esc/arrows/space/tab)
   // arrive regardless of which monitor the pointer is over
-  if let Some(&first) = hwnds.first() {
+  if let Some(&first) = overlays.0.first() {
     unsafe {
       let _ = SetForegroundWindow(first);
       let _ = SetFocus(Some(first));
     }
   }
 
-  let outcome = event_loop(&mut picker)?;
-
-  match outcome {
+  // the overlays drop when this returns, so they're gone before the
+  // pipeline's slower stitch runs
+  match event_loop(&mut picker)? {
     PickerOutcome::Selected {
       corner_a,
       corner_b,
       handle,
-    } => {
-      // drop the wgpu surfaces (and thus the HWND references) before
-      // destroying the windows, so the overlay is gone before the
-      // slower stitch runs in the pipeline
-      let stitch = picker.into_stitch_assets();
-      dismiss(&hwnds);
-      Ok(Some(Picked {
-        stitch,
-        corner_a,
-        corner_b,
-        handle,
-      }))
-    }
-    PickerOutcome::Cancelled => {
-      drop(picker);
-      dismiss(&hwnds);
-      Ok(None)
-    }
-    PickerOutcome::Error(e) => {
-      drop(picker);
-      dismiss(&hwnds);
-      Err(e)
-    }
+    } => Ok(Some(Picked {
+      stitch: picker.into_stitch_assets(),
+      corner_a,
+      corner_b,
+      handle,
+    })),
+    PickerOutcome::Cancelled => Ok(None),
+    PickerOutcome::Error(e) => Err(e),
     PickerOutcome::Continue => unreachable!("event_loop returns only on a non-Continue outcome"),
   }
 }
@@ -302,13 +305,6 @@ fn pump_dirty(picker: &mut PickerState) -> Result<()> {
     render_window(picker, idx)?;
   }
   Ok(())
-}
-
-fn dismiss(hwnds: &[HWND]) {
-  for &hwnd in hwnds {
-    // best-effort teardown; the picker session is ending
-    let _ = unsafe { DestroyWindow(hwnd) };
-  }
 }
 
 fn register_class(hinstance: HINSTANCE) -> Result<()> {
