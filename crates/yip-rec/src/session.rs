@@ -25,6 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use ffmpeg_the_third::{Rescale, Rounding};
 use yip_capture::OutputInfo;
 
 use super::EncoderChoice;
@@ -554,21 +555,16 @@ enum Lead {
 /// the chunk of `frames` frames was received at `received`, so its first
 /// frame was captured `frames / rate` earlier
 fn audio_lead(epoch: Instant, received: Instant, frames: usize, rate: u32) -> Lead {
-  const NANOS: i128 = 1_000_000_000;
+  let nanos = |d: Duration| i64::try_from(d.as_nanos()).expect("a recording spans < 292 years");
   let received_ns = if received >= epoch {
-    (received - epoch).as_nanos().cast_signed()
+    nanos(received - epoch)
   } else {
-    -(epoch - received).as_nanos().cast_signed()
+    -nanos(epoch - received)
   };
-  // nanos * rate stays far inside i128 for any recording length
-  let rate = i128::from(rate);
-  let start_scaled = received_ns * rate - frames as i128 * NANOS;
-  let half = NANOS / 2;
-  let lead = if start_scaled >= 0 {
-    (start_scaled + half) / NANOS
-  } else {
-    -((-start_scaled + half) / NANOS)
-  };
+  let rate = i32::try_from(rate).expect("a sample rate fits in i32");
+  let received_frame =
+    received_ns.rescale_with((1, 1_000_000_000), (1, rate), Rounding::NearInfinity);
+  let lead = received_frame - i64::try_from(frames).expect("a chunk fits in i64 frames");
   let n = usize::try_from(lead.unsigned_abs()).expect("a frame count fits in usize");
   if lead >= 0 {
     Lead::Pad(n)
