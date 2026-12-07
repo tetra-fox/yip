@@ -328,9 +328,20 @@ impl Drop for OwnedHandle {
   }
 }
 
-/// the TOKEN_USER of `process`, in a buffer aligned for it. the SID it
-/// points at lives inside the same buffer
-fn token_user(process: HANDLE) -> io::Result<Vec<u64>> {
+/// a process's TOKEN_USER, in a buffer aligned for it. the SID it points at
+/// lives inside the same buffer
+struct TokenUserBuffer(Vec<u64>);
+
+impl TokenUserBuffer {
+  const fn sid(&self) -> PSID {
+    // SAFETY: the buffer was filled by GetTokenInformation(TokenUser) and is
+    // aligned for TOKEN_USER
+    unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+  }
+}
+
+/// the TOKEN_USER of `process`
+fn token_user(process: HANDLE) -> io::Result<TokenUserBuffer> {
   let mut token = HANDLE::default();
   // SAFETY: process is a handle with query access. token is a valid
   // out-param, owned below
@@ -352,13 +363,7 @@ fn token_user(process: HANDLE) -> io::Result<Vec<u64>> {
       &mut len,
     )
   }?;
-  Ok(buf)
-}
-
-const fn user_sid(token_user: &[u64]) -> PSID {
-  // SAFETY: token_user came from token_user(), which filled it with a
-  // TOKEN_USER
-  unsafe { (*token_user.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+  Ok(TokenUserBuffer(buf))
 }
 
 /// the current process's user SID in string form (`S-1-5-21-...`)
@@ -368,7 +373,7 @@ fn current_user_sid() -> io::Result<String> {
   let mut string = PWSTR::null();
   // SAFETY: the SID points into ours, which outlives the call. string is
   // LocalAlloc'd and freed below
-  unsafe { ConvertSidToStringSidW(user_sid(&ours), &mut string) }?;
+  unsafe { ConvertSidToStringSidW(ours.sid(), &mut string) }?;
   // SAFETY: string is a valid null-terminated wide string
   let sid = unsafe { string.to_string() };
   // SAFETY: string came from LocalAlloc and is freed once. a failed free
@@ -389,7 +394,7 @@ fn check_server_user(pipe: HANDLE) -> io::Result<()> {
   // SAFETY: the pseudo-handle needs no closing
   let ours = token_user(unsafe { GetCurrentProcess() })?;
   // SAFETY: both SIDs point into buffers that outlive the call
-  unsafe { EqualSid(user_sid(&theirs), user_sid(&ours)) }.map_err(|_| {
+  unsafe { EqualSid(theirs.sid(), ours.sid()) }.map_err(|_| {
     io::Error::new(
       io::ErrorKind::PermissionDenied,
       "the daemon pipe is served by another user",
