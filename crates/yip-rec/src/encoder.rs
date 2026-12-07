@@ -102,7 +102,8 @@ fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
 
 /// returns the first candidate whose probe passes
 ///
-/// [`EncoderChoice`] says which candidates each choice tries
+/// auto probes every [`CANDIDATES`] row in order, an explicit choice probes
+/// only its own row
 fn select(choice: EncoderChoice, width: u32, height: u32, fps: u32) -> Result<&'static Candidate> {
   init_ffmpeg();
   // a failed probe (nvenc without nvidia) would print its error to stderr
