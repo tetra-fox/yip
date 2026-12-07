@@ -3,8 +3,6 @@ use clap::{Parser, Subcommand};
 
 mod cli;
 mod clipboard;
-#[cfg(all(target_os = "linux", feature = "rec"))]
-mod compositor;
 // unix socket + signal shutdown on unix; named pipe + console-ctrl shutdown
 // on windows
 #[cfg(any(unix, windows))]
@@ -19,8 +17,6 @@ mod log;
 mod pipeline;
 mod plan;
 mod prof;
-#[cfg(feature = "rec")]
-mod rec;
 
 use yip_capture::NAME;
 
@@ -53,7 +49,7 @@ struct TopCli {
 enum Command {
   /// record a region or monitor to an H.265 MP4
   #[cfg(feature = "rec")]
-  Rec(rec::RecCli),
+  Rec(yip_rec::RecCli),
   /// run the always-warm daemon (capture connection + wgpu state)
   #[cfg(any(unix, windows))]
   Daemon(cli::DaemonCli),
@@ -118,7 +114,7 @@ fn main() -> Result<()> {
     #[cfg(feature = "rec")]
     Command::Rec(rec_cli) => {
       log::init(rec_cli.verbose);
-      rec::run(rec_cli)
+      yip_rec::run(rec_cli)
     }
     #[cfg(any(unix, windows))]
     Command::Daemon(d) => match d.action {

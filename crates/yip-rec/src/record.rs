@@ -242,7 +242,7 @@ enum PickedArea {
   Window {
     handle: WindowHandle,
     output: OutputInfo,
-    rect: crate::rec::ui::Rect,
+    rect: crate::ui::Rect,
   },
 }
 
@@ -288,7 +288,7 @@ fn pick_recording_area(
     // window click: recorded by the window's feed, not a monitor crop. the
     // rect only places the panel, and stays signed since windows can hang
     // off screen edges
-    let rect = crate::rec::ui::Rect {
+    let rect = crate::ui::Rect {
       x: ((min_x - f64::from(output.logical_x)) * rx).round() as i32,
       y: ((min_y - f64::from(output.logical_y)) * ry).round() as i32,
       w: ((max_x - min_x) * rx).round() as u32,
@@ -333,7 +333,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
   // overlay); everything else resolves from the output list
   enum Setup {
     Output(OutputInfo, Area, Option<Crop>),
-    Window(WindowHandle, OutputInfo, crate::rec::ui::Rect),
+    Window(WindowHandle, OutputInfo, crate::ui::Rect),
   }
   let setup = if let RecTarget::Picker(space) = &target {
     let toplevels = capturer.enumerate_toplevels();

@@ -1,0 +1,48 @@
+[package]
+name = "yip-rec"
+description = "yip's screen recorder: capture streams to H.265 MP4"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+yip-capture.workspace = true
+yip-render.workspace = true
+anyhow.workspace = true
+# EAGAIN for the encoder drain (all platforms) + poll on the panel's wayland fd
+libc.workspace = true
+clap.workspace = true
+ffmpeg-the-third.workspace = true
+rayon.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# desktop-audio capture for --audio, straight from the pipewire graph
+# (no pipewire-pulse hop), and kwin's screencast frames. wayland desktops
+# all run pipewire already, screenshare depends on it
+pipewire.workspace = true
+# the pipewire video stream's negotiated buffer formats
+drm-fourcc.workspace = true
+# the recording panel's layer-shell surface
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+smithay-client-toolkit.workspace = true
+# kwin's window geometry, for the panel to follow a window
+zbus.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+# link ffmpeg into the binary for portable release builds
+ffmpeg-static = ["ffmpeg-the-third/static"]

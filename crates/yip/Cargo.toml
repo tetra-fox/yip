@@ -13,14 +13,13 @@ workspace = true
 [dependencies]
 yip-capture.workspace = true
 yip-render.workspace = true
+yip-rec = { workspace = true, optional = true }
 anyhow.workspace = true
-# EAGAIN for the encoder drain (all platforms) + unix signal/syscall glue (linux)
+# the daemon's signal and syscall glue on unix
 libc.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 clap_complete_nushell.workspace = true
-ffmpeg-the-third = { workspace = true, optional = true }
-rayon.workspace = true
 serde.workspace = true
 postcard.workspace = true
 tracing.workspace = true
@@ -28,18 +27,6 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs.workspace = true
-# the recording panel's layer-shell surface
-wayland-client.workspace = true
-wayland-protocols.workspace = true
-smithay-client-toolkit.workspace = true
-# desktop-audio capture for --audio, straight from the pipewire graph
-# (no pipewire-pulse hop), and kwin's screencast frames. wayland desktops
-# all run pipewire already, screenshare depends on it
-pipewire = { workspace = true, optional = true }
-# the pipewire video stream's negotiated buffer formats
-drm-fourcc.workspace = true
-# kwin's window geometry, for the recording panel to follow a window
-zbus.workspace = true
 
 # arboard covers the platforms where the OS stores clipboard contents. on
 # linux the clipboard-serve helper speaks wl-clipboard-rs directly
@@ -49,7 +36,6 @@ arboard.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
-    "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
     # global hotkeys
     "Win32_UI_Input_KeyboardAndMouse",
@@ -64,12 +50,8 @@ windows = { workspace = true, features = [
     "Win32_System_Registry",
 ] }
 
-[dev-dependencies]
-yip-capture = { workspace = true, features = ["test-util"] }
-
 [features]
 default = ["rec"]
-rec = ["dep:ffmpeg-the-third", "dep:pipewire"]
-# static-link ffmpeg into the binary for portable release builds. implies
-# rec so the ffmpeg dep is present to forward its own `static` feature to
-ffmpeg-static = ["rec", "ffmpeg-the-third/static"]
+rec = ["dep:yip-rec"]
+# static-link ffmpeg into the binary for portable release builds
+ffmpeg-static = ["rec", "yip-rec/ffmpeg-static"]

@@ -23,7 +23,7 @@ lint:
 # the windows port as it builds for windows, without recording: bindgen makes the ffmpeg bindings
 # from the linux headers, whose layouts don't match the windows target
 check-windows:
-    cargo check --workspace --target x86_64-pc-windows-gnu --no-default-features --all-targets
+    cargo check --workspace --exclude yip-rec --target x86_64-pc-windows-gnu --no-default-features --all-targets
 
 # the gate for every push; ci.yml runs it
 ci: lint test check-windows

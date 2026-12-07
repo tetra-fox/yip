@@ -307,8 +307,8 @@ fn open_audio_track(octx: &mut ff::format::context::Output) -> Result<AudioTrack
   let mut enc = ff::codec::Context::new_with_codec(codec)
     .encoder()
     .audio()?;
-  let time_base = ff::Rational(1, crate::rec::audio::RATE as i32);
-  enc.set_rate(crate::rec::audio::RATE as i32);
+  let time_base = ff::Rational(1, crate::audio::RATE as i32);
+  enc.set_rate(crate::audio::RATE as i32);
   enc.set_format(ff::format::Sample::F32(ff::format::sample::Type::Planar));
   enc.set_ch_layout(ff::ChannelLayout::STEREO);
   enc.set_bit_rate(160_000);
@@ -395,7 +395,7 @@ impl Encoder {
       return Ok(());
     };
     track.buf.extend_from_slice(samples);
-    let channels = crate::rec::audio::CHANNELS as usize;
+    let channels = crate::audio::CHANNELS as usize;
     let frame_samples = track.frame_size * channels;
     while track.buf.len() >= frame_samples {
       let mut frame = ff::frame::Audio::new(

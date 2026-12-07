@@ -2940,23 +2940,16 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_complete_nushell",
- "drm-fourcc",
- "ffmpeg-the-third",
  "libc",
- "pipewire",
  "postcard",
- "rayon",
  "serde",
- "smithay-client-toolkit",
  "tracing",
  "tracing-subscriber",
- "wayland-client",
- "wayland-protocols",
  "windows",
  "wl-clipboard-rs",
  "yip-capture",
+ "yip-rec",
  "yip-render",
- "zbus",
 ]
 
 [[package]]
@@ -2980,6 +2973,27 @@ dependencies = [
  "wayland-protocols-plasma",
  "wgpu",
  "windows",
+ "zbus",
+]
+
+[[package]]
+name = "yip-rec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "drm-fourcc",
+ "ffmpeg-the-third",
+ "libc",
+ "pipewire",
+ "rayon",
+ "smithay-client-toolkit",
+ "tracing",
+ "wayland-client",
+ "wayland-protocols",
+ "windows",
+ "yip-capture",
+ "yip-render",
  "zbus",
 ]
 

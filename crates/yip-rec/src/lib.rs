@@ -15,6 +15,8 @@ use yip_capture::{CoordinateSpace, DisplaySelector, Region};
 use yip_render::output::resolve_output_path;
 
 mod audio;
+#[cfg(target_os = "linux")]
+mod compositor;
 pub(crate) mod encoder;
 #[cfg(target_os = "linux")]
 mod record;
