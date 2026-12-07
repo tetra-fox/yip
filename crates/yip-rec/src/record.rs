@@ -425,10 +425,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     bail!("capture size {width}x{height} is odd; H.265 4:2:0 needs even dimensions");
   }
 
-  eprintln!(
-    "recording {} ({width}x{height} @ {fps}fps, {codec}); Ctrl-C to stop",
-    output.name.as_deref().unwrap_or("?"),
-  );
+  session::announce(&output, width, height, fps, codec);
   install_stop_handler();
 
   let primary = outputs

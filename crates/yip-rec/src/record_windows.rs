@@ -98,10 +98,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   // countdown leaves no file behind
   let codec = encoder::pick(rec.encoder, fps)?;
 
-  eprintln!(
-    "recording {} ({width}x{height} @ {fps}fps, {codec}); Ctrl-C to stop",
-    output.name.as_deref().unwrap_or("?"),
-  );
+  session::announce(&output, width, height, fps, codec);
   install_stop_handler();
 
   let control = session::UiControl::new();

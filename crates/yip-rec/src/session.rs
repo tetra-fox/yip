@@ -25,6 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use yip_capture::OutputInfo;
 
 use super::EncoderChoice;
 use super::audio::{AudioCapture, AudioChunk, CHANNELS, RATE};
@@ -62,6 +63,14 @@ impl UiControl {
       recording_start: OnceLock::new(),
     }
   }
+}
+
+/// prints the line a recording opens with, naming the output and stream
+pub(crate) fn announce(output: &OutputInfo, width: u32, height: u32, fps: u32, codec: &str) {
+  eprintln!(
+    "recording {} ({width}x{height} @ {fps}fps, {codec}); Ctrl-C to stop",
+    output.name.as_deref().unwrap_or("?"),
+  );
 }
 
 /// tick the countdown, watching every way out (signal, esc, abort).
