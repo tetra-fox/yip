@@ -81,7 +81,7 @@ mod wayland {
           if transform != self.conv.transform() {
             tracing::info!(
               ?transform,
-              "source turned; letterboxing into the original canvas"
+              "source transform changed, letterboxing into the original canvas"
             );
             self.refit(transform);
           }
@@ -94,7 +94,7 @@ mod wayland {
           tracing::info!(
             width = self.stream.width,
             height = self.stream.height,
-            "source resized; letterboxing into the original canvas",
+            "source resized, letterboxing into the original canvas",
           );
           self.refit(self.stream.transform());
           self.stream.arm(0)?;

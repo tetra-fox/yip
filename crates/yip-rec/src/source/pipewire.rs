@@ -115,11 +115,13 @@ impl<'w> PipewireFrameSource<'w> {
   pub(crate) fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
     let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
     pw::init();
-    let mainloop = pw::main_loop::MainLoopRc::new(None).context("pipewire main loop")?;
-    let context = pw::context::ContextRc::new(&mainloop, None).context("pipewire context")?;
+    let mainloop =
+      pw::main_loop::MainLoopRc::new(None).context("creating the PipeWire main loop")?;
+    let context =
+      pw::context::ContextRc::new(&mainloop, None).context("creating the PipeWire context")?;
     let core = context
       .connect_rc(None)
-      .context("connecting to pipewire (is the pipewire daemon running?)")?;
+      .context("connecting to PipeWire (is the PipeWire daemon running?)")?;
     let props = properties! {
       *pw::keys::MEDIA_TYPE => "Video",
       *pw::keys::MEDIA_CATEGORY => "Capture",
@@ -132,14 +134,14 @@ impl<'w> PipewireFrameSource<'w> {
       .state_changed({
         let shared = Rc::clone(&shared);
         move |_, (), old, new| {
-          tracing::debug!(?old, ?new, "pipewire video stream state");
+          tracing::debug!(?old, ?new, "PipeWire video stream state");
           match new {
             StreamState::Error(e) => shared
               .borrow_mut()
-              .fail(format!("pipewire stream error: {e}")),
+              .fail(format!("PipeWire stream error: {e}")),
             StreamState::Unconnected => shared
               .borrow_mut()
-              .fail("the pipewire stream disconnected".into()),
+              .fail("the PipeWire stream disconnected".into()),
             _ => {}
           }
         }
@@ -176,14 +178,14 @@ impl<'w> PipewireFrameSource<'w> {
         StreamFlags::AUTOCONNECT | StreamFlags::DONT_RECONNECT,
         &mut params,
       )
-      .with_context(|| format!("connecting to pipewire node {node}"))?;
+      .with_context(|| format!("connecting to PipeWire node {node}"))?;
 
     let deadline = Instant::now() + NEGOTIATION_TIMEOUT;
     let format = loop {
       {
         let s = shared.borrow();
         if let Some(e) = &s.error {
-          bail!("negotiating with pipewire node {node}: {e}");
+          bail!("negotiating with PipeWire node {node}: {e}");
         }
         if let Some(format) = s.format {
           break format;
@@ -192,7 +194,7 @@ impl<'w> PipewireFrameSource<'w> {
       let left = deadline.saturating_duration_since(Instant::now());
       if left.is_zero() {
         bail!(
-          "pipewire node {node} settled on no dmabuf format within {}s",
+          "PipeWire node {node} settled on no dmabuf format within {}s",
           NEGOTIATION_TIMEOUT.as_secs()
         );
       }
@@ -200,13 +202,13 @@ impl<'w> PipewireFrameSource<'w> {
     };
     stream
       .set_active(false)
-      .context("pausing the pipewire stream")?;
+      .context("pausing the PipeWire stream")?;
     tracing::debug!(
       fourcc = format_args!("{:#x}", format.fourcc),
       modifier = format_args!("{:#x}", format.modifier),
       width = format.width,
       height = format.height,
-      "pipewire video format",
+      "PipeWire video format",
     );
     Ok(Self {
       _listener: listener,
@@ -228,7 +230,7 @@ impl<'w> PipewireFrameSource<'w> {
     self
       .stream
       .set_active(true)
-      .context("activating the pipewire stream")
+      .context("activating the PipeWire stream")
   }
 }
 
@@ -273,7 +275,7 @@ impl PipewireFrameSource<'_> {
       tracing::info!(
         width = size.0,
         height = size.1,
-        "source resized; letterboxing into the original canvas",
+        "source resized, letterboxing into the original canvas",
       );
       *conv = FrameConverter::new_fit(self.warmed, size, BufferTransform::Normal, conv.size());
       *src = size;
@@ -364,7 +366,7 @@ fn format_pods(modifier_query: ModifierQuery<'_>, fps: u32) -> Result<Vec<Vec<u8
   }
   if pods.is_empty() {
     bail!(
-      "the gpu driver reports no dmabuf modifiers for any format yip imports; recording needs dmabuf"
+      "the gpu driver reports no dmabuf modifiers for any format yip imports: recording needs dmabuf"
     );
   }
   Ok(pods)
@@ -373,7 +375,7 @@ fn format_pods(modifier_query: ModifierQuery<'_>, fps: u32) -> Result<Vec<Vec<u8
 fn serialize(object: Object) -> Result<Vec<u8>> {
   Ok(
     PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(object))
-      .map_err(|e| anyhow!("serializing a pipewire param: {e:?}"))?
+      .map_err(|e| anyhow!("serializing a PipeWire param: {e:?}"))?
       .0
       .into_inner(),
   )
@@ -389,7 +391,7 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
   let modifier = object
     .find_prop(Id(FormatProperties::VideoModifier.as_raw()))
     .context(
-      "the producer offered a format with no dmabuf modifier; recording reads dmabufs only",
+      "the producer offered a format with no dmabuf modifier: recording reads dmabufs only",
     )?;
   if modifier.flags().contains(PodPropFlags::DONT_FIXATE) {
     return Ok(());
@@ -474,11 +476,11 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
   };
   let format = s.format.expect("buffers flow only after a format");
   let [data] = buffer.datas_mut() else {
-    bail!("the producer sent a multi-plane frame; recording reads single-plane dmabufs");
+    bail!("the producer sent a multi-plane frame: recording reads single-plane dmabufs");
   };
   if data.type_() != DataType::DmaBuf {
     bail!(
-      "the producer sent a {:?} frame; recording reads dmabufs only",
+      "the producer sent a {:?} frame: recording reads dmabufs only",
       data.type_()
     );
   }

@@ -84,11 +84,12 @@ fn capture_thread(
   ready_tx: Sender<Ready>,
 ) -> Result<()> {
   pw::init();
-  let mainloop = pw::main_loop::MainLoopRc::new(None).context("pipewire main loop")?;
-  let context = pw::context::ContextRc::new(&mainloop, None).context("pipewire context")?;
+  let mainloop = pw::main_loop::MainLoopRc::new(None).context("creating the PipeWire main loop")?;
+  let context =
+    pw::context::ContextRc::new(&mainloop, None).context("creating the PipeWire context")?;
   let core = context
     .connect_rc(None)
-    .context("connecting to pipewire (is the pipewire daemon running?)")?;
+    .context("connecting to PipeWire (is the PipeWire daemon running?)")?;
 
   let props = properties! {
       *pw::keys::MEDIA_TYPE => "Audio",
@@ -105,7 +106,7 @@ fn capture_thread(
     .state_changed({
       let mainloop = mainloop.clone();
       move |_, ready, old, new| {
-        tracing::debug!(?old, ?new, "pipewire audio stream state");
+        tracing::debug!(?old, ?new, "PipeWire audio stream state");
         let failure = match new {
           StreamState::Streaming => {
             if let Some(ready) = ready.take() {
@@ -114,8 +115,8 @@ fn capture_thread(
             }
             return;
           }
-          StreamState::Error(e) => format!("pipewire audio stream error: {e}"),
-          StreamState::Unconnected => "the pipewire audio stream disconnected".into(),
+          StreamState::Error(e) => format!("PipeWire audio stream error: {e}"),
+          StreamState::Unconnected => "the PipeWire audio stream disconnected".into(),
           StreamState::Connecting | StreamState::Paused => return,
         };
         if let Some(ready) = ready.take() {
