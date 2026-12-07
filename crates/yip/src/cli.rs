@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::Parser;
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use yip_capture::{CoordinateSpace, DisplaySelector, OutputInfo, Region};
@@ -57,7 +58,7 @@ pub(crate) fn print_version() {
 /// the screenshot flag set. flattened into the top-level parser in
 /// main.rs next to the subcommands; deriving Parser (not just Args)
 /// keeps `Cli::for_test` and the daemon IPC round-trip self-contained
-#[derive(Parser, Debug, Clone, Serialize, Deserialize)]
+#[derive(Parser, Debug, Clone, Serialize, Deserialize, Schema)]
 pub(crate) struct Cli {
   /// capture an explicit region in logical (slurp) coords: "x,y wxh"
   ///

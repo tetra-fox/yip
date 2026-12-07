@@ -290,14 +290,14 @@ mod tests {
     outs.iter().map(|o| o.id).collect()
   }
 
-  fn cli_with(region: Option<Region>, display: Option<usize>) -> Cli {
+  fn cli_with(region: Option<Region>, display: Option<u32>) -> Cli {
     let mut cli = Cli::for_test();
     cli.region = region;
     cli.display = display.map(DisplaySelector::Index);
     cli
   }
 
-  fn cli_picker(display: Option<usize>) -> Cli {
+  fn cli_picker(display: Option<u32>) -> Cli {
     let mut c = cli_with(None, display);
     c.interactive_logical = true;
     c

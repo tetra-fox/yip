@@ -1607,6 +1607,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "postcard-derive"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81eb7aa11a5014b132321e6abc20e2e39fb32ee149890042019f08ecfb0e17ef"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "postcard-schema"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2408087cb64d6c79af5674063d6ab4308cf11ca26d5c151ea3602cb36beec5a2"
+dependencies = [
+ "postcard-derive",
+ "serde",
+]
+
+[[package]]
 name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2942,6 +2963,7 @@ dependencies = [
  "clap_complete_nushell",
  "libc",
  "postcard",
+ "postcard-schema",
  "serde",
  "tracing",
  "tracing-subscriber",
@@ -2963,6 +2985,7 @@ dependencies = [
  "gbm",
  "libc",
  "memmap2",
+ "postcard-schema",
  "rayon",
  "serde",
  "tracing",
@@ -3007,6 +3030,7 @@ dependencies = [
  "jiff",
  "mtpng",
  "pollster",
+ "postcard-schema",
  "raw-window-handle",
  "rayon",
  "serde",

@@ -7,6 +7,8 @@
 use std::io::{Read, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
+use postcard_schema::Schema;
+use postcard_schema::key::Key;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::Cli;
@@ -39,27 +41,34 @@ pub(crate) fn start(verbose: u8) -> Result<()> {
   }
 }
 
-/// what a client sends over the transport, after the [`VERSION`] header. a
-/// screenshot carries the parsed Cli. Shutdown asks the daemon to exit
-/// (`yip daemon stop`). variant order is wire format: Shutdown encodes as
-/// the single byte 1 in every version, so any build can stop any daemon
-#[derive(Serialize, Deserialize, Debug)]
+/// what a client sends over the transport, after the [`VERSION`] and
+/// [`LAYOUT`] header. a screenshot carries the parsed Cli. Shutdown asks
+/// the daemon to exit (`yip daemon stop`). variant order is wire format:
+/// Shutdown encodes as the single byte 1 in every build, so any build can
+/// stop any daemon
+#[derive(Serialize, Deserialize, Schema, Debug)]
 pub(crate) enum ClientMessage {
   Screenshot(Cli),
   Shutdown,
 }
 
-/// leads every request frame. postcard is positional, so a daemon from
-/// another release would misread a [`Cli`] whose fields changed, or fail
-/// to decode it at all. the daemon refuses any version but its own
+/// leads every request frame, so the refusal can name the client's release
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// follows [`VERSION`] in every request frame. a hash of
+/// [`ClientMessage`]'s schema, so it changes whenever its encoding does,
+/// including between two builds of the same release. postcard is
+/// positional, so the daemon refuses any layout but its own rather than
+/// misread a [`Cli`] whose fields changed
+const LAYOUT: [u8; 8] = Key::for_path::<ClientMessage>(NAME).to_bytes();
 
 /// what the daemon reads from a request frame
 #[derive(Debug)]
 pub(crate) enum Incoming {
   Message(ClientMessage),
-  /// a client of another version sent a request this daemon won't decode
-  OtherVersion(String),
+  /// a client of another build sent a request this daemon won't decode.
+  /// carries the client's version
+  OtherBuild(String),
 }
 
 /// `stdout` is `Vec<u8>` so the daemon can ship raw PNG bytes back for a
@@ -81,31 +90,32 @@ impl Response {
   }
 }
 
-/// send `msg` behind the [`VERSION`] header
+/// send `msg` behind the [`VERSION`] and [`LAYOUT`] header. the header's
+/// shape is fixed across builds so every build can read another's
 pub(crate) fn write_request<W: Write>(stream: &mut W, msg: &ClientMessage) -> Result<()> {
-  write_msg(stream, &(VERSION, msg))
+  write_msg(stream, &(VERSION, LAYOUT, msg))
 }
 
 /// read a frame from [`write_request`]. a Shutdown is accepted from any
-/// version, everything else only from this one
+/// build, everything else only from one with this [`LAYOUT`]
 pub(crate) fn read_request<R: Read>(stream: &mut R) -> Result<Incoming> {
   let frame = read_frame(stream)?;
-  let (version, body): (&str, &[u8]) =
-    postcard::take_from_bytes(&frame).map_err(|e| anyhow!("decode version: {e}"))?;
+  let ((version, layout), body): ((&str, [u8; 8]), &[u8]) =
+    postcard::take_from_bytes(&frame).map_err(|e| anyhow!("decode header: {e}"))?;
   let msg = postcard::from_bytes::<ClientMessage>(body);
-  if version != VERSION && !matches!(msg, Ok(ClientMessage::Shutdown)) {
-    return Ok(Incoming::OtherVersion(version.to_owned()));
+  if layout != LAYOUT && !matches!(msg, Ok(ClientMessage::Shutdown)) {
+    return Ok(Incoming::OtherBuild(version.to_owned()));
   }
   msg
     .map(Incoming::Message)
     .map_err(|e| anyhow!("decode: {e}"))
 }
 
-/// the reply to a request from [`Incoming::OtherVersion`]
-pub(crate) fn other_version_message(client_version: &str) -> String {
+/// the reply to a request from [`Incoming::OtherBuild`]
+pub(crate) fn other_build_message(client_version: &str) -> String {
   format!(
-    "the running daemon is {NAME} {VERSION} and this client is {client_version}. \
-     restart it with `{NAME} daemon stop`, then `{NAME} daemon start`"
+    "the running daemon ({NAME} {VERSION}) is another build than this client \
+     ({NAME} {client_version}). restart it with `{NAME} daemon stop`, then `{NAME} daemon start`"
   )
 }
 
@@ -229,29 +239,41 @@ mod tests {
     assert_eq!(orig_bytes, decoded_bytes);
   }
 
+  const OTHER_LAYOUT: [u8; 8] = [0; 8];
+
   #[test]
-  fn other_version_screenshot_is_refused() {
+  fn other_layout_screenshot_is_refused() {
+    // a rebuild of the same release whose Cli decodes cleanly into the
+    // wrong flags
     let mut buf = Vec::new();
     write_msg(
       &mut buf,
-      &("0.0.0-other", ClientMessage::Screenshot(sample_cli())),
+      &(
+        VERSION,
+        OTHER_LAYOUT,
+        ClientMessage::Screenshot(sample_cli()),
+      ),
     )
     .unwrap();
-    assert!(matches!(read(buf), Incoming::OtherVersion(v) if v == "0.0.0-other"));
+    assert!(matches!(read(buf), Incoming::OtherBuild(v) if v == VERSION));
   }
 
   #[test]
-  fn other_version_garbage_is_refused_not_misread() {
+  fn other_layout_garbage_is_refused_not_misread() {
     // a Cli of another layout may not decode at all
     let mut buf = Vec::new();
-    write_msg(&mut buf, &("0.0.0-other", 0u8, [0xffu8; 8])).unwrap();
-    assert!(matches!(read(buf), Incoming::OtherVersion(_)));
+    write_msg(&mut buf, &(VERSION, OTHER_LAYOUT, 0u8, [0xffu8; 8])).unwrap();
+    assert!(matches!(read(buf), Incoming::OtherBuild(_)));
   }
 
   #[test]
-  fn shutdown_from_any_version_is_accepted() {
+  fn shutdown_from_any_build_is_accepted() {
     let mut buf = Vec::new();
-    write_msg(&mut buf, &("0.0.0-other", ClientMessage::Shutdown)).unwrap();
+    write_msg(
+      &mut buf,
+      &("0.0.0-other", OTHER_LAYOUT, ClientMessage::Shutdown),
+    )
+    .unwrap();
     assert!(matches!(
       read(buf),
       Incoming::Message(ClientMessage::Shutdown)

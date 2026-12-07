@@ -14,6 +14,8 @@ workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 serde.workspace = true
+# the selection types ride the daemon request
+postcard-schema.workspace = true
 rayon.workspace = true
 bytemuck.workspace = true
 

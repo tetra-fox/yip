@@ -13,9 +13,7 @@ use yip_render::output::{Destination, output_summary, write_outputs};
 
 use super::transport;
 
-use super::{
-  ClientMessage, Incoming, Response, other_version_message, read_request, write_response,
-};
+use super::{ClientMessage, Incoming, Response, other_build_message, read_request, write_response};
 
 /// cross-thread messages into the daemon main loop
 enum DaemonMsg {
@@ -365,8 +363,8 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
 fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Result<()> {
   let msg = match read_request(&mut stream) {
     Ok(Incoming::Message(m)) => m,
-    Ok(Incoming::OtherVersion(v)) => {
-      return write_response(&mut stream, &Response::err(other_version_message(&v)));
+    Ok(Incoming::OtherBuild(v)) => {
+      return write_response(&mut stream, &Response::err(other_build_message(&v)));
     }
     Err(e) => {
       return write_response(&mut stream, &Response::err(format!("read request: {e:#}")));

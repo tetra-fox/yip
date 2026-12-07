@@ -4,6 +4,7 @@
 use std::str::FromStr;
 
 use anyhow::{Result, anyhow, bail};
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use super::OutputInfo;
@@ -11,16 +12,17 @@ use super::OutputInfo;
 /// how the user named the display on `-d`: numeric goes to `Index`,
 /// anything else to `Name`. [`DisplaySelector::resolve`] turns it into an
 /// index once `ready_outputs()` returns
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Schema)]
 pub enum DisplaySelector {
-  Index(usize),
+  /// u32 rather than usize, whose wire width depends on the platform
+  Index(u32),
   Name(String),
 }
 
 impl FromStr for DisplaySelector {
   type Err = String;
   fn from_str(s: &str) -> std::result::Result<Self, String> {
-    if let Ok(n) = s.parse::<usize>() {
+    if let Ok(n) = s.parse::<u32>() {
       Ok(Self::Index(n))
     } else {
       Ok(Self::Name(s.to_string()))
@@ -36,14 +38,15 @@ impl DisplaySelector {
   pub fn resolve(&self, outputs: &[OutputInfo]) -> Result<usize> {
     match self {
       Self::Index(i) => {
-        if *i >= outputs.len() {
+        let i = *i as usize;
+        if i >= outputs.len() {
           bail!(
             "display index {i} out of range: {} display(s) available. \
                          run `yip displays` to see them",
             outputs.len(),
           );
         }
-        Ok(*i)
+        Ok(i)
       }
       Self::Name(name) => outputs
         .iter()
@@ -63,7 +66,7 @@ impl DisplaySelector {
 /// `plan::normalize` converts the logical case after outputs are known.
 /// width and height are unsigned: a zero-or-negative-extent rect is not
 /// a valid capture target
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Schema)]
 pub struct Region {
   pub x: i32,
   pub y: i32,
@@ -74,7 +77,7 @@ pub struct Region {
 /// the two coordinate spaces yip accepts on its region flags. tracked
 /// past parse so the picker tooltip can report numbers in whichever
 /// space the user asked for
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum CoordinateSpace {
   /// compositor's logical units. slurp / grim / wayshot speak this
   #[default]

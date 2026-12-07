@@ -4,6 +4,7 @@ use std::io::Write;
 
 use anyhow::{Result, anyhow, bail};
 use mtpng::{ColorType, Header, encoder::Options};
+use postcard_schema::Schema;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +12,7 @@ use yip_capture::Picture;
 
 /// PNG compression level, exposing exactly the three buckets mtpng can
 /// actually distinguish. names mirror mtpng's enum
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, Schema, clap::ValueEnum)]
 pub enum Compression {
   /// fastest encode, ~15% larger files than `default` (zlib level 1)
   #[default]
