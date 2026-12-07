@@ -23,9 +23,8 @@ use yip_capture::{OutputCapture, OutputSource, Picture};
 
 use crate::gpu::Prewarmed;
 
-/// `pub(crate)` so [`crate::gpu::pipeline_cache_path`] can hash it
-/// alongside the picker shader; the on-disk cache must invalidate when
-/// either shader's source changes
+/// `pub(crate)` so `gpu::pipeline_cache_path` can hash it alongside the picker
+/// shader. the on-disk cache must invalidate when either shader's source changes
 pub(crate) const STITCH_SHADER: &str = include_str!("shaders/stitch.wgsl");
 
 /// borrowed view of the fields [`gpu_stitch`] needs. [`Stitch`] produces
