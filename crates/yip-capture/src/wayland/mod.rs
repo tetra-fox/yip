@@ -192,9 +192,19 @@ impl State {
     }
   }
 
-  /// bind a wl_output global and its xdg_output, keyed by the global name
-  fn bind_output(&mut self, registry: &wl_registry::WlRegistry, name: u32, qh: &QueueHandle<Self>) {
-    let output = registry.bind::<wl_output::WlOutput, _, _>(name, 4, qh, name);
+  /// bind a wl_output global and its xdg_output, keyed by the global name.
+  /// `version` is the one the global advertised
+  fn bind_output(
+    &mut self,
+    registry: &wl_registry::WlRegistry,
+    name: u32,
+    version: u32,
+    qh: &QueueHandle<Self>,
+  ) {
+    // binding above the advertised version is a fatal protocol error. below
+    // v4 there's no name event and the output stays unnamed
+    let version = version.min(4);
+    let output = registry.bind::<wl_output::WlOutput, _, _>(name, version, qh, name);
     let xdg_output = self.xdg_output_mgr.get_xdg_output(&output, qh, name);
     self
       .outputs

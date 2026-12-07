@@ -112,19 +112,19 @@ fn bind_output_path(
 
 fn bind_outputs(globals: &GlobalList, qh: &QueueHandle<State>, state: &mut State) -> Result<()> {
   let iface = wl_output::WlOutput::interface().name;
-  let names: Vec<u32> = globals.contents().with_list(|list| {
+  let outputs: Vec<(u32, u32)> = globals.contents().with_list(|list| {
     list
       .iter()
       .filter(|g| g.interface == iface)
-      .map(|g| g.name)
+      .map(|g| (g.name, g.version))
       .collect()
   });
-  if names.is_empty() {
+  if outputs.is_empty() {
     bail!("no wl_output globals available");
   }
   let registry = globals.registry();
-  for name in names {
-    state.bind_output(registry, name, qh);
+  for (name, version) in outputs {
+    state.bind_output(registry, name, version, qh);
   }
   Ok(())
 }

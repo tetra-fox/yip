@@ -53,12 +53,14 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
   ) {
     match event {
       wl_registry::Event::Global {
-        name, interface, ..
+        name,
+        interface,
+        version,
       } if interface == wl_output::WlOutput::interface().name => {
         // monitor hot-plugged. bind it so later captures include it.
         // ready_outputs() filters it out until wl_output.done +
         // xdg_output.logical_size arrive
-        state.bind_output(registry, name, qh);
+        state.bind_output(registry, name, version, qh);
       }
       wl_registry::Event::GlobalRemove { name } => {
         // monitor unplugged. the lookup is keyed by name, so an
