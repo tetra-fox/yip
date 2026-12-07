@@ -91,7 +91,7 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
     }
     RecTarget::RegionPhysical(r) => {
       let scale = OutputCapture::info_global_scale(outputs)
-        .context("no monitor reports a physical mode; -R needs one")?;
+        .context("no monitor reports a physical mode, which -R needs")?;
       let output = outputs
         .iter()
         .find(|o| {
@@ -168,8 +168,8 @@ fn area_crop(
   let h = (fh.floor() as u32).min(screen_h.saturating_sub(y)) & !1;
   if w < MIN_RECORD_SIDE_PX || h < MIN_RECORD_SIDE_PX {
     bail!(
-      "region is {w}x{h} physical pixels; the encoder needs at least \
-       {MIN_RECORD_SIDE_PX}x{MIN_RECORD_SIDE_PX}"
+      "region is {w}x{h} physical pixels, under the encoder's \
+       {MIN_RECORD_SIDE_PX}x{MIN_RECORD_SIDE_PX} minimum"
     );
   }
   Ok(Some(Crop { x, y, w, h }))
@@ -361,7 +361,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let setup = if let RecTarget::Picker(space) = &target {
     let toplevels = capturer.enumerate_toplevels();
     match pick_recording_area(&outputs, toplevels, &warmed, *space)? {
-      None => bail!("selection cancelled; nothing written"),
+      None => bail!("selection cancelled, nothing written"),
       Some(PickedArea::Region(output, crop)) => Setup::Output(output, Area::Whole, Some(crop)),
       Some(PickedArea::Window {
         handle,
@@ -422,7 +422,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   };
   let (width, height) = crop.map_or_else(|| video.size(), |c| (c.w, c.h));
   if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-    bail!("capture size {width}x{height} is odd; H.265 4:2:0 needs even dimensions");
+    bail!("odd capture size {width}x{height}: H.265 4:2:0 needs even dimensions");
   }
 
   session::announce(&output, width, height, fps, codec);

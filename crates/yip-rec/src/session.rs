@@ -68,7 +68,7 @@ impl UiControl {
 /// prints the line a recording opens with, naming the output and stream
 pub(crate) fn announce(output: &OutputInfo, width: u32, height: u32, fps: u32, codec: &str) {
   eprintln!(
-    "recording {} ({width}x{height} @ {fps}fps, {codec}); Ctrl-C to stop",
+    "recording {} ({width}x{height} @ {fps}fps, {codec}), Ctrl-C to stop",
     output.name.as_deref().unwrap_or("?"),
   );
 }
@@ -95,7 +95,7 @@ pub(crate) fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) 
       || control.cancel.load(Ordering::Acquire)
       || control.abort.load(Ordering::Acquire)
     {
-      bail!("cancelled during countdown; nothing written");
+      bail!("cancelled during countdown, nothing written");
     }
   }
 }
@@ -452,7 +452,7 @@ fn report(
       );
       Ok(())
     }
-    (Err(e), Ok(())) => Err(e.context("recording stopped early; partial file finalized")),
+    (Err(e), Ok(())) => Err(e.context("recording stopped early, partial file finalized")),
     (Ok(()), Err(e)) => Err(e),
     (Err(loop_err), Err(fin_err)) => {
       Err(loop_err.context(format!("also failed to finalize: {fin_err:#}")))
