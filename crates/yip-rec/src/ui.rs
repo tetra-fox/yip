@@ -24,6 +24,7 @@
 //! chrome failure is never fatal: a compositor without layer-shell
 //! records fine, it just gets no on-screen controls (ctrl-c stops)
 
+use std::os::fd::AsRawFd as _;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -57,7 +58,9 @@ use smithay_client_toolkit::{
   },
 };
 use wayland_client::{
-  Connection, QueueHandle, delegate_noop,
+  Connection, EventQueue, QueueHandle,
+  backend::WaylandError,
+  delegate_noop,
   globals::registry_queue_init,
   protocol::{
     wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm,
@@ -118,8 +121,8 @@ impl UiHandle {
   fn finish(&mut self) {
     self.control.phase.store(PHASE_DONE, Ordering::Release);
     if let Some(t) = self.thread.take() {
-      // a stuck ui thread shouldn't wedge finalization; it polls at
-      // 10hz so a healthy one exits within ~100ms
+      // a panic in the ui thread is discarded since chrome failure is
+      // never fatal
       let _ = t.join();
     }
   }
@@ -671,6 +674,51 @@ impl UiState {
   }
 }
 
+/// the redraw cadence: the elapsed readout at 0.1s precision and the
+/// countdown ring animation both step at it
+const TICK: Duration = Duration::from_millis(100);
+/// how long the compositor gets to configure the first surface
+const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// send queued requests, wait up to `timeout` for the compositor to send
+/// anything, and dispatch what arrived
+fn dispatch_within(
+  queue: &mut EventQueue<UiState>,
+  state: &mut UiState,
+  timeout: Duration,
+) -> Result<()> {
+  queue.flush().context("sending wayland requests")?;
+  if let Some(guard) = queue.prepare_read() {
+    let mut pfd = libc::pollfd {
+      fd: guard.connection_fd().as_raw_fd(),
+      events: libc::POLLIN,
+      revents: 0,
+    };
+    let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    // SAFETY: one valid pollfd, whose fd the guard keeps open
+    let n = unsafe { libc::poll(&mut pfd, 1, ms) };
+    if n < 0 {
+      let e = std::io::Error::last_os_error();
+      // the stop signal's handler interrupts the wait. the caller's next
+      // check sees what it set
+      if e.kind() != std::io::ErrorKind::Interrupted {
+        return Err(e).context("waiting on the wayland socket");
+      }
+    } else if n > 0 {
+      match guard.read() {
+        Ok(_) => {}
+        // a readable socket can still hold no complete message
+        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        Err(e) => return Err(e).context("reading wayland events"),
+      }
+    }
+  }
+  queue
+    .dispatch_pending(state)
+    .context("dispatching wayland events")?;
+  Ok(())
+}
+
 fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let conn = Connection::connect_to_env().context("wayland connect")?;
   let (globals, mut event_queue) = registry_queue_init::<UiState>(&conn)?;
@@ -737,12 +785,16 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   rehome_surface(&mut state, &qh, current_output)?;
 
   // pump until the first configure builds geometry, then draw
-  let deadline = Instant::now() + Duration::from_secs(2);
+  let deadline = Instant::now() + CONFIGURE_TIMEOUT;
   while state.geom.is_none() {
-    if Instant::now() > deadline {
+    if state.layer.is_none() {
+      anyhow::bail!("the compositor closed the chrome surface before configuring it");
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
       anyhow::bail!("layer surface never configured");
     }
-    event_queue.blocking_dispatch(&mut state)?;
+    dispatch_within(&mut event_queue, &mut state, left)?;
   }
   apply_input_region(&mut state)?;
 
@@ -761,7 +813,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     }
     // track at the display's paint cadence: a moving window causes
     // paints, each paint fires our frame callback, and we re-poll
-    // its geometry then. the 100ms poll timeout below still bounds
+    // its geometry then. the TICK wait below still bounds
     // the readout tick when the screen is static
     let tracking = matches!(state.spec.mode, UiMode::Window { .. }) && state.desk.is_some();
     if tracking && std::mem::take(&mut state.frame_due) {
@@ -795,23 +847,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         layer.wl_surface().commit();
       }
     }
-    event_queue.flush()?;
-    // 10hz tick: elapsed readout at 0.1s precision and the countdown
-    // border animation both update at this cadence
-    if let Some(guard) = event_queue.prepare_read() {
-      let mut pfd = libc::pollfd {
-        fd: std::os::fd::AsRawFd::as_raw_fd(&guard.connection_fd()),
-        events: libc::POLLIN,
-        revents: 0,
-      };
-      // SAFETY: one valid pollfd, 100ms timeout
-      let n = unsafe { libc::poll(&mut pfd, 1, 100) };
-      if n > 0 {
-        // WouldBlock = lost a (nonexistent) read race; ignore
-        let _ = guard.read();
-      }
-    }
-    event_queue.dispatch_pending(&mut state)?;
+    dispatch_within(&mut event_queue, &mut state, TICK)?;
   }
   Ok(())
 }
@@ -1434,8 +1470,9 @@ impl PointerHandler for UiState {
 
 impl LayerShellHandler for UiState {
   fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-    // compositor killed the chrome surface; recording continues
-    // without it
+    // the compositor took the surface away. recording continues without
+    // chrome, and nothing draws to the dead surface
+    drop_surface(self);
   }
   fn configure(
     &mut self,
