@@ -4,10 +4,10 @@
 //! platform-neutral loop in [`super::session`]. the loop and the finalize
 //! policy are the same code the wayland front uses
 //!
-//! scope for now: the non-interactive whole-monitor targets (-d, and
-//! --fullscreen = the monitor under the cursor). region crops, the
-//! interactive picker, chrome, and desktop audio are later milestones; the
-//! picker in particular is blocked on a wgpu dx12 transparency bug
+//! scope: the non-interactive whole-monitor targets (-d, and --fullscreen =
+//! the monitor under the cursor). region crops, the interactive picker,
+//! chrome and desktop audio are later milestones. the picker in particular is
+//! blocked on a wgpu dx12 transparency bug
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -21,7 +21,7 @@ use yip_capture::stream::DuplicationStream;
 
 use super::{RecCli, RecTarget, encoder, session};
 
-/// set by the console ctrl handler; the recording loop polls it and
+/// set by the console ctrl handler. the recording loop polls it and
 /// finalizes. mirrors the linux front's signal-set STOP
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -92,7 +92,6 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     bail!("monitor is {width}x{height}; H.265 4:2:0 needs even dimensions");
   }
 
-  // default to the display's native refresh; --fps overrides
   let fps = rec.fps.unwrap_or_else(|| stream.refresh_hz());
   // fail fast on encoder availability before the countdown, so a cancelled
   // countdown leaves no file behind
