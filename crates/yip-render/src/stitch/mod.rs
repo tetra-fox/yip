@@ -349,7 +349,8 @@ pub(crate) fn intended_output(
   let max_scale = intersecting
     .iter()
     .map(|&i| placements[i].physical_per_logical().0)
-    .fold(1.0_f64, f64::max);
+    .reduce(f64::max)
+    .expect("intersecting is non-empty");
   let out_w = (bounds.width() * max_scale).round().max(1.0) as u32;
   let out_h = (bounds.height() * max_scale).round().max(1.0) as u32;
   Some(IntendedOutput {
@@ -532,6 +533,16 @@ mod tests {
     ];
     assert_eq!(wgsl, rust);
     assert_eq!(span, size_of::<StitchUniforms>());
+  }
+
+  #[test]
+  fn intended_output_keeps_scale_below_one() {
+    // a 1920x1080 mode shown as 3840x2160 logical stitches at its own buffer
+    // size, the same as the shm path saves
+    let p = OutputCapture::for_test(0, 0, 3840, 2160, 0.5);
+    let plan =
+      intended_output(std::slice::from_ref(&p), p.logical_rect()).expect("rect is on the output");
+    assert_eq!(plan.dims, (1920, 1080));
   }
 }
 

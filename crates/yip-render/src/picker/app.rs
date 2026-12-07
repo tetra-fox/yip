@@ -405,8 +405,9 @@ fn tooltip_lines(
 
   // the readout is in `tooltip_space`. internal math stays logical, and
   // physical multiplies by scale. line 1 is the cursor. line 2, shown whenever
-  // a rect is, is the selection size, at the max scale of the monitors it
-  // covers so it matches what gpu_stitch writes
+  // a rect is, is the selection size, at the stitch's scale so it matches
+  // what gpu_stitch writes. a rect over no monitor stitches nothing, so it
+  // reads in -R units
   let global_scale = OutputCapture::global_scale(all_placements);
   let coord_scale = match tooltip_space {
     yip_capture::CoordinateSpace::Logical => 1.0,
@@ -420,11 +421,9 @@ fn tooltip_lines(
   lines.extend(sel.map(|sel| {
     let size_scale = match tooltip_space {
       yip_capture::CoordinateSpace::Logical => 1.0,
-      yip_capture::CoordinateSpace::Physical => all_placements
-        .iter()
-        .filter(|p| p.logical_rect().intersects(&sel))
-        .map(|p| p.physical_per_logical().0)
-        .fold(1.0_f64, f64::max),
+      yip_capture::CoordinateSpace::Physical => {
+        intended_output(all_placements, sel).map_or(global_scale, |plan| plan.max_scale)
+      }
     };
     let w = (sel.width() * size_scale).round() as i64;
     let h = (sel.height() * size_scale).round() as i64;
