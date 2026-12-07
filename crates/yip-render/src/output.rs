@@ -51,18 +51,23 @@ impl Destination {
 /// expand strftime codes against local time and resolve to an absolute
 /// path, shared by the screenshot and recording front-ends (output paths
 /// outlive this process's cwd: daemon requests, the recording session).
-/// `%` not followed by a valid spec is a jiff error, surfaced instead of
-/// a corrupted path. the stdout sentinel passes through untouched
+/// `%` not followed by a valid spec is a jiff error, and a path with `%`
+/// that isn't UTF-8 is an error too, both surfaced instead of a corrupted
+/// path. the stdout sentinel passes through untouched
 pub fn resolve_output_path(p: &Path) -> Result<PathBuf> {
   if p.as_os_str() == STDOUT_SENTINEL {
     return Ok(p.to_path_buf());
   }
-  let p_str = p.to_string_lossy();
-  let expanded = if p_str.contains('%') {
-    let template = p_str.into_owned();
+  let expanded = if p.as_os_str().as_encoded_bytes().contains(&b'%') {
+    let template = p.to_str().with_context(|| {
+      format!(
+        "output path {} has strftime codes but isn't valid UTF-8",
+        p.display()
+      )
+    })?;
     let now = jiff::Zoned::now();
     PathBuf::from(
-      jiff::fmt::strtime::format(&template, &now)
+      jiff::fmt::strtime::format(template, &now)
         .with_context(|| format!("expanding strftime in output path {template:?}"))?,
     )
   } else {
@@ -110,6 +115,14 @@ pub fn output_summary(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  #[cfg(unix)]
+  fn strftime_path_must_be_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff-%H.png"));
+    assert!(resolve_output_path(path).is_err());
+  }
 
   #[test]
   fn file_error_names_the_path() {
