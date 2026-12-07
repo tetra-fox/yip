@@ -122,6 +122,7 @@ pub(crate) fn run_recording(
     let _ = pool_tx.send(vec![0u8; frame_bytes]);
   }
   let captured = AtomicU64::new(0);
+  let encoder_done = AtomicBool::new(false);
   let audio_wanted = audio.is_some();
 
   thread::scope(|s| -> Result<()> {
@@ -135,6 +136,7 @@ pub(crate) fn run_recording(
         control,
         hard_stop,
         &captured,
+        &encoder_done,
       )
     });
     capture_produce(
@@ -146,6 +148,7 @@ pub(crate) fn run_recording(
       control,
       hard_stop,
       &captured,
+      &encoder_done,
     );
     // producer stopped; drop the frame sender so a blocked encoder recv
     // wakes. the audio backend stops before its queue is forwarded, so
@@ -166,7 +169,7 @@ pub(crate) fn run_recording(
 /// the capture producer: convert each present into a pooled buffer and hand it
 /// to the encoder. runs unpaced (the source's `next_frame` blocks for the next
 /// present) so the per-frame convert + copy never lands on the encoder's
-/// pacing path. exits on a stop flag or when the encoder drops the pool
+/// pacing path. exits on a stop flag or once the encoder is done
 #[allow(clippy::too_many_arguments)]
 fn capture_produce(
   source: &mut dyn FrameSource,
@@ -177,11 +180,16 @@ fn capture_produce(
   control: &UiControl,
   hard_stop: &AtomicBool,
   captured: &AtomicU64,
+  encoder_done: &AtomicBool,
 ) {
   loop {
+    // encoder_done is how a --duration limit or an encoder error stops the
+    // producer on a static screen, where next_frame keeps timing out and
+    // the pool and frame channel below are never touched
     if hard_stop.load(Ordering::Acquire)
       || control.stop.load(Ordering::Acquire)
       || control.abort.load(Ordering::Acquire)
+      || encoder_done.load(Ordering::Acquire)
     {
       return;
     }
@@ -202,8 +210,8 @@ fn capture_produce(
         return;
       }
     }
-    // a free buffer to hand off; recv errors once the encoder exits and
-    // drops the pool sender, which is how max_frames stops the producer
+    // a free buffer to hand off. recv errors once the encoder exits and
+    // drops the pool sender, which wakes a producer blocked here
     let Ok(mut buf) = pool_rx.recv() else {
       return;
     };
@@ -232,15 +240,23 @@ fn encode_loop(
   control: &UiControl,
   hard_stop: &AtomicBool,
   captured: &AtomicU64,
+  encoder_done: &AtomicBool,
 ) -> Result<()> {
-  let mut enc = encoder::open(
+  let opened = encoder::open(
     params.choice,
     &params.output,
     params.width,
     params.height,
     params.fps,
     audio_wanted,
-  )?;
+  );
+  let mut enc = match opened {
+    Ok(enc) => enc,
+    Err(e) => {
+      encoder_done.store(true, Ordering::Release);
+      return Err(e);
+    }
+  };
 
   let frame_dur = Duration::from_secs_f64(1.0 / f64::from(params.fps));
   // the instant video frame 0 stands for, and the origin audio lines up to
@@ -296,6 +312,7 @@ fn encode_loop(
       }
     }
   })();
+  encoder_done.store(true, Ordering::Release);
 
   // the producer blocks on the pool when it runs ahead, so the pool goes
   // before waiting on it below
@@ -422,6 +439,102 @@ fn audio_lead(epoch: Instant, received: Instant, frames: usize, rate: u32) -> Le
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  use std::sync::mpsc::RecvTimeoutError;
+
+  const W: u32 = 320;
+  const H: u32 = 240;
+
+  /// what a [`FakeSource`] does once its frames run out
+  enum After {
+    /// time out every call, like a static screen
+    Idle,
+    /// fail, like a closed window or an unplugged output
+    Fail,
+  }
+
+  struct FakeSource {
+    frames: usize,
+    after: After,
+    rgba: Vec<u8>,
+  }
+
+  impl FakeSource {
+    fn new(frames: usize, after: After) -> Self {
+      Self {
+        frames,
+        after,
+        rgba: vec![128; (W * H * 4) as usize],
+      }
+    }
+  }
+
+  impl FrameSource for FakeSource {
+    fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
+      if self.frames > 0 {
+        self.frames -= 1;
+        return Ok(true);
+      }
+      match self.after {
+        After::Idle => {
+          thread::sleep(deadline.saturating_duration_since(Instant::now()));
+          Ok(false)
+        }
+        After::Fail => bail!("source went away"),
+      }
+    }
+
+    fn rgba(&self) -> &[u8] {
+      &self.rgba
+    }
+  }
+
+  /// run a software-encoded recording of `source` with no stop flag ever
+  /// set, so only the loop itself can end it. a hang fails the test
+  /// instead of wedging the suite
+  fn record_unattended(
+    name: &str,
+    mut source: FakeSource,
+    max_frames: Option<i64>,
+  ) -> (Result<()>, Vec<u8>) {
+    let output = std::env::temp_dir().join(format!("yip-rec-session-{name}.mp4"));
+    let params = RecordParams {
+      choice: EncoderChoice::Software,
+      output: output.clone(),
+      width: W,
+      height: H,
+      fps: 30,
+      max_frames,
+    };
+    let (done_tx, done_rx) = channel();
+    thread::spawn(move || {
+      let control = UiControl::new();
+      let hard_stop = AtomicBool::new(false);
+      let result = run_recording(&mut source, params, &control, &hard_stop, None);
+      // the receiver is gone only when the test already timed out
+      let _ = done_tx.send(result);
+    });
+    let result = match done_rx.recv_timeout(Duration::from_secs(10)) {
+      Ok(result) => result,
+      Err(RecvTimeoutError::Timeout) => panic!("the recording never finished"),
+      Err(RecvTimeoutError::Disconnected) => panic!("the recording thread panicked"),
+    };
+    let bytes = std::fs::read(&output).expect("read output");
+    std::fs::remove_file(&output).expect("remove output");
+    (result, bytes)
+  }
+
+  /// whether `bytes` holds a top-level mp4 box named `name`
+  fn has_box(bytes: &[u8], name: &[u8; 4]) -> bool {
+    bytes.windows(4).any(|w| w == name)
+  }
+
+  #[test]
+  fn duration_limit_ends_a_recording_of_a_static_screen() {
+    let (result, bytes) = record_unattended("static", FakeSource::new(1, After::Idle), Some(3));
+    result.expect("recording");
+    assert!(has_box(&bytes, b"moov"), "no trailer written");
+  }
 
   const NANOS_PER_FRAME: f64 = 1e9 / RATE as f64;
 
