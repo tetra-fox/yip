@@ -32,8 +32,8 @@ pub(crate) enum PickerInput {
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum PickerKey {
   Escape,
-  /// toggles window-mode (macOS-style snap to hovered toplevel).
-  /// No-op on backends that can't enumerate toplevels
+  /// toggles window-mode (macOS-style snap to hovered toplevel). with no
+  /// toplevels to snap to it snaps to the monitor under the cursor
   Space,
   ArrowUp,
   ArrowDown,

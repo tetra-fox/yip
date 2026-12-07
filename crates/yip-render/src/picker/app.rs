@@ -385,9 +385,9 @@ fn fill_tooltip(
   // tooltip text reports cursor + selection in the user's chosen space:
   // `-r` -> logical (slurp units), `-R` -> physical (max-scale, the
   // PNG's pixels). internal math stays logical; physical multiplies by
-  // scale. line 1 is the cursor; line 2 (drag only) is the selection
-  // size, which in physical mode uses the actual intersection scale so
-  // it matches what gpu_stitch writes
+  // scale. line 1 is the cursor; line 2, shown whenever a rect is, is
+  // the selection size, which in physical mode uses the actual
+  // intersection scale so it matches what gpu_stitch writes
   let global_scale = OutputCapture::global_scale(all_placements);
   let coord_scale = match tooltip_space {
     yip_capture::CoordinateSpace::Logical => 1.0,
@@ -586,16 +586,15 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
       PickerOutcome::Continue
     }
     PickerKey::Space => {
-      // toggle window-mode. first entry on a backend without a
-      // toplevel source prints a hint, then falls back to per-monitor
-      // selection. Space is a no-op in Display mode (-D)
+      // toggle window-mode. with no windows to snap to, the first entry
+      // logs a hint, then falls back to per-monitor selection. Space is
+      // a no-op in Display mode (-D)
       match state.mode {
         PickerMode::Drag => {
           if state.toplevels.is_empty() && !state.window_mode_hint_shown {
             state.window_mode_hint_shown = true;
             tracing::info!(
-              "window-mode: no toplevel source for this compositor - \
-                             falling back to per-monitor selection"
+              "window-mode: no windows to snap to, falling back to per-monitor selection"
             );
           }
           state.mode = PickerMode::Window;
@@ -705,7 +704,7 @@ pub(crate) fn mark_all_dirty(state: &mut PickerState) {
   state.dirty.extend(0..state.windows.len());
 }
 
-/// mark one window dirty (after a Configure size-change)
+/// queue one window for redraw
 pub(crate) fn mark_window_dirty(state: &mut PickerState, window: usize) {
   if !state.dirty.contains(&window) {
     state.dirty.push(window);

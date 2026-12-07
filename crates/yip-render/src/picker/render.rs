@@ -15,16 +15,16 @@ use crate::stitch::{StitchResources, upload_screenshots};
 /// pair of corners describing a selection rect in VD coords
 pub(super) type Corners = ((f64, f64), (f64, f64));
 
-/// how long the window-mode rect takes to slide to a newly-hovered
-/// window. 150ms with ease-out-cubic
+/// how long the snap-mode rect (window or display) takes to slide to the
+/// next hovered target. ease-out-cubic
 const TWEEN_DURATION: Duration = Duration::from_millis(150);
 
 /// how long the whole overlay takes to fade in at open (windows only; other
 /// compositors animate the window themselves). ease-out-cubic
 const FADE_DURATION: Duration = Duration::from_millis(250);
 
-/// running tween between two rects, live only in window-mode while the
-/// rect is mid-flight; cleared once it settles
+/// running tween between two rects, live only in a snap mode (window or
+/// display) while the rect is mid-flight. cleared once it settles
 pub(super) struct Tween {
   pub(super) start: Corners,
   pub(super) end: Corners,
@@ -119,12 +119,12 @@ pub(crate) struct PickerState {
   pub(super) mode: PickerMode,
   /// true: the base scene is a frozen capture (screenshots). false:
   /// the live desktop shows through (recording); implies the
-  /// recording drag rules (single-monitor clamp, even snapping) and
-  /// no magnifier
+  /// recording drag rules (single-monitor clamp, even snapping), and
+  /// the magnifier only with `live_mag`
   pub(super) freeze: bool,
   /// see [`DragClamp`]; `None` outside recording or before a press
   pub(super) drag_clamp: Option<DragClamp>,
-  /// one-shot stderr-hint flag for backends without a toplevel source
+  /// one-shot flag for the "no windows to snap to" hint
   pub(super) window_mode_hint_shown: bool,
   /// backend-supplied OS pointer warp, set after `create_picker_state`.
   /// `None` when the platform can't warp (cursor_vd still updates)
@@ -135,9 +135,9 @@ pub(crate) struct PickerState {
   /// tab toggles the tooltip + magnifier; some selections want the
   /// pixels underneath unobstructed
   pub(super) hud_visible: bool,
-  /// corners last shown in window-mode, the start point for a tween when
-  /// the cursor moves to a new window. None outside window mode or before
-  /// the first window-mode frame
+  /// corners last shown in a snap mode (window or display), the start
+  /// point for a tween when the cursor moves to a new target. `None` in
+  /// drag mode or before the first snap-mode frame
   pub(super) last_window_corners: Option<Corners>,
   /// active rect-slide animation, set only while a tween is in progress
   pub(super) tween: Option<Tween>,
@@ -354,9 +354,9 @@ pub(super) struct Uniforms {
   // 1.0 / window physical size, for a true 1-pixel border and for
   // converting tooltip dims between window-pixel and UV in the shader
   pub(super) pixel_size: [f32; 2],
-  // tooltip overlay near the cursor: cursor VD coords (idle) or the
-  // selection size (drag). origin + size in UV (0..1); count is the
-  // active glyph count (0..16); visible=0 skips it
+  // tooltip overlay near the cursor. line 1 is the cursor in the tooltip
+  // space. origin + size in UV (0..1); count is the active glyph count
+  // (0..16); visible=0 skips it
   pub(super) tooltip_origin: [f32; 2],
   pub(super) tooltip_size: [f32; 2],
   pub(super) tooltip_count: u32,
@@ -368,8 +368,8 @@ pub(super) struct Uniforms {
   // (physical_size / logical_size)` so the tooltip's apparent size holds
   // across display scales; the shader derives all cell dims from it
   pub(super) tooltip_font_scale: f32,
-  // optional second line (drag mode: "X, Y" on line 1, "W x H" on line
-  // 2). 0 contracts the tooltip to one row
+  // optional second line, the selection size "W x H" whenever a rect is
+  // shown. 0 contracts the tooltip to one row
   pub(super) tooltip_count2: u32,
   pub(super) tooltip_glyphs2: [u32; 4],
   // magnifier: nearest-neighbor zoom around the cursor. 1 only on the
