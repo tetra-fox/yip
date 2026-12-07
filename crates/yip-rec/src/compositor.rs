@@ -6,9 +6,8 @@
 //! window was picked).
 //!
 //! today: hyprland, found by its env var, and KWin, found by its D-Bus
-//! service. both answer window geometry. sway's i3 ipc tree is the obvious next impl for window
-//! geometry; the windows port answers both from win32 in its own backend
-//! rather than through this detection
+//! service. both answer window geometry. the windows port answers both
+//! from win32 in its own backend rather than through this detection
 
 use std::collections::HashMap;
 
