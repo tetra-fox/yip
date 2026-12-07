@@ -9,7 +9,7 @@ use yip_capture::{OutputCapture, Rect};
 use super::app::mark_window_dirty;
 use super::geom::{Modifiers, local_uv_for_selection};
 use super::state::{DEFAULT_MAGNIFIER_VIEWPORT, MAGNIFIER_REGION_PAD, PickerMode, PickerState};
-use crate::stitch::{StitchResources, intended_output, upload_screenshots};
+use crate::stitch::{StitchResources, upload_screenshots};
 
 /// backend-supplied raw handles for one picker window
 ///
@@ -338,19 +338,35 @@ fn tooltip_lines(
   lines.extend(sel.map(|sel| {
     let size_scale = match tooltip_space {
       yip_capture::CoordinateSpace::Logical => 1.0,
-      yip_capture::CoordinateSpace::Physical => match intended_output(all_placements, sel) {
-        Some(plan) => plan.max_scale,
-        // a drag level with its anchor has no area and covers no monitor. it
-        // lies on the one under the cursor
-        None if sel.width() == 0.0 || sel.height() == 0.0 => placement.physical_per_logical().0,
-        None => global_scale,
-      },
+      yip_capture::CoordinateSpace::Physical => all_placements
+        .iter()
+        .filter(|p| lies_on(&sel, &p.logical_rect()))
+        .map(|p| p.physical_per_logical().0)
+        .reduce(f64::max)
+        .unwrap_or(global_scale),
     };
     let w = (sel.width() * size_scale).round() as i64;
     let h = (sel.height() * size_scale).round() as i64;
     format!("{w} x {h}")
   }));
   Some(lines)
+}
+
+/// returns whether `sel` covers part of `mon`, a flat selection included
+///
+/// an axis with extent must overlap the monitor's. a zero-extent axis must lie
+/// on it, half-open like [`Rect::contains`]. for a rect with area this equals
+/// [`Rect::intersects`]
+fn lies_on(sel: &Rect, mon: &Rect) -> bool {
+  let axis = |lo: f64, hi: f64, mon_lo: f64, mon_hi: f64| {
+    if hi > lo {
+      lo < mon_hi && hi > mon_lo
+    } else {
+      mon_lo <= lo && lo < mon_hi
+    }
+  };
+  axis(sel.min_x, sel.max_x, mon.min_x, mon.max_x)
+    && axis(sel.min_y, sel.max_y, mon.min_y, mon.max_y)
 }
 
 /// places a tooltip of `size` physical px beside the cursor
@@ -1016,6 +1032,31 @@ mod tests {
     let tall = Rect::from_corners((100.0, 100.0), (300.0, 101.0));
     assert_eq!(size_line(flat), "400 x 0");
     assert_eq!(size_line(tall), "400 x 2");
+  }
+
+  #[test]
+  fn flat_drag_across_a_seam_reads_at_the_max_scale() {
+    let placements = [
+      OutputCapture::for_test(0, 0, 1920, 1080, 1.0),
+      OutputCapture::for_test(1920, 0, 1920, 1080, 2.0),
+    ];
+    // the cursor is on the 1x monitor, the anchor on the 2x one
+    let size_line = |sel: Rect| {
+      tooltip_lines(
+        (100.0, 100.0),
+        Some(sel),
+        &placements[0],
+        &placements,
+        yip_capture::CoordinateSpace::Physical,
+      )
+      .expect("cursor is on the monitor")
+      .pop()
+      .expect("a selection adds its size line")
+    };
+    let flat = Rect::from_corners((100.0, 100.0), (2500.0, 100.0));
+    let tall = Rect::from_corners((100.0, 100.0), (2500.0, 101.0));
+    assert_eq!(size_line(flat), "4800 x 0");
+    assert_eq!(size_line(tall), "4800 x 2");
   }
 
   /// builds a live picker without a magnifier source on the wgpu noop backend
