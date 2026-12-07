@@ -3,7 +3,7 @@
 //! the panel shows the countdown or elapsed time and has stop and abort
 //! buttons. ring and panel draw into one layer surface covering the output,
 //! on a thread with its own wayland connection so the capture loop never
-//! blocks on ui events. the two sides talk through [`UiControl`].
+//! blocks on ui events. the two sides talk through [`UiControl`]
 //!
 //! the surface anchors to all four output edges, so its physical origin is
 //! exactly the output's and nothing depends on how the compositor rounds a
@@ -11,7 +11,7 @@
 //! allocated at the output's exact physical resolution, buffer pixels map 1:1
 //! to hardware pixels, and the ring can sit right against the crop with no
 //! bleed and no gap. it also sidesteps a Hyprland bug where a 1-logical-px
-//! surface at a fractional physical offset is culled outright.
+//! surface at a fractional physical offset is culled outright
 //!
 //! geometry is in physical pixels. logical units come in with the configure
 //! size, pointer positions and window geometry, size the ui elements, and go
@@ -21,7 +21,7 @@
 //! full-monitor recordings have no outside space for a ring, so they
 //! get a transient centered countdown overlay instead.
 //! [`UiHandle::begin_recording`] waits for it to be torn down, so capture
-//! starts without it.
+//! starts without it
 //!
 //! chrome failure is never fatal: a compositor without layer-shell
 //! records fine, it just gets no on-screen controls (ctrl-c stops)
