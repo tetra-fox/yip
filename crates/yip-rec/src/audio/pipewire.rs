@@ -35,7 +35,7 @@ struct PipewireBackend {
 
 impl AudioBackend for PipewireBackend {
   fn stop(&mut self) {
-    // send fails when the loop already quit; nothing to signal then
+    // send fails when the loop already quit. nothing to signal then
     let _ = self.stop.send(());
     if let Some(t) = self.thread.take()
       && t.join().is_err()
