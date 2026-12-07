@@ -169,7 +169,6 @@ row_label() {
 # holding the current clipboard
 stop_daemon() {
     "$BIN" daemon stop >/dev/null 2>&1 || true
-    sleep 0.3
 }
 
 bench_yip_oneshot() {

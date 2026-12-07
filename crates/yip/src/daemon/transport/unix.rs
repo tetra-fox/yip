@@ -17,17 +17,34 @@ use yip_capture::NAME;
 
 pub(crate) type Stream = UnixStream;
 
-/// bound socket plus the lock that makes this process the only daemon
-///
-/// the kernel releases the lock when the process exits, however it exits
-pub(crate) struct Listener {
-  socket: UnixListener,
-  _lock: File,
-}
+/// bound daemon socket
+pub(crate) struct Listener(UnixListener);
 
 impl Listener {
   pub(crate) fn incoming(&self) -> Incoming<'_> {
-    self.socket.incoming()
+    self.0.incoming()
+  }
+}
+
+/// the lock that makes this process the only daemon, and its socket path
+///
+/// kept apart from the [`Listener`] so the daemon can give up the endpoint
+/// while the accept thread still owns the listener. the kernel releases the
+/// lock when the process exits, however it exits
+pub(crate) struct Claim {
+  socket: PathBuf,
+  _lock: File,
+}
+
+impl Claim {
+  /// unlinks the socket and drops the lock, so a new daemon can bind
+  ///
+  /// the lock is still held while unlinking, so the socket at the path is
+  /// this daemon's
+  pub(crate) fn release(self) {
+    if let Err(e) = std::fs::remove_file(&self.socket) {
+      tracing::warn!(error = %e, path = %self.socket.display(), "daemon socket not removed");
+    }
   }
 }
 
@@ -64,12 +81,12 @@ pub(crate) fn connect() -> io::Result<Stream> {
   UnixStream::connect(socket_path(&runtime_dir()?))
 }
 
-/// bind the daemon listener. fails when another daemon holds the lock
-pub(crate) fn listen() -> Result<Listener> {
+/// binds the daemon listener, failing when another daemon holds the lock
+pub(crate) fn listen() -> Result<(Claim, Listener)> {
   bind(&runtime_dir().context("finding the daemon socket directory")?)
 }
 
-fn bind(dir: &Path) -> Result<Listener> {
+pub(crate) fn bind(dir: &Path) -> Result<(Claim, Listener)> {
   let lock_path = lock_path(dir);
   let lock = File::options()
     .create(true)
@@ -95,20 +112,13 @@ fn bind(dir: &Path) -> Result<Listener> {
     Err(_) => {}
   }
   let socket = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
-  Ok(Listener {
-    socket,
-    _lock: lock,
-  })
-}
-
-/// unlinks the socket at shutdown
-///
-/// the lock is still held here, so the socket at the path is this daemon's
-pub(crate) fn cleanup() {
-  let removed = runtime_dir().and_then(|dir| std::fs::remove_file(socket_path(&dir)));
-  if let Err(e) = removed {
-    tracing::warn!(error = %e, "daemon socket not removed");
-  }
+  Ok((
+    Claim {
+      socket: path,
+      _lock: lock,
+    },
+    Listener(socket),
+  ))
 }
 
 #[cfg(test)]

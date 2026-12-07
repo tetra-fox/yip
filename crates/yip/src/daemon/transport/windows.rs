@@ -10,7 +10,7 @@
 //!   first
 //!
 //! unlike the unix socket there's no filesystem artifact: closing the last
-//! handle removes the pipe, so `cleanup` is a no-op
+//! handle removes the pipe, so releasing the [`Claim`] does nothing
 
 use std::cell::Cell;
 use std::io::{self, Read, Write};
@@ -282,20 +282,33 @@ pub(crate) fn connect() -> io::Result<Stream> {
 ///
 /// FIRST_PIPE_INSTANCE makes this fail if another daemon already holds the
 /// name, so two daemons can't both serve
-pub(crate) fn listen() -> Result<Listener> {
+pub(crate) fn listen() -> Result<(Claim, Listener)> {
   let name = pipe_name_wide().context("naming the daemon pipe")?;
   let security = UserOnlySecurity::new().context("building the daemon pipe's DACL")?;
   let handle = create_instance(&name, &security, true)
     .context("creating the daemon pipe (is a daemon already running?)")?;
-  Ok(Listener {
-    name,
-    security,
-    first: Cell::new(Some(handle)),
-  })
+  Ok((
+    Claim,
+    Listener {
+      name,
+      security,
+      first: Cell::new(Some(handle)),
+    },
+  ))
 }
 
-/// does nothing, since a named pipe has no filesystem entry to remove
-pub(crate) const fn cleanup() {}
+/// the daemon's hold on the pipe name, matching the unix lock
+///
+/// the pipe instances the accept thread owns are the hold, and they close
+/// with the process
+pub(crate) struct Claim;
+
+impl Claim {
+  /// does nothing, since a named pipe has no filesystem entry to remove
+  // takes self to match the unix claim at the shared call site
+  #[allow(clippy::unused_self)]
+  pub(crate) const fn release(self) {}
+}
 
 /// returns a human-readable endpoint for log lines
 pub(crate) fn endpoint_display() -> String {

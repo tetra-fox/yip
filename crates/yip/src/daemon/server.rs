@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
 use std::thread;
 
@@ -26,11 +27,13 @@ enum DaemonMsg {
   Fire(Cli),
   /// request to stop the daemon
   ///
-  /// from `yip daemon stop`, SIGINT or SIGTERM, or a windows console event
+  /// from `yip daemon stop`, SIGINT or SIGTERM, or a windows console event.
+  /// a stop client's stream rides along, and it gets its ack once the
+  /// daemon has let go of its endpoint
   ///
   /// breaks the main loop so `DaemonApp` and its wgpu state drop in order
   /// before exit
-  Shutdown,
+  Shutdown { ack: Option<transport::Stream> },
 }
 
 struct DaemonApp {
@@ -153,7 +156,7 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
     if let Some(signal) = signals.forever().next() {
       tracing::debug!(signal, "shutdown signal received");
       // a closed channel means the main loop already exited
-      let _ = tx.send(DaemonMsg::Shutdown);
+      let _ = tx.send(DaemonMsg::Shutdown { ack: None });
     }
   });
   Ok(())
@@ -180,7 +183,7 @@ unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core
     && let Some(tx) = guard.as_ref()
   {
     // a closed channel means the main loop already exited
-    let _ = tx.send(DaemonMsg::Shutdown);
+    let _ = tx.send(DaemonMsg::Shutdown { ack: None });
   }
   windows::core::BOOL(1)
 }
@@ -212,7 +215,7 @@ pub(crate) fn run() -> Result<()> {
   // falling back to the cold one-shot path
   let (tx, rx) = channel::<DaemonMsg>();
   install_shutdown_signals(tx.clone())?;
-  let listener = transport::listen()?;
+  let (claim, listener) = transport::listen()?;
   tracing::info!(endpoint = %transport::endpoint_display(), "daemon listening");
 
   // register global hotkeys where the platform supports them. a press
@@ -274,6 +277,7 @@ pub(crate) fn run() -> Result<()> {
   // serialize all capture and wgpu work on this thread. socket workers
   // send requests via mpsc, and the picker runs to completion before the
   // next request
+  let mut stopper = None;
   while let Ok(msg) = rx.recv() {
     match msg {
       DaemonMsg::Request { cli, respond } => {
@@ -291,13 +295,41 @@ pub(crate) fn run() -> Result<()> {
           tracing::warn!(error = resp.stderr.trim_end(), "hotkey request failed");
         }
       }
-      DaemonMsg::Shutdown => break,
+      DaemonMsg::Shutdown { ack } => {
+        stopper = ack;
+        break;
+      }
     }
   }
   tracing::info!("daemon stopping");
   drop(app);
-  transport::cleanup();
+  // stop clients that queued behind the first are acked too. queued
+  // captures drop their responders and fail with "daemon dropped response"
+  let others = rx.try_iter().filter_map(|msg| match msg {
+    DaemonMsg::Shutdown { ack } => ack,
+    DaemonMsg::Request { .. } | DaemonMsg::Fire(_) => None,
+  });
+  release_then_ack(claim, stopper.into_iter().chain(others));
   Ok(())
+}
+
+/// gives up the daemon's endpoint, then tells each stop client it stopped
+///
+/// the ack comes last so `yip daemon stop && yip daemon start` finds the
+/// lock and the endpoint free
+fn release_then_ack(claim: transport::Claim, stoppers: impl IntoIterator<Item = impl Write>) {
+  claim.release();
+  let stopped = Response {
+    exit_code: 0,
+    stdout: Vec::new(),
+    stderr: format!("{}: daemon stopped\n", yip_capture::NAME),
+  };
+  for mut stream in stoppers {
+    // a stop client that already hung up has nobody left to tell
+    if let Err(e) = write_response(&mut stream, &stopped) {
+      tracing::debug!(error = %format_args!("{e:#}"), "stop client dropped before its ack");
+    }
+  }
 }
 
 fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Result<()> {
@@ -317,22 +349,14 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
     }
   };
   match msg {
-    // `yip daemon stop`: ack the client, then wake the main loop so it drops
-    // the app in order and exits. the ack goes first because the main loop's
-    // exit ends this thread wherever it is
+    // `yip daemon stop`: the main loop acks once the daemon is gone, so the
+    // stream goes with the message
     ClientMessage::Shutdown => {
       tracing::debug!("stop requested by a client");
-      let acked = write_response(
-        &mut stream,
-        &Response {
-          exit_code: 0,
-          stdout: Vec::new(),
-          stderr: format!("{}: daemon stopped\n", yip_capture::NAME),
-        },
-      );
-      // a closed channel means the main loop already exited
-      let _ = tx.send(DaemonMsg::Shutdown);
-      acked
+      // a closed channel means run already returned and the process is
+      // exiting. the client then reads an EOF from the dropped stream
+      let _ = tx.send(DaemonMsg::Shutdown { ack: Some(stream) });
+      Ok(())
     }
     ClientMessage::Screenshot(cli) => {
       tracing::debug!("screenshot request received");
@@ -363,23 +387,59 @@ mod tests {
   use crate::daemon::write_request;
 
   #[test]
-  fn stop_acks_before_the_main_loop_hears_of_it() {
-    // the main loop's exit ends the connection thread, so an ack written
-    // after Shutdown is posted can be cut off
+  fn stop_request_hands_its_stream_to_the_main_loop() {
+    // the main loop acks after teardown, so the connection thread must not
     let (mut client, server) = UnixStream::pair().expect("socket pair");
     write_request(&mut client, &ClientMessage::Shutdown).expect("write the stop request");
     let (tx, rx) = channel();
-    let conn = thread::spawn(move || handle_connection(server, tx));
-    assert!(matches!(rx.recv(), Ok(DaemonMsg::Shutdown)));
+    handle_connection(server, tx).expect("handle the stop");
+    let Ok(DaemonMsg::Shutdown { ack: Some(_held) }) = rx.recv() else {
+      panic!("no Shutdown carrying the client's stream");
+    };
     client.set_nonblocking(true).expect("nonblocking client");
     let mut byte = [0u8; 1];
-    assert!(
-      matches!(client.read(&mut byte), Ok(1)),
-      "no ack yet when Shutdown arrived"
+    let read = client.read(&mut byte).map_err(|e| e.kind());
+    assert_eq!(
+      read,
+      Err(std::io::ErrorKind::WouldBlock),
+      "acked before teardown"
     );
-    conn
-      .join()
-      .expect("connection thread")
-      .expect("handle the stop");
+  }
+
+  /// stop client that tries to bind a new daemon the moment its ack lands
+  struct BindOnAck<'a> {
+    dir: &'a std::path::Path,
+    rebound: Option<Result<()>>,
+  }
+
+  impl Write for BindOnAck<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+      if self.rebound.is_none() {
+        self.rebound = Some(transport::bind(self.dir).map(drop));
+      }
+      Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+      Ok(())
+    }
+  }
+
+  #[test]
+  fn endpoint_is_free_once_the_stop_is_acked() {
+    // `yip daemon stop && yip daemon start` must not race the old daemon
+    let dir = std::env::temp_dir().join(format!("yip-stop-ack-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the runtime dir");
+    let (claim, listener) = transport::bind(&dir).expect("bind the first daemon");
+    let mut client = BindOnAck {
+      dir: &dir,
+      rebound: None,
+    };
+    release_then_ack(claim, [&mut client]);
+    // the old accept thread keeps its listener until the process exits
+    drop(listener);
+    let rebound = client.rebound.expect("stop client acked");
+    std::fs::remove_dir_all(&dir).expect("remove the runtime dir");
+    rebound.expect("bind once the stop is acked");
   }
 }

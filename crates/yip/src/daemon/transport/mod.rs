@@ -6,11 +6,13 @@
 #[cfg(unix)]
 mod unix;
 
+#[cfg(all(unix, test))]
+pub(super) use unix::bind;
 #[cfg(unix)]
-pub(super) use unix::{Stream, cleanup, connect, endpoint_display, listen};
+pub(super) use unix::{Claim, Stream, connect, endpoint_display, listen};
 
 #[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
-pub(super) use windows::{Stream, cleanup, connect, endpoint_display, listen};
+pub(super) use windows::{Claim, Stream, connect, endpoint_display, listen};
