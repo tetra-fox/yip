@@ -583,10 +583,9 @@ impl crate::Capturer for WaylandCapturer {
 
 impl Bindings {
   /// dmabuf-preferred output capture with shm fallback, the backing for an
-  /// [`OutputDelivery::GpuPreferred`](crate::OutputDelivery)
-  /// request. tries a zero-copy dmabuf for every output; any negotiation
-  /// hiccup (no dmabuf-v1, multi-GPU, no format overlap, allocation
-  /// failure, compositor rejection) drops the whole batch to shm
+  /// [`OutputDelivery::GpuPreferred`](crate::OutputDelivery) request.
+  /// without linux-dmabuf-v1, or when `drive_dmabuf_capture` declines, the
+  /// whole batch goes through shm
   fn capture_outputs_gpu_preferred(
     &self,
     ext: &ExtCapture,

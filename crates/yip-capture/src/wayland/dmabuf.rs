@@ -1,12 +1,15 @@
 //! dmabuf capture path: allocate a buffer via gbm on the compositor's DRM
 //! render node, wrap it as a wl_buffer through linux-dmabuf-v1, and hand
 //! the fd back to the caller (`DmabufHandle`) for the picker/stitch to
-//! import as a wgpu texture without touching the pixels.
+//! import as a wgpu texture without touching the pixels
 //!
-//! any negotiation hiccup (no dmabuf-v1, multi-GPU layout, no (fourcc,
-//! modifier) overlap, allocation failure, multi-plane format, compositor
-//! rejection at capture time) returns `Ok(None)` and the caller retries
-//! via shm
+//! `drive_dmabuf_capture` returns `Ok(None)`, and the caller retries via
+//! shm, when:
+//! - a session names no DRM device, or the outputs sit on different devices
+//! - no (fourcc, modifier) pair overlaps the driver's
+//! - gbm can't open the device, or the allocation fails or has more than
+//!   one plane
+//! - the compositor rejects the buffer at capture time
 
 use std::os::fd::AsFd;
 
