@@ -232,11 +232,8 @@ fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
     "v1".hash(&mut h);
     h.finish()
   };
-  let cache_dir = cache_home(
-    std::env::var_os("XDG_CACHE_HOME"),
-    std::env::var_os("HOME"),
-  )?
-  .join(yip_capture::NAME);
+  let cache_dir = cache_home(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))?
+    .join(yip_capture::NAME);
   Some(cache_dir.join(format!(
     "pipeline-cache-{adapter_key}-{shader_hash:016x}.bin"
   )))

@@ -135,6 +135,9 @@ mod tests {
     let dest = Destination::File(path.to_path_buf());
     let err = write_outputs(&picture, Some(&dest), Compression::Fast, std::io::sink())
       .expect_err("parent dir doesn't exist");
-    assert!(err.to_string().contains(&path.display().to_string()), "{err}");
+    assert!(
+      err.to_string().contains(&path.display().to_string()),
+      "{err}"
+    );
   }
 }
