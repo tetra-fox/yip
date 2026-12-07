@@ -164,7 +164,8 @@ impl StitchUniforms {
 /// GPU resources every stitch path needs
 ///
 /// the bind group layout (the picker's group 0 too) and the stitch sampler and
-/// pipeline. `Clone` is shallow (wgpu handles). built once in [`crate::gpu::prewarm`], cloned per request
+/// pipeline. `Clone` is shallow (wgpu handles). built once in
+/// [`crate::gpu::prewarm`], cloned per request
 #[derive(Clone)]
 pub(crate) struct StitchResources {
   pub(crate) bind_group_layout: wgpu::BindGroupLayout,
