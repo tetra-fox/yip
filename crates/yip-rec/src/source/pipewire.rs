@@ -1,9 +1,13 @@
 //! a [`FrameSource`] reading dmabuf frames from a PipeWire video node
 //!
-//! the route KWin's screencast takes. the stream runs on the calling thread:
-//! [`FrameSource::next_frame`] iterates the PipeWire loop, and the stream's
-//! `process` callback converts the newest frame while it's still dequeued,
-//! so the producer can't reuse the buffer before the gpu has read it
+//! the route KWin's screencast takes. the stream runs its own PipeWire loop on
+//! its own thread, so it answers the server whatever the recording thread is
+//! doing. a client that stops dispatching mid-negotiation stalls new links
+//! across the whole graph, other apps' streams and `--audio` included
+//!
+//! the stream's `process` callback converts the newest frame while it's still
+//! dequeued, so the producer can't reuse the buffer before the gpu has read
+//! it, and hands the result to [`FrameSource::next_frame`] over a channel
 //!
 //! dmabuf only, like the ext path: every format offered is one
 //! [`import_to_wgpu`](yip_capture::import_to_wgpu) samples, with
@@ -23,6 +27,8 @@
 use std::cell::RefCell;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -30,7 +36,7 @@ use drm_fourcc::DrmFourcc;
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
-use pw::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
+use pw::stream::{StreamFlags, StreamRc, StreamState};
 use spa::buffer::{ChunkFlags, DataType};
 use spa::param::ParamType;
 use spa::param::format::{FormatProperties, MediaSubtype, MediaType};
@@ -69,44 +75,70 @@ struct Negotiated {
   height: u32,
 }
 
-/// state the stream callbacks and the source share
+/// a converter and the source size it was built for
+type Fitted = (FrameConverter, (u32, u32));
+
+/// what the stream thread reports to the recording thread
+enum Event {
+  /// the producer fixated a format, again on every renegotiation
+  Format(Negotiated),
+  /// a converted frame at the encoder's size
+  Frame(Vec<u8>),
+  /// why the stream can't deliver frames any more
+  Failed(String),
+}
+
+/// what the recording thread asks of the stream thread
+enum Command {
+  /// takes the first converter and lets frames flow
+  Start(Fitted),
+  /// swaps in a converter rebuilt for a renegotiated size
+  Refit(Fitted),
+  /// hands back a frame's buffer for reuse
+  Spent(Vec<u8>),
+  /// ends the stream and its thread
+  Stop,
+}
+
+/// state the stream callbacks and the command handler share
 ///
-/// a C-callback listener and its owner on one thread, which is what
-/// `Rc<RefCell>` is for here. the callbacks only run inside `Loop::iterate`,
-/// which is never called with a borrow held
-#[derive(Default)]
+/// all of them run on the stream thread, which is what `Rc<RefCell>` is for
+/// here. none of them calls another with a borrow held
 struct Shared {
   /// the newest fixated format
   ///
   /// its size moves when the producer renegotiates
   format: Option<Negotiated>,
-  /// the converter and the source size it was built for
-  ///
-  /// set by [`PipewireFrameSource::start`]. frames from before that are
-  /// handed straight back
-  conv: Option<(FrameConverter, (u32, u32))>,
-  /// a frame landed in `conv.rgba` since the last `next_frame`
-  fresh: bool,
-  /// why the stream can't deliver frames any more. the first one wins
-  error: Option<String>,
+  /// set by [`Command::Start`]. frames from before that are handed straight
+  /// back
+  conv: Option<Fitted>,
+  /// frame buffers the recording thread is done with
+  spare: Vec<Vec<u8>>,
+  events: Sender<Event>,
 }
 
 impl Shared {
-  fn fail(&mut self, error: String) {
-    self.error.get_or_insert(error);
+  fn report(&self, event: Event) {
+    // fails only when the recording side is gone, and it stopped listening on
+    // purpose then
+    let _ = self.events.send(event);
   }
 }
 
 pub(crate) struct PipewireFrameSource<'w> {
-  // fields drop in order: the listener unregisters before the stream goes,
-  // and the stream before the loop it runs on
-  _listener: StreamListener<()>,
-  stream: StreamRc,
-  mainloop: pw::main_loop::MainLoopRc,
-  shared: Rc<RefCell<Shared>>,
+  events: Receiver<Event>,
+  commands: pw::channel::Sender<Command>,
+  /// taken by drop to join
+  thread: Option<JoinHandle<()>>,
   /// rebuilds the converter when the size changes
   warmed: &'w Prewarmed,
-  /// the newest frame, swapped out of the converter after each convert
+  /// the source size the stream thread's converter was built for
+  src: (u32, u32),
+  /// the encoder's frame size, which every rebuilt converter letterboxes into
+  ///
+  /// set by [`PipewireFrameSource::start`]
+  canvas: Option<(u32, u32)>,
+  /// the newest frame
   ///
   /// it stays the last frame across a converter rebuild, so a resize shows
   /// no black frames
@@ -130,95 +162,37 @@ impl<'w> PipewireFrameSource<'w> {
   )]
   pub(crate) fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
     let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
-    pw::init();
-    let mainloop =
-      pw::main_loop::MainLoopRc::new(None).context("creating the PipeWire main loop")?;
-    let context =
-      pw::context::ContextRc::new(&mainloop, None).context("creating the PipeWire context")?;
-    let core = context
-      .connect_rc(None)
-      .context("connecting to PipeWire (is the PipeWire daemon running?)")?;
-    let props = properties! {
-      *pw::keys::MEDIA_TYPE => "Video",
-      *pw::keys::MEDIA_CATEGORY => "Capture",
-      *pw::keys::MEDIA_ROLE => "Screen",
-    };
-    let stream = StreamRc::new(core, "yip-video", props)?;
-    let shared = Rc::new(RefCell::new(Shared::default()));
-    let listener = stream
-      .add_local_listener_with_user_data(())
-      .state_changed({
-        let shared = Rc::clone(&shared);
-        move |_, (), old, new| {
-          tracing::debug!(?old, ?new, "PipeWire video stream state");
-          match new {
-            StreamState::Error(e) => shared
-              .borrow_mut()
-              .fail(format!("PipeWire stream error: {e}")),
-            StreamState::Unconnected => shared
-              .borrow_mut()
-              .fail("the PipeWire stream disconnected".into()),
-            _ => {}
-          }
+    let (events_tx, events) = std::sync::mpsc::channel::<Event>();
+    let (commands, commands_rx) = pw::channel::channel::<Command>();
+    let thread = std::thread::Builder::new()
+      .name("rec-video".into())
+      .spawn(move || {
+        if let Err(e) = stream_thread(node, &formats, events_tx.clone(), commands_rx) {
+          // fails only when the recording side is gone, and it stopped
+          // listening on purpose then
+          let _ = events_tx.send(Event::Failed(format!("{e:#}")));
         }
       })
-      .param_changed({
-        let shared = Rc::clone(&shared);
-        move |stream, (), id, param| {
-          let Some(param) = param else { return };
-          if id != ParamType::Format.as_raw() {
-            return;
-          }
-          if let Err(e) = on_format(stream, &shared, param) {
-            shared.borrow_mut().fail(format!("{e:#}"));
-          }
-        }
-      })
-      .process({
-        let shared = Rc::clone(&shared);
-        move |stream, ()| {
-          if let Err(e) = on_process(stream, &shared) {
-            shared.borrow_mut().fail(format!("{e:#}"));
-          }
-        }
-      })
-      .register()?;
-    let mut params: Vec<&Pod> = formats
-      .iter()
-      .map(|bytes| Pod::from_bytes(bytes).context("format pod"))
-      .collect::<Result<_>>()?;
-    stream
-      .connect(
-        spa::utils::Direction::Input,
-        Some(node),
-        StreamFlags::AUTOCONNECT | StreamFlags::DONT_RECONNECT,
-        &mut params,
-      )
-      .with_context(|| format!("connecting to PipeWire node {node}"))?;
-
-    let deadline = Instant::now() + NEGOTIATION_TIMEOUT;
-    let format = loop {
-      {
-        let s = shared.borrow();
-        if let Some(e) = &s.error {
-          bail!("negotiating with PipeWire node {node}: {e}");
-        }
-        if let Some(format) = s.format {
-          break format;
-        }
+      .context("spawning the PipeWire video thread")?;
+    let format = match events.recv_timeout(NEGOTIATION_TIMEOUT) {
+      Ok(Event::Format(format)) => format,
+      Ok(Event::Frame(_)) => unreachable!("frames flow only after start"),
+      Ok(Event::Failed(e)) => {
+        stop_thread(&commands, thread);
+        bail!("negotiating with PipeWire node {node}: {e}");
       }
-      let left = deadline.saturating_duration_since(Instant::now());
-      if left.is_zero() {
+      Err(RecvTimeoutError::Timeout) => {
+        stop_thread(&commands, thread);
         bail!(
           "PipeWire node {node} settled on no dmabuf format within {}s",
           NEGOTIATION_TIMEOUT.as_secs()
         );
       }
-      mainloop.loop_().iterate(pw::loop_::Timeout::Finite(left));
+      Err(RecvTimeoutError::Disconnected) => {
+        stop_thread(&commands, thread);
+        bail!("the PipeWire video thread died while negotiating with node {node}");
+      }
     };
-    stream
-      .set_active(false)
-      .context("pausing the PipeWire stream")?;
     tracing::debug!(
       fourcc = format_args!("{:#x}", format.fourcc),
       modifier = format_args!("{:#x}", format.modifier),
@@ -227,11 +201,12 @@ impl<'w> PipewireFrameSource<'w> {
       "PipeWire video format",
     );
     Ok(Self {
-      _listener: listener,
-      stream,
-      mainloop,
-      shared,
+      events,
+      commands,
+      thread: Some(thread),
       warmed,
+      src: (format.width, format.height),
+      canvas: None,
       rgba: Vec::new(),
       width: format.width,
       height: format.height,
@@ -243,32 +218,71 @@ impl<'w> PipewireFrameSource<'w> {
   /// the converter is built for the size at connect
   pub(crate) fn start(&mut self, conv: FrameConverter) -> Result<()> {
     self.rgba = vec![0u8; conv.rgba.len()];
-    self.shared.borrow_mut().conv = Some((conv, (self.width, self.height)));
+    self.canvas = Some(conv.size());
+    self.send(Command::Start((conv, self.src)))
+  }
+
+  fn send(&self, command: Command) -> Result<()> {
     self
-      .stream
-      .set_active(true)
-      .context("activating the PipeWire stream")?;
-    tracing::debug!("PipeWire video stream activated");
+      .commands
+      .send(command)
+      .map_err(|_| anyhow!("signalling the PipeWire video thread"))
+  }
+
+  /// rebuilds the converter when the producer renegotiated a new size
+  ///
+  /// the new size letterboxes into the encoder's, and the stream thread
+  /// converts the frame it held back for it as soon as it arrives
+  fn refit(&mut self, format: Negotiated) -> Result<()> {
+    let size = (format.width, format.height);
+    if size == self.src {
+      return Ok(());
+    }
+    let canvas = self.canvas.expect("frames flow only after start");
+    // debug, since a resizing cast window renegotiates every animation frame
+    tracing::debug!(
+      width = size.0,
+      height = size.1,
+      "source resized, letterboxing into the original canvas",
+    );
+    let conv = FrameConverter::new_fit(self.warmed, size, BufferTransform::Normal, canvas);
+    self.send(Command::Refit((conv, size)))?;
+    self.src = size;
     Ok(())
   }
 }
 
 impl FrameSource for PipewireFrameSource<'_> {
   fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
+    let mut fresh = false;
     loop {
-      if self.take_frame()? {
-        return Ok(true);
-      }
-      // an expired deadline still gets one non-blocking pass, so a consumer
-      // running behind the frame rate keeps reading frames
-      let left = deadline.saturating_duration_since(Instant::now());
-      self
-        .mainloop
-        .loop_()
-        .iterate(pw::loop_::Timeout::Finite(left));
-      self.refit()?;
-      if left.is_zero() {
-        return self.take_frame();
+      // after one frame only what's already queued gets read, so a consumer
+      // running behind skips to the newest. an expired deadline still gets
+      // one non-blocking pass
+      let event = if fresh {
+        match self.events.try_recv() {
+          Ok(event) => event,
+          // a disconnect shows up on the next call, after this frame
+          Err(_) => return Ok(true),
+        }
+      } else {
+        match self
+          .events
+          .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+          Ok(event) => event,
+          Err(RecvTimeoutError::Timeout) => return Ok(false),
+          Err(RecvTimeoutError::Disconnected) => bail!("the PipeWire video thread stopped"),
+        }
+      };
+      match event {
+        Event::Frame(rgba) => {
+          let spent = std::mem::replace(&mut self.rgba, rgba);
+          self.send(Command::Spent(spent))?;
+          fresh = true;
+        }
+        Event::Format(format) => self.refit(format)?,
+        Event::Failed(e) => bail!("{e}"),
       }
     }
   }
@@ -278,47 +292,155 @@ impl FrameSource for PipewireFrameSource<'_> {
   }
 }
 
-impl PipewireFrameSource<'_> {
-  /// rebuilds the converter when the producer renegotiated a new size
-  ///
-  /// then converts the frame [`on_process`] left queued for it. the new size
-  /// letterboxes into the converter's output, which is the encoder's size
-  fn refit(&mut self) -> Result<()> {
-    {
-      let mut s = self.shared.borrow_mut();
-      let format = s.format.expect("connect waited for a format");
-      let size = (format.width, format.height);
-      let (conv, src) = s.conv.as_mut().expect("frames flow only after start");
-      if *src == size {
-        return Ok(());
-      }
-      // debug, since a resizing cast window renegotiates every animation frame
-      tracing::debug!(
-        width = size.0,
-        height = size.1,
-        "source resized, letterboxing into the original canvas",
-      );
-      *conv = FrameConverter::new_fit(self.warmed, size, BufferTransform::Normal, conv.size());
-      *src = size;
+impl Drop for PipewireFrameSource<'_> {
+  fn drop(&mut self) {
+    if let Some(thread) = self.thread.take() {
+      stop_thread(&self.commands, thread);
     }
-    on_process(&self.stream, &self.shared)
   }
+}
 
-  /// moves a frame the callbacks converted into `self.rgba`
-  ///
-  /// false when none landed since the last call
-  fn take_frame(&mut self) -> Result<bool> {
-    let mut s = self.shared.borrow_mut();
-    if let Some(e) = &s.error {
-      bail!("{e}");
-    }
-    if !std::mem::take(&mut s.fresh) {
-      return Ok(false);
-    }
-    let (conv, _) = s.conv.as_mut().expect("frames flow only after start");
-    std::mem::swap(&mut self.rgba, &mut conv.rgba);
-    Ok(true)
+/// stops the stream thread and waits for it
+///
+/// joining keeps the converter's wgpu objects from outliving the recording
+fn stop_thread(commands: &pw::channel::Sender<Command>, thread: JoinHandle<()>) {
+  if commands.send(Command::Stop).is_err() {
+    // joining a loop that never got the stop would block forever
+    tracing::error!("the PipeWire video thread missed its stop signal, leaving it running");
+    return;
   }
+  if thread.join().is_err() {
+    tracing::error!("the PipeWire video thread panicked");
+  }
+}
+
+/// runs the stream on `node` until [`Command::Stop`] or a failure
+fn stream_thread(
+  node: u32,
+  formats: &[Vec<u8>],
+  events: Sender<Event>,
+  commands: pw::channel::Receiver<Command>,
+) -> Result<()> {
+  pw::init();
+  let mainloop = pw::main_loop::MainLoopRc::new(None).context("creating the PipeWire main loop")?;
+  let context =
+    pw::context::ContextRc::new(&mainloop, None).context("creating the PipeWire context")?;
+  let core = context
+    .connect_rc(None)
+    .context("connecting to PipeWire (is the PipeWire daemon running?)")?;
+  let props = properties! {
+    *pw::keys::MEDIA_TYPE => "Video",
+    *pw::keys::MEDIA_CATEGORY => "Capture",
+    *pw::keys::MEDIA_ROLE => "Screen",
+  };
+  let stream = StreamRc::new(core, "yip-video", props)?;
+  let shared = Rc::new(RefCell::new(Shared {
+    format: None,
+    conv: None,
+    spare: Vec::new(),
+    events,
+  }));
+  let listener = stream
+    .add_local_listener_with_user_data(())
+    .state_changed({
+      let shared = Rc::clone(&shared);
+      let mainloop = mainloop.clone();
+      move |_, (), old, new| {
+        tracing::debug!(?old, ?new, "PipeWire video stream state");
+        match new {
+          StreamState::Error(e) => fail(&shared, &mainloop, format!("PipeWire stream error: {e}")),
+          StreamState::Unconnected => {
+            fail(
+              &shared,
+              &mainloop,
+              "the PipeWire stream disconnected".into(),
+            );
+          }
+          _ => {}
+        }
+      }
+    })
+    .param_changed({
+      let shared = Rc::clone(&shared);
+      let mainloop = mainloop.clone();
+      move |stream, (), id, param| {
+        let Some(param) = param else { return };
+        if id != ParamType::Format.as_raw() {
+          return;
+        }
+        if let Err(e) = on_format(stream, &shared, param) {
+          fail(&shared, &mainloop, format!("{e:#}"));
+        }
+      }
+    })
+    .process({
+      let shared = Rc::clone(&shared);
+      let mainloop = mainloop.clone();
+      move |stream, ()| {
+        if let Err(e) = on_process(stream, &shared) {
+          fail(&shared, &mainloop, format!("{e:#}"));
+        }
+      }
+    })
+    .register()?;
+  let mut params: Vec<&Pod> = formats
+    .iter()
+    .map(|bytes| Pod::from_bytes(bytes).context("format pod"))
+    .collect::<Result<_>>()?;
+  stream
+    .connect(
+      spa::utils::Direction::Input,
+      Some(node),
+      StreamFlags::AUTOCONNECT | StreamFlags::DONT_RECONNECT,
+      &mut params,
+    )
+    .with_context(|| format!("connecting to PipeWire node {node}"))?;
+
+  let commands = commands.attach(mainloop.loop_(), {
+    let shared = Rc::clone(&shared);
+    let mainloop = mainloop.clone();
+    let stream = stream.clone();
+    move |command| {
+      let done = match command {
+        Command::Start(fitted) => {
+          shared.borrow_mut().conv = Some(fitted);
+          stream
+            .set_active(true)
+            .context("activating the PipeWire stream")
+            .inspect(|()| tracing::debug!("PipeWire video stream activated"))
+        }
+        Command::Refit(fitted) => {
+          shared.borrow_mut().conv = Some(fitted);
+          on_process(&stream, &shared)
+        }
+        Command::Spent(rgba) => {
+          shared.borrow_mut().spare.push(rgba);
+          Ok(())
+        }
+        Command::Stop => {
+          mainloop.quit();
+          Ok(())
+        }
+      };
+      if let Err(e) = done {
+        fail(&shared, &mainloop, format!("{e:#}"));
+      }
+    }
+  });
+
+  mainloop.run();
+  // the listener points at the stream without owning it, so it unregisters
+  // before the last stream handle goes
+  drop(commands);
+  drop(listener);
+  drop(stream);
+  Ok(())
+}
+
+/// reports why the stream can't deliver frames and ends its thread
+fn fail(shared: &RefCell<Shared>, mainloop: &pw::main_loop::MainLoopRc, error: String) {
+  shared.borrow().report(Event::Failed(error));
+  mainloop.quit();
 }
 
 /// builds one EnumFormat per importable fourcc, in preference order
@@ -418,7 +540,8 @@ fn serialize(object: Object) -> Result<Vec<u8>> {
 /// handles a format the producer announced
 ///
 /// an unfixated modifier list waits for the producer's pick. a fixated one is
-/// taken and answered with dmabuf-only buffers
+/// taken, answered with dmabuf-only buffers and reported. the first one also
+/// pauses the stream until start
 fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod) -> Result<()> {
   let object = param
     .as_object()
@@ -463,7 +586,7 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
     height = format.height,
     "producer fixated a format"
   );
-  shared.borrow_mut().format = Some(format);
+  let first = shared.borrow_mut().format.replace(format).is_none();
   let buffers = serialize(Object {
     type_: SpaTypes::ObjectParamBuffers.as_raw(),
     id: ParamType::Buffers.as_raw(),
@@ -480,15 +603,21 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
   })?;
   stream
     .update_params(&mut [Pod::from_bytes(&buffers).context("buffers pod")?])
-    .context("answering the format with dmabuf buffers")
+    .context("answering the format with dmabuf buffers")?;
+  if first {
+    stream
+      .set_active(false)
+      .context("pausing the PipeWire stream")?;
+  }
+  shared.borrow().report(Event::Format(format));
+  Ok(())
 }
 
 /// converts the newest queued frame
 ///
 /// older ones go straight back to the producer, and the newest goes back when
 /// this returns. after a resize the frames stay queued until
-/// [`PipewireFrameSource::refit`] has a converter for the new size and calls
-/// this again
+/// [`Command::Refit`] brings a converter for the new size and calls this again
 fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<()> {
   {
     let s = shared.borrow();
@@ -550,7 +679,10 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
     modifier: format.modifier,
   };
   conv.convert(frame)?;
-  s.fresh = true;
+  // every converter renders at the encoder's size, so any spare fits
+  let spare = s.spare.pop().unwrap_or_else(|| vec![0u8; conv.rgba.len()]);
+  let rgba = std::mem::replace(&mut conv.rgba, spare);
+  s.report(Event::Frame(rgba));
   Ok(())
 }
 
