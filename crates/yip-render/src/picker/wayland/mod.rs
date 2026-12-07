@@ -469,7 +469,9 @@ fn finish(
   // buffer and Hyprland leaves the overlay on-screen until the socket
   // close races through. on Selected this dismisses the overlay before
   // the caller's gpu_stitch / capture_toplevel runs
-  let _ = conn.flush();
+  if let Err(e) = conn.flush() {
+    tracing::warn!("flushing the overlay teardown: {e}");
+  }
   match outcome {
     PickerOutcome::Continue => unreachable!("Continue never escapes route_input"),
     PickerOutcome::Cancelled => Ok(None),
