@@ -405,7 +405,7 @@ fn run_picker(
       Err(e) => {
         tracing::warn!(
           ?handle,
-          "toplevel capture failed ({e:#}); falling back to crop-from-desktop",
+          "toplevel capture failed, cropping from the desktop capture: {e:#}",
         );
       }
     }
