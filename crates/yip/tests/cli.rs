@@ -137,3 +137,15 @@ fn rejects_zero_dimension_region() {
   let out = yip().args(["-r", "0,0 0x100"]).output().expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
 }
+
+#[test]
+fn rejects_an_output_extension_other_than_png() {
+  let out = yip().args(["-o", "shot.jpg"]).output().expect("spawn yip");
+  assert!(!out.status.success(), "expected non-zero exit");
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    stderr.starts_with("yip: \"shot.jpg\": output is always PNG"),
+    "got: {stderr}"
+  );
+  assert_eq!(stderr.lines().count(), 1, "got: {stderr}");
+}

@@ -7,7 +7,7 @@
 //! buffer rgba or stream PNG strips. routing decisions live in
 //! [`crate::plan`]; this module never re-derives them
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 
 use crate::cli::Cli;
 use crate::plan::CapturePlan;
@@ -201,15 +201,7 @@ fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64)
     .iter()
     .any(|p| p.logical_intersects(x0, y0, x1, y1));
   if !intersects {
-    bail!(
-      "region {},{}+{}x{} doesn't intersect any display \
-             (coords are physical pixels at the display's max scale; \
-             run `yip` with no args to see what's captured)",
-      r.x,
-      r.y,
-      r.w,
-      r.h,
-    );
+    return Err(crate::plan::off_desktop(r));
   }
   Ok(((x0, y0), (x1, y1)))
 }
@@ -231,7 +223,7 @@ fn produce_single_gpu<S: Sink>(
 ) -> Result<Option<S::Output>> {
   let info = outputs.get(idx).with_context(|| {
     format!(
-      "display index {idx} requested but only {} output(s) available",
+      "display index {idx} requested but only {} displays available",
       outputs.len(),
     )
   })?;
@@ -280,7 +272,7 @@ fn produce_single_display(
 ) -> Result<Picture> {
   let info = outputs.get(idx).with_context(|| {
     format!(
-      "display index {idx} requested but only {} output(s) available",
+      "display index {idx} requested but only {} displays available",
       outputs.len(),
     )
   })?;
@@ -428,6 +420,7 @@ fn run_picker(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use anyhow::bail;
 
   fn region(x: i32, y: i32, w: u32, h: u32) -> Region {
     Region { x, y, w, h }

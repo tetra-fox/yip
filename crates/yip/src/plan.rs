@@ -12,10 +12,10 @@
 //! folds either flag into a single physical-space `Region` before any plan
 //! is built, so every variant below speaks physical max-scale coords
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::cli::Cli;
-use yip_capture::{CoordinateSpace, Region};
+use yip_capture::{CoordinateSpace, NAME, Region};
 use yip_capture::{OutputCapture, OutputInfo};
 use yip_render::picker::InitialMode;
 
@@ -118,7 +118,7 @@ pub(crate) fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
 /// name or out-of-range index, and a region that misses every display
 pub(crate) fn plan(cli: &Cli, outputs: &[OutputInfo]) -> Result<CapturePlan> {
   if outputs.is_empty() {
-    bail!("no outputs available");
+    bail!("no displays available");
   }
   // picker mode always goes through wgpu; it captures everything and runs
   // the overlay regardless of monitor count
@@ -217,14 +217,7 @@ fn single_output(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<CapturePlan
 /// before any compositor work rather than after a no-op capture
 fn region_stitch(region: &Region, outputs: &[OutputInfo]) -> Result<CapturePlan> {
   match intersecting_outputs(outputs, region) {
-    Some(filtered) if filtered.is_empty() => bail!(
-      "region \"{},{} {}x{}\" doesn't intersect any display. \
-             run `yip` with no args to see what's captured",
-      region.x,
-      region.y,
-      region.w,
-      region.h,
-    ),
+    Some(filtered) if filtered.is_empty() => Err(off_desktop(region)),
     Some(filtered) => {
       let scale = OutputCapture::info_global_scale(outputs)
         .expect("info_global_scale matched in intersecting_outputs");
@@ -240,6 +233,19 @@ fn region_stitch(region: &Region, outputs: &[OutputInfo]) -> Result<CapturePlan>
       scale: None,
     }),
   }
+}
+
+/// the error for a region that misses every display. `r` is in physical
+/// max-scale pixels
+pub(crate) fn off_desktop(r: &Region) -> anyhow::Error {
+  anyhow!(
+    "region \"{},{} {}x{}\" (physical pixels) doesn't intersect any display. \
+     `{NAME} displays` lists them",
+    r.x,
+    r.y,
+    r.w,
+    r.h,
+  )
 }
 
 /// outputs whose max-scale physical bounds intersect the region. `None` if

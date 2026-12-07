@@ -204,9 +204,8 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
   if cli.output.is_none() && !cli.clipboard && std::io::IsTerminal::is_terminal(&std::io::stdout())
   {
     bail!(
-      "no output destination specified.\n  \
-             use -o <file> to write a file, -o - to write to stdout, \
-             -c to copy to the clipboard, or pipe stdout (e.g. `yip > foo.png`)."
+      "no output destination: pass -o <file>, -o - for stdout or -c for the clipboard, \
+       or pipe stdout (`{NAME} > shot.png`)"
     );
   }
   // screenshots are PNG, full stop; other formats are a pipe away
@@ -217,8 +216,8 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
     && !ext.eq_ignore_ascii_case("png")
   {
     bail!(
-      "the output is PNG, so .{ext} would lie about its contents. \
-             for another format, pipe: `yip -o - | magick - shot.{ext}`"
+      "\"{}\": output is always PNG. for .{ext}, pipe: `{NAME} -o - | magick - shot.{ext}`",
+      p.display()
     );
   }
   // expand strftime (`snap-%Y%m%d-%H%M%S.png`) and resolve to absolute
