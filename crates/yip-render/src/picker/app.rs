@@ -230,9 +230,7 @@ pub(crate) fn tick_tween(state: &mut PickerState) {
     return;
   }
   invalidate(state);
-  if !state.windows.is_empty() {
-    mark_window_dirty(&mut state.dirty, 0);
-  }
+  mark_window_dirty(&mut state.dirty, 0);
 }
 
 /// marks every window's uniforms for recomputing at the next render
