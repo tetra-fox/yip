@@ -27,7 +27,7 @@ pub struct Prewarmed {
   ///
   /// `None` when the device lacks `PIPELINE_CACHE` or there is no cache path
   pub(crate) pipeline_cache: Option<wgpu::PipelineCache>,
-  /// stitch bind group layout, pipeline and sampler, built once and cloned per request
+  /// stitch bind group layout, pipeline and sampler
   pub(crate) stitch_resources: StitchResources,
   /// picker shader and pipeline for the prewarmed surface format
   ///
