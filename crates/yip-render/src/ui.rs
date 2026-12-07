@@ -246,6 +246,28 @@ impl<'a> Canvas<'a> {
       .fill_rect(rect, &paint, Transform::identity(), None);
   }
 
+  /// makes every pixel a shape inside `area` can touch transparent
+  ///
+  /// edges round outward after scaling, so this also covers the antialiased
+  /// fringe that [`Canvas::set_rect`], rounding to the nearest pixel, misses
+  pub fn clear_under(&mut self, area: Area) {
+    let s = self.scale;
+    let Some(rect) = Rect::from_ltrb(
+      (f64::from(area.x) * s).floor() as f32,
+      (f64::from(area.y) * s).floor() as f32,
+      (f64::from(area.x + area.w) * s).ceil() as f32,
+      (f64::from(area.y + area.h) * s).ceil() as f32,
+    ) else {
+      return;
+    };
+    let mut paint = self.paint(palette::CLEAR);
+    paint.anti_alias = false;
+    paint.blend_mode = BlendMode::Source;
+    self
+      .pixmap
+      .fill_rect(rect, &paint, Transform::identity(), None);
+  }
+
   /// fills a rect with corners rounded to `radius`
   pub fn rounded_rect(&mut self, area: Area, radius: f32, color: Rgba) {
     if let Some(path) = rounded_rect_path(area, radius) {

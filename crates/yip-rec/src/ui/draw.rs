@@ -8,8 +8,10 @@ use wayland_client::protocol::wl_shm;
 
 use yip_render::ui::{Area, Canvas, PixelOrder, palette};
 
-use super::geom::{COUNTDOWN_DIGIT, OVERLAY_DIGIT, OVERLAY_HINT, Rect, TEXT_AREA_W, TIMER_DIGIT};
-use super::{TICK, UiMode, UiState, drop_surface};
+use super::geom::{
+  COUNTDOWN_DIGIT, Geom, OVERLAY_DIGIT, OVERLAY_HINT, Rect, TEXT_AREA_W, TIMER_DIGIT,
+};
+use super::{TICK, UiMode, UiSpec, UiState, drop_surface};
 use crate::session::{PHASE_COUNTDOWN, PHASE_RECORDING};
 
 /// returns the animation step that redraw dedups on
@@ -68,15 +70,18 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     state.buffer = Some(new_buf);
   }
   let clear_rects = std::mem::take(&mut state.clear_rects);
-  let countdown_left = state.countdown_left();
-  let elapsed = state.recording_elapsed();
+  let frame = Frame {
+    phase,
+    countdown_left: state.countdown_left(),
+    elapsed: state.recording_elapsed(),
+    hover: state.panel_pointer,
+  };
   let UiState {
     pool,
     spec,
     buffer,
     geom,
     layer,
-    panel_pointer,
     ..
   } = state;
   let geom = geom.as_ref().expect("geometry is built");
@@ -84,8 +89,6 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   let canvas = buffer
     .canvas(pool)
     .context("getting the canvas of a released chrome buffer")?;
-  // the digit counts whole seconds down to 1, like the terminal's
-  let digit = countdown_left.as_secs_f64().ceil() as u64;
 
   // wl_shm Argb8888 is the format every compositor supports. drawing is in
   // physical px, scaled to buffer px by the ratio
@@ -94,19 +97,60 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   if fresh {
     c.clear();
   }
-  let px = |logical: f64| geom.px(logical) as f32;
   let mut damage: Vec<Rect> = Vec::new();
   for old in &clear_rects {
     // the window-follow chrome moved. blank where it used to be
-    c.set_rect(old.x, old.y, old.w, old.h, palette::CLEAR);
+    c.clear_under(old.area());
     damage.push(*old);
   }
+  damage.extend(paint(&mut c, spec, geom, &frame));
+
+  let layer = layer.as_ref().expect("the surface exists");
+  let surface = layer.wl_surface();
+  buffer
+    .attach_to(surface)
+    .context("attaching the chrome buffer")?;
+  // a fresh buffer is zero-filled and then drawn whole, so it differs from
+  // what the surface showed only in the rects this draw touched
+  if repaint_all {
+    surface.damage_buffer(0, 0, bw, bh);
+  } else {
+    for r in &damage {
+      let x = (f64::from(r.x.max(0) as u32) * ratio).floor() as i32;
+      let y = (f64::from(r.y.max(0) as u32) * ratio).floor() as i32;
+      let w = (f64::from(r.w) * ratio).ceil() as i32 + 1;
+      let h = (f64::from(r.h) * ratio).ceil() as i32 + 1;
+      surface.damage_buffer(x, y, w, h);
+    }
+  }
+  surface.commit();
+  Ok(())
+}
+
+/// what one draw shows, sampled from the session's clocks
+struct Frame {
+  phase: u8,
+  countdown_left: Duration,
+  elapsed: Duration,
+  /// pointer position in physical px while over the panel
+  hover: Option<(f64, f64)>,
+}
+
+/// paints the chrome for `frame` and returns the rects it touched
+///
+/// the result is the same on a cleared canvas and on one holding an earlier
+/// paint of the same geometry
+fn paint(c: &mut Canvas, spec: &UiSpec, geom: &Geom, frame: &Frame) -> Vec<Rect> {
+  let px = |logical: f64| geom.px(logical) as f32;
+  // the digit counts whole seconds down to 1, like the terminal's
+  let digit = frame.countdown_left.as_secs_f64().ceil() as u64;
+  let mut damage = Vec::new();
   match &spec.mode {
     UiMode::Region { .. } | UiMode::Window { .. } => {
-      let ring_color = match phase {
+      let ring_color = match frame.phase {
         PHASE_COUNTDOWN => {
           let len = spec.countdown.max(1) as f32;
-          let t = 1.0 - (countdown_left.as_secs_f32() / len).min(1.0);
+          let t = 1.0 - (frame.countdown_left.as_secs_f32() / len).min(1.0);
           palette::WHITE.lerp(palette::LIGHT_BLUE, t)
         }
         _ => palette::GREEN,
@@ -117,13 +161,16 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         damage.push(*r);
       }
       if let Some(panel) = &geom.panel {
+        // the antialiased corners blend, so they need clear pixels under them
+        // or each in-place redraw darkens the fringe
+        c.clear_under(panel.area());
         let corner = px(5.0);
         c.rounded_rect(panel.area(), corner, palette::PANEL_OUTLINE);
         c.rounded_rect(panel.area().inset(1.0), corner - 1.0, palette::PANEL_BG);
 
         let (top, h) = (panel.y as f32, panel.h as f32);
         let text_w = px(TEXT_AREA_W).min(panel.w as f32);
-        if phase == PHASE_COUNTDOWN {
+        if frame.phase == PHASE_COUNTDOWN {
           // the digit alone, larger: it's the whole message
           let height = px(COUNTDOWN_DIGIT);
           let text = digit.to_string();
@@ -131,6 +178,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
           let ty = top + (h - height) / 2.0;
           c.text(&text, tx.round(), ty.round(), height, palette::TEXT);
         } else {
+          let elapsed = frame.elapsed;
           let total = elapsed.as_secs();
           // tenths read well early and crowd the buttons past
           // ten minutes, where they stop meaning anything
@@ -162,9 +210,8 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
           c.text(&text, x0 + 2.0 * dot_r + dot_gap, ty, height, palette::TEXT);
         }
 
-        let hover = *panel_pointer;
-        let hovered = |r: &Rect| hover.is_some_and(|(px, py)| r.contains(px, py));
-        let stop_color = if phase == PHASE_RECORDING {
+        let hovered = |r: &Rect| frame.hover.is_some_and(|(px, py)| r.contains(px, py));
+        let stop_color = if frame.phase == PHASE_RECORDING {
           palette::TEXT
         } else {
           // grayed during countdown: nothing to save yet
@@ -194,6 +241,8 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     }
     UiMode::Fullscreen => {
       let ov = &geom.overlay;
+      // the antialiased corners blend, as on the panel
+      c.clear_under(ov.area());
       let corner = px(8.0);
       c.rounded_rect(ov.area(), corner, palette::PANEL_OUTLINE);
       c.rounded_rect(ov.area().inset(1.0), corner - 1.0, palette::PANEL_BG);
@@ -211,25 +260,69 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
       damage.push(*ov);
     }
   }
+  damage
+}
 
-  let layer = layer.as_ref().expect("the surface exists");
-  let surface = layer.wl_surface();
-  buffer
-    .attach_to(surface)
-    .context("attaching the chrome buffer")?;
-  // a fresh buffer is zero-filled and then drawn whole, so it differs from
-  // what the surface showed only in the rects this draw touched
-  if repaint_all {
-    surface.damage_buffer(0, 0, bw, bh);
-  } else {
-    for r in &damage {
-      let x = (f64::from(r.x.max(0) as u32) * ratio).floor() as i32;
-      let y = (f64::from(r.y.max(0) as u32) * ratio).floor() as i32;
-      let w = (f64::from(r.w) * ratio).ceil() as i32 + 1;
-      let h = (f64::from(r.h) * ratio).ceil() as i32 + 1;
-      surface.damage_buffer(x, y, w, h);
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::ui::geom::build_geom;
+  use yip_capture::OutputInfo;
+  use yip_render::frames::Crop;
+
+  fn spec(mode: UiMode) -> UiSpec {
+    UiSpec {
+      outputs: vec![OutputInfo {
+        id: 0,
+        name: Some("DP-1".into()),
+        logical_x: 0,
+        logical_y: 0,
+        logical_width: 400,
+        logical_height: 300,
+        physical_width: 600,
+        physical_height: 450,
+      }],
+      primary: 0,
+      mode,
+      countdown: 3,
     }
   }
-  surface.commit();
-  Ok(())
+
+  #[test]
+  fn repainting_in_place_matches_a_fresh_paint() {
+    let crop = Crop {
+      x: 100,
+      y: 100,
+      w: 300,
+      h: 200,
+    };
+    let frame = Frame {
+      phase: PHASE_RECORDING,
+      countdown_left: Duration::ZERO,
+      elapsed: Duration::from_millis(1500),
+      hover: None,
+    };
+    for (name, spec) in [
+      ("region", spec(UiMode::Region { crop })),
+      ("fullscreen", spec(UiMode::Fullscreen)),
+    ] {
+      // 1.5x without a viewport, so the corners are fractional and blend
+      let geom = build_geom(&spec, 0, (400, 300), false);
+      let (w, h) = geom.buffer_size;
+      let paint_n = |n: usize| {
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        let mut c = Canvas::new(&mut data, w as u32, h as u32, PixelOrder::Bgra, geom.ratio)
+          .expect("the buffer fits its size");
+        for _ in 0..n {
+          paint(&mut c, &spec, &geom, &frame);
+        }
+        data
+      };
+      // assert_eq would dump both buffers
+      assert!(
+        paint_n(1) == paint_n(10),
+        "{name} chrome drifts when repainted"
+      );
+    }
+  }
 }
