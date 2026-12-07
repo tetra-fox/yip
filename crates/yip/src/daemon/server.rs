@@ -122,15 +122,11 @@ fn write_picture(
 /// the daemon's repeating ~96 MB output buffer is then reused from the heap
 /// and stays mapped between requests. otherwise each request munmaps and
 /// re-mmaps it, about 80 ms per bare full-desktop request. one big alloc
-/// and free per request doesn't fragment under these thresholds. musl's
-/// mallopt is a no-op, so this is safe on any linux libc
-#[cfg(target_os = "linux")]
+/// and free per request doesn't fragment under these thresholds. other
+/// libcs (musl) have no such tunables, so it's a no-op there
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn tune_allocator_for_repeating_large_buffers() {
-  const M_TRIM_THRESHOLD: libc::c_int = -1;
-  const M_MMAP_THRESHOLD: libc::c_int = -3;
-  unsafe extern "C" {
-    fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
-  }
+  use libc::{M_MMAP_THRESHOLD, M_TRIM_THRESHOLD, mallopt};
   // 200 MiB: above the 96 MB output buffer and any plausible single
   // mtpng / wgpu / arboard alloc, below i32::MAX (mallopt takes c_int)
   // SAFETY: mallopt only adjusts glibc's allocator tunables. it runs at
@@ -141,7 +137,7 @@ fn tune_allocator_for_repeating_large_buffers() {
     mallopt(M_TRIM_THRESHOLD, 200 * 1024 * 1024);
   }
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 const fn tune_allocator_for_repeating_large_buffers() {}
 
 /// installs SIGINT and SIGTERM handlers that post `Shutdown`
