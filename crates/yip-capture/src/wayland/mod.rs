@@ -1,4 +1,6 @@
-//! Wayland capture backend, split across sibling modules:
+//! Wayland capture backend
+//!
+//! split across sibling modules:
 //! - `mod.rs` (here): shared state types ([`State`], [`SessionState`],
 //!   [`WaylandOutput`], [`Bindings`]), the [`WaylandCapturer`] handle, and
 //!   the [`crate::Capturer`] trait impl that routes a request to
@@ -54,8 +56,9 @@ mod toplevel;
 use crate::{BufferTransform, Picture};
 use crate::{OutputCapture, OutputInfo, ToplevelInfo};
 
-/// in-flight capture session held by both shm and dmabuf paths. the
-/// session id (u32) is also the user-data key on the inner protocol
+/// in-flight capture session shared by the shm and dmabuf paths
+///
+/// the session id (u32) is also the user-data key on the inner protocol
 /// proxies, so it indexes [`State::sessions`]
 ///
 /// output captures use the `wl_output` global_name as the id. toplevel
@@ -63,13 +66,15 @@ use crate::{OutputCapture, OutputInfo, ToplevelInfo};
 /// and clear the map at teardown, so the two never collide
 pub(super) type CaptureSession = (u32, ExtImageCaptureSourceV1, ExtImageCopyCaptureSessionV1);
 
-/// session id for toplevel captures. wl_output global_names are small
-/// registry integers, so this picks the top of the u32 space to stay
-/// clear of them
+/// session id for toplevel captures
+///
+/// wl_output global_names are small registry integers, so this picks the top
+/// of the u32 space to stay clear of them
 pub(super) const TOPLEVEL_SESSION_ID: u32 = u32::MAX;
 
-/// map --include-cursor to the protocol's option flag. shared by every
-/// entry point that opens an image-copy-capture session
+/// maps --include-cursor to the protocol's option flag
+///
+/// shared by every entry point that opens an image-copy-capture session
 pub(super) const fn cursor_opts(include_cursor: bool) -> Options {
   if include_cursor {
     Options::PaintCursors
@@ -78,14 +83,17 @@ pub(super) const fn cursor_opts(include_cursor: bool) -> Options {
   }
 }
 
-/// how this connection captures outputs, picked once at setup from what the
-/// compositor offers
+/// how this connection captures outputs
+///
+/// picked once at setup from what the compositor offers
 pub(super) enum OutputPath {
   /// ext-image-copy-capture-v1: shm or dmabuf, stills and recording
   Ext(ExtCapture),
-  /// KWin without ext-image-copy-capture: stills over D-Bus, CPU only, and
-  /// recording through KWin's screencast global. `screencast` is `None`
-  /// when KWin doesn't expose that global to this client
+  /// KWin without ext-image-copy-capture: stills over D-Bus
+  ///
+  /// stills are CPU only, and recording goes through KWin's screencast
+  /// global. `screencast` is `None` when KWin doesn't expose that global to
+  /// this client
   Kwin {
     stills: kwin::KwinScreenshot,
     screencast: Option<ZkdeScreencastUnstableV1>,
@@ -96,17 +104,20 @@ pub(super) enum OutputPath {
 pub(super) struct ExtCapture {
   pub(super) source_mgr: ExtOutputImageCaptureSourceManagerV1,
   pub(super) capture_mgr: ExtImageCopyCaptureManagerV1,
-  /// per-toplevel image-capture source manager. `None` -> no ext path for
-  /// windows, so a hyprland window can't be recorded and its stills have
-  /// no fallback
+  /// per-toplevel image-capture source manager
+  ///
+  /// `None` -> no ext path for windows, so a hyprland window can't be
+  /// recorded and its stills have no fallback
   pub(super) toplevel_source_mgr: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
 }
 
 impl ExtCapture {
-  /// open one image-copy-capture session per output, keyed by the
-  /// wl_output global_name, and register a fresh `SessionState` slot for
-  /// each so the Dispatch handlers can fold events in. shared by the shm
-  /// and dmabuf output paths, which then drive these sessions differently
+  /// opens one image-copy-capture session per output
+  ///
+  /// sessions are keyed by the wl_output global_name, and each gets a fresh
+  /// `SessionState` slot so the Dispatch handlers can fold events in. shared
+  /// by the shm and dmabuf output paths, which then drive these sessions
+  /// differently
   pub(super) fn open_output_sessions(
     &self,
     outputs: &[WaylandOutput],
@@ -132,53 +143,64 @@ pub(super) struct State {
   outputs: HashMap<u32, WaylandOutput>,
   /// binds xdg_output for every wl_output, including hot-plugged ones
   xdg_output_mgr: ZxdgOutputManagerV1,
-  /// currently-mapped toplevels, keyed by the handle proxy's ObjectId.
-  /// populated by ext-foreign-toplevel-list-v1 events, removed on
-  /// `closed`. empty when the compositor doesn't expose the protocol
+  /// currently-mapped toplevels, keyed by the handle proxy's ObjectId
+  ///
+  /// populated by ext-foreign-toplevel-list-v1 events, removed on `closed`.
+  /// empty when the compositor doesn't expose the protocol
   toplevels: HashMap<ObjectId, ToplevelEntry>,
-  /// in-flight Hyprland-native capture session. captures run
-  /// sequentially, so one slot suffices instead of a session id map
+  /// in-flight Hyprland-native capture session
+  ///
+  /// captures run sequentially, so one slot suffices instead of a session id
+  /// map
   pub(super) hypr_session: Option<HyprSessionState>,
-  /// dev_t from the most recent session's DmabufDevice event.
-  /// hyprland-toplevel-export-v1 never names a DRM device, so its
-  /// dmabuf path allocates on the device the preceding output capture
-  /// negotiated (the picker always captures outputs first)
+  /// dev_t from the most recent session's DmabufDevice event
+  ///
+  /// hyprland-toplevel-export-v1 never names a DRM device, so its dmabuf path
+  /// allocates on the device the preceding output capture negotiated (the
+  /// picker always captures outputs first)
   pub(super) last_dmabuf_dev: Option<u64>,
-  /// what KWin answered the pending screencast request with. one request is
-  /// in flight at a time, so one slot suffices
+  /// KWin's answer to the pending screencast request
+  ///
+  /// one request is in flight at a time, so one slot suffices
   pub(super) screencast: Option<screencast::Reply>,
 }
 
-/// state accumulated while a Hyprland-native capture is in flight,
-/// populated by the `HyprlandToplevelExportFrameV1` dispatch handler
+/// state of the in-flight Hyprland-native capture
+///
+/// accumulated while the capture is in flight, populated by the
+/// `HyprlandToplevelExportFrameV1` dispatch handler
 #[derive(Default)]
 pub(super) struct HyprSessionState {
   pub(super) width: u32,
   pub(super) height: u32,
   pub(super) stride: u32,
   pub(super) format: Option<wl_shm::Format>,
-  /// `(fourcc, width, height)` from the frame's LinuxDmabuf event.
+  /// `(fourcc, width, height)` from the frame's LinuxDmabuf event
+  ///
   /// `None` when the compositor offered no dmabuf layout
   pub(super) dmabuf: Option<(u32, u32, u32)>,
   pub(super) buffer_done: bool,
-  /// Flipped180 when the frame's flags say y-invert. the protocol has no
-  /// other transform
+  /// Flipped180 when the frame's flags say y-invert
+  ///
+  /// the protocol has no other transform
   pub(super) transform: BufferTransform,
   pub(super) ready: bool,
   pub(super) failed: bool,
 }
 
-/// one mapped toplevel as advertised by ext-foreign-toplevel-list-v1.
+/// one mapped toplevel as advertised by ext-foreign-toplevel-list-v1
+///
 /// `identifier` is the compositor-assigned stable string two independent
-/// clients agree on. the picker uses it as the cross-connection key into
-/// the capturer
+/// clients agree on. the picker uses it as the cross-connection key into the
+/// capturer
 pub(super) struct ToplevelEntry {
   pub(super) handle: ExtForeignToplevelHandleV1,
   pub(super) title: String,
   pub(super) app_id: String,
   pub(super) identifier: String,
-  /// true once the handle's first `done` arrived (title/app_id/
-  /// identifier are populated)
+  /// true once the handle's first `done` arrived
+  ///
+  /// title, app_id and identifier are populated by then
   pub(super) ready: bool,
 }
 
@@ -195,8 +217,9 @@ impl State {
     }
   }
 
-  /// bind a wl_output global and its xdg_output, keyed by the global name.
-  /// `version` is the one the global advertised
+  /// binds a wl_output global and its xdg_output
+  ///
+  /// keyed by the global name. `version` is the one the global advertised
   fn bind_output(
     &mut self,
     registry: &wl_registry::WlRegistry,
@@ -231,8 +254,9 @@ impl State {
     self.outputs.values().all(WaylandOutput::is_ready)
   }
 
-  /// neutral id -> wayland record. errors on stale ids (hot-unplug between
-  /// `ready_outputs` and capture)
+  /// resolves neutral output ids to wayland records
+  ///
+  /// errors on stale ids (hot-unplug between `ready_outputs` and capture)
   pub(super) fn resolve(&self, outputs: &[OutputInfo]) -> Result<Vec<WaylandOutput>> {
     outputs
       .iter()
@@ -253,7 +277,8 @@ pub(super) struct SessionState {
   pub(super) width: u32,
   pub(super) height: u32,
   pub(super) formats: Vec<wl_shm::Format>,
-  /// `(fourcc, modifiers)` from compositor `DmabufFormat` events.
+  /// `(fourcc, modifiers)` from compositor `DmabufFormat` events
+  ///
   /// empty -> dmabuf path unavailable
   pub(super) dmabuf_formats: Vec<(u32, Vec<u64>)>,
   /// dev_t of the DRM node to allocate on, decoded from `DmabufDevice`
@@ -287,8 +312,10 @@ pub(super) const fn buffer_transform(t: wl_output::Transform) -> BufferTransform
   }
 }
 
-/// module-private mirror of [`crate::OutputInfo`] that also
-/// holds the live wl_output / xdg_output proxies. project to neutral via
+/// an output's info plus its live wl_output and xdg_output
+///
+/// module-private mirror of [`crate::OutputInfo`] that also holds the live
+/// wl_output / xdg_output proxies. project to neutral via
 /// `OutputInfo::from(&output)`
 #[derive(Clone)]
 pub(super) struct WaylandOutput {
@@ -298,12 +325,15 @@ pub(super) struct WaylandOutput {
   pub(super) logical_y: i32,
   pub(super) logical_width: i32,
   pub(super) logical_height: i32,
-  /// panel mode in physical pixels from wl_output.Mode (Current flag), in
-  /// the panel's own orientation. zero until the event arrives
+  /// panel mode in physical pixels, from wl_output.Mode
+  ///
+  /// taken from the mode with the Current flag, in the panel's own
+  /// orientation. zero until the event arrives
   pub(super) physical_width: i32,
   pub(super) physical_height: i32,
-  /// wl_output.geometry's transform. a rotated output's mode is turned
-  /// against its logical size
+  /// wl_output.geometry's transform
+  ///
+  /// a rotated output's mode is turned against its logical size
   pub(super) transform: BufferTransform,
   pub(super) output: wl_output::WlOutput,
   /// held so an unplug can destroy it. its events flow into `logical_*`
@@ -348,26 +378,31 @@ impl WaylandOutput {
     }
   }
 
-  /// wl_output.done arrived and xdg-output reported a non-zero logical
-  /// size. xdg_output.done is deprecated in v3, so the logical size is the
-  /// signal that xdg-output finished
+  /// whether wl_output.done and a logical size have arrived
+  ///
+  /// the logical size is xdg-output's, and must be non-zero. xdg_output.done
+  /// is deprecated in v3, so the logical size is the signal that xdg-output
+  /// finished
   const fn is_ready(&self) -> bool {
     self.done && self.logical_width > 0 && self.logical_height > 0
   }
 }
 
-/// owned handles to the compositor globals we need, plus the output capture
-/// path. sibling modules in `wayland` reach the fields directly; outside
-/// callers go through [`WaylandCapturer`]
+/// owned handles to the compositor globals
+///
+/// holds the globals the backend needs, plus the output capture path.
+/// sibling modules in `wayland` reach the fields directly. outside callers go
+/// through [`WaylandCapturer`]
 pub(super) struct Bindings {
   pub(super) shm: wl_shm::WlShm,
   pub(super) output_path: OutputPath,
   /// `None` if the compositor doesn't expose linux-dmabuf-v1 (shm only)
   pub(super) linux_dmabuf: Option<ZwpLinuxDmabufV1>,
-  /// `Some` on Hyprland (ships `hyprland-toplevel-export-v1`). preferred
-  /// over the ext path when a hyprctl address is available: it identifies
-  /// the window by Hyprland's internal id, with no (app_id, title)
-  /// matching ambiguity
+  /// Hyprland's toplevel export manager, `Some` on Hyprland
+  ///
+  /// Hyprland ships `hyprland-toplevel-export-v1`. preferred over the ext
+  /// path when a hyprctl address is available: it identifies the window by
+  /// Hyprland's internal id, with no (app_id, title) matching ambiguity
   pub(super) hypr_export_mgr: Option<HyprlandToplevelExportManagerV1>,
   pub(super) qh: QueueHandle<State>,
 }
@@ -382,10 +417,11 @@ pub struct WaylandCapturer {
   pub(super) bindings: Bindings,
   pub(super) state: State,
   pub(super) event_queue: EventQueue<State>,
-  /// kept alive so toplevel-list events keep flowing across requests.
-  /// `None` when the compositor doesn't expose the protocol;
-  /// `enumerate_toplevels` distinguishes list-bound-but-source-mgr-
-  /// missing from neither-bound
+  /// toplevel list, kept bound so its events keep flowing
+  ///
+  /// kept alive so toplevel-list events keep flowing across requests. `None`
+  /// when the compositor doesn't expose the protocol. `enumerate_toplevels`
+  /// distinguishes list-bound-but-source-mgr-missing from neither-bound
   pub(super) toplevel_list: Option<ExtForeignToplevelListV1>,
 }
 
@@ -403,16 +439,20 @@ impl WaylandCapturer {
     })
   }
 
-  /// flush pending compositor events into `state`, so a toplevel
-  /// snapshot reflects closed/new toplevels since the last capture
+  /// flushes pending compositor events into `state`
+  ///
+  /// a toplevel snapshot then reflects closed/new toplevels since the last
+  /// capture
   pub(super) fn roundtrip(&mut self) -> Result<()> {
     self.event_queue.roundtrip(&mut self.state)?;
     Ok(())
   }
 
-  /// fold in whatever the compositor already sent (hot-plug, unplug, mode
-  /// changes) without a round trip. a newly bound output gets dispatched
-  /// until it has advertised itself, so it shows up in this request
+  /// folds in output events the compositor already sent
+  ///
+  /// covers hot-plug, unplug and mode changes, without a round trip. a newly
+  /// bound output gets dispatched until it has advertised itself, so it shows
+  /// up in this request
   fn refresh_outputs(&mut self) -> Result<()> {
     self.event_queue.flush()?;
     // None means events are already queued, dispatch_pending takes them.
@@ -583,10 +623,11 @@ impl crate::Capturer for WaylandCapturer {
 }
 
 impl Bindings {
-  /// dmabuf-preferred output capture with shm fallback, the backing for an
-  /// [`OutputDelivery::GpuPreferred`](crate::OutputDelivery) request.
-  /// without linux-dmabuf-v1, or when `drive_dmabuf_capture` declines, the
-  /// whole batch goes through shm
+  /// captures outputs over dmabuf, falling back to shm
+  ///
+  /// the backing for an [`OutputDelivery::GpuPreferred`](crate::OutputDelivery)
+  /// request. without linux-dmabuf-v1, or when `drive_dmabuf_capture`
+  /// declines, the whole batch goes through shm
   fn capture_outputs_gpu_preferred(
     &self,
     ext: &ExtCapture,
@@ -630,9 +671,11 @@ impl Bindings {
   }
 }
 
-/// pair each requested output with its decoded shm frame into an
-/// `OutputCapture`. `frames` is in `outputs` order (every capture driver
-/// preserves it), so a positional zip is correct
+/// pairs each requested output with its shm frame
+///
+/// each pair becomes an `OutputCapture` from the decoded frame. `frames` is
+/// in `outputs` order (every capture driver preserves it), so a positional
+/// zip is correct
 fn shm_frames_to_captures(outputs: &[OutputInfo], frames: Vec<Picture>) -> Vec<OutputCapture> {
   outputs
     .iter()
