@@ -621,7 +621,7 @@ impl UiState {
     self.control.phase.load(Ordering::Acquire)
   }
 
-  /// esc/button semantics per the design's behavior matrix
+  /// esc cancels during the countdown and stops (saves) while recording
   fn request_cancel_or_stop(&self) {
     match self.phase() {
       PHASE_COUNTDOWN => self.control.cancel.store(true, Ordering::Release),
