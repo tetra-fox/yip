@@ -11,6 +11,5 @@ permissions:
 jobs:
   ci:
     uses: tetra-fox/ci/.github/workflows/check.yml@main
-    # nix's dev shell plus a cold cargo build outgrow the runner's free disk
     with:
       free-disk-space: true

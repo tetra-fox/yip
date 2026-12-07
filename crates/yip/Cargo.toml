@@ -15,7 +15,6 @@ yip-capture.workspace = true
 yip-render.workspace = true
 yip-rec = { workspace = true, optional = true }
 anyhow.workspace = true
-# mallopt for the daemon and setsid for the clipboard-serve helper
 libc.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
@@ -27,16 +26,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# SIGINT and SIGTERM into the daemon's ordered shutdown
 signal-hook.workspace = true
-# the daemon socket's dir
 dirs.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs.workspace = true
 
-# arboard covers the platforms where the OS stores clipboard contents. on
-# linux the clipboard-serve helper speaks wl-clipboard-rs directly
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard.workspace = true
 
@@ -44,25 +39,19 @@ arboard.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
-    # global hotkeys
     "Win32_UI_Input_KeyboardAndMouse",
-    # daemon IPC: named-pipe transport (Pipes + FileSystem for the pipe/file
-    # calls, System_IO for the OVERLAPPED param on ReadFile/WriteFile) and the
-    # console-ctrl handler for graceful shutdown
     "Win32_System_Pipes",
     "Win32_Storage_FileSystem",
+    # OVERLAPPED for ReadFile and WriteFile
     "Win32_System_IO",
     "Win32_System_Console",
-    # the pipe's user-only DACL and the client's check of the server's user
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Threading",
-    # daemon autostart: the HKCU Run-key value
     "Win32_System_Registry",
 ] }
 
 [features]
 default = ["rec"]
 rec = ["dep:yip-rec"]
-# static-link ffmpeg into the binary for portable release builds
 ffmpeg-static = ["rec", "yip-rec/ffmpeg-static"]

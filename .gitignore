@@ -1,10 +1,8 @@
 /target/
 
-# nix
 result
 result-*
 
 .direnv/
 
-# samply's output, see `just profile`
 profile.json.gz

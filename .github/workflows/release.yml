@@ -1,6 +1,4 @@
-# a v* tag makes a draft release with the linux binaries, to be published by hand. run by hand it
-# only builds them and keeps them as the run's artifacts. linux only: windows has no ffmpeg
-# toolchain here and no audio capture yet, see crates/yip-rec/src/audio/mod.rs
+# linux only: no windows ffmpeg toolchain here yet
 name: release
 
 on:
@@ -18,8 +16,6 @@ jobs:
     with:
       timeout-minutes: 60
 
-  # the flake's package: ffmpeg linked in statically and the ELF interpreter reset, so it runs off
-  # the nix store. each runner builds its own arch natively
   binaries:
     strategy:
       fail-fast: false
@@ -36,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: tetra-fox/ci/setup-nix@main
-      # the static ffmpeg is built from source, which cache.nixos.org does not have
+      # cache.nixos.org has no static ffmpeg
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', '**/*.nix', 'rust-toolchain.toml') }}

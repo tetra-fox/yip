@@ -21,9 +21,6 @@ libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 clap_complete_nushell = "4"
-# only the libraries the recorder calls. the release build links them
-# statically (ffmpeg-static), dev builds link the system ffmpeg, which carries
-# the user's nvenc support
 ffmpeg-the-third = { version = "6", default-features = false, features = [
   "format",
   "software-scaling",
@@ -34,7 +31,6 @@ pollster = "0.4"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
-# the daemon request header hashes the wire layout
 postcard-schema = { version = "0.2", features = ["use-std", "derive"] }
 jiff = "0.2"
 dirs = "7"
@@ -45,102 +41,64 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
   "ansi",
 ] }
 serde_json = "1"
-# signal handlers for the daemon shutdown and the recorder stop
 signal-hook = "0.4"
 # v0_3_33 has the DONT_FIXATE flag that dmabuf modifier negotiation needs
 pipewire = { version = "0.10", features = ["v0_3_33"] }
 wayland-client = "0.31"
-# wayland-backend and calloop-wayland-source print protocol errors straight to
-# stderr past the tracing filter unless built with log. log on wayland-backend
-# also hands libwayland's own lines to log. the overlays read the error back
-# off the connection instead
+# without log, protocol errors print straight to stderr past the tracing filter
 wayland-backend = { version = "0.3", features = ["client_system", "log"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-hyprland = { version = "1", features = ["client"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 smithay-client-toolkit = "0.20"
-# the versions smithay-client-toolkit's default features already pull in. log
-# on calloop-wayland-source for the reason given at wayland-backend
+# the versions smithay-client-toolkit pulls in
 calloop = "0.14.4"
 calloop-wayland-source = { version = "0.4.1", features = ["log"] }
-# the recording panel and the picker tooltip: font layout, outlines and shapes
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 drm-fourcc = "2"
-# the version gbm links, so the tree keeps one drm
+# the version gbm links
 drm = "0.14"
 ash = "0.38"
 wl-clipboard-rs = "0.9"
-# default-rt is zbus's own runtime, which zbus::block_on runs. proxy is the
-# typed #[zbus::proxy] calls
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
-# each crate turns on the Win32 features it calls
 windows = "0.62"
 
 [workspace.lints.rust]
-# `pub` means "this crate's API". anything pub that no other crate can reach
-# is pub(crate), so a crate's surface is exactly what it re-exports
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]
-# the allows below are lints whose advice conflicts with this codebase's
-# style, each with its reason
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
-# graphics and geometry code crosses numeric types constantly (pixel coords,
-# scales, DRM/Vulkan widths). the conversions are intentional and bounded
+# pixel, scale and FFI widths cross numeric types on purpose
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 cast_sign_loss = "allow"
 cast_precision_loss = "allow"
 cast_lossless = "allow"
-# protocol, format and API names (wl_output, XRGB8888) are plain prose in doc
-# comments by choice. backticking every one is churn that doesn't aid reading
 doc_markdown = "allow"
-# geometry uses short conventional names (x, y, w, h) and paired bindings
-# (corner_a/corner_b, min_x/max_x), clearer than verbose ones in the math
 many_single_char_names = "allow"
 similar_names = "allow"
-# the Cli is a flag bag and Modifiers is (shift, ctrl, alt). grouping their
-# bools into sub-structs would obscure, not clarify
 struct_excessive_bools = "allow"
 struct_field_names = "allow"
-# setup and FFI functions are long because their SAFETY reasoning and
-# resource ordering belong together
 too_many_lines = "allow"
-# raw-pointer casts in the ash/Vulkan FFI mirror the C API shape
 ptr_as_ptr = "allow"
 borrow_as_ptr = "allow"
-# DmabufHandle's Debug formats fourcc/modifier as hex and omits the raw fd
 missing_fields_in_debug = "allow"
-# some match arms share a body but document distinct cases (the picker's
-# Escape handler), keeping them separate keeps the intent visible
 match_same_arms = "allow"
-# a few helpers and consts sit after statements, next to their only use
 items_after_statements = "allow"
-# small Copy/owned values (Cli, settings) passed by value match the call
-# sites' move semantics and the daemon's owned-request flow
 needless_pass_by_value = "allow"
-# the float == compares are identity checks on exact, constructed values
-# (tween target rects, test asserts against literal UVs)
+# the == compares are on exact constructed values
 float_cmp = "allow"
-# pub(crate) is the intentful marker for items shared inside a crate, even
-# inside a private module
 redundant_pub_crate = "allow"
-# mul_add shifts results by a ULP, and the clip-space and UV math gets
-# rounded to integer pixels at monitor seams where that could move a pixel
+# mul_add's last-bit change can move a rounded pixel at a monitor seam
 suboptimal_flops = "allow"
-# map_or_else over if-let/else reads worse when the else arm does real work
 option_if_let_else = "allow"
-# reconfigure_surface / render_window take &mut PickerState to say they
-# mutate GPU/surface state, even though wgpu's interior mutability only reads
 needless_pass_by_ref_mut = "allow"
-# the library crates exist to fence off layers of one binary, not to be
-# depended on. these lints only fire on exported items and guard an outside
-# caller's API experience, which nobody has
+# the library crates have no callers outside this workspace
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
@@ -148,13 +106,12 @@ too_long_first_doc_paragraph = "allow"
 implicit_hasher = "allow"
 
 [patch.crates-io]
-# fork adding the zlib-rs and crc32fast features, upstream
-# https://github.com/bvibber/mtpng/pull/29 and https://github.com/bvibber/mtpng/pull/16.
-# pinned so a push to the fork can't change a build
-# TODO: drop this patch once an mtpng release carries both
+# zlib-rs and crc32fast features, https://github.com/bvibber/mtpng/pull/29 and
+# https://github.com/bvibber/mtpng/pull/16
+# TODO: drop once an mtpng release carries both
 mtpng = { git = "https://github.com/tetra-fox/mtpng.git", rev = "dc1fb4a3af6d6431fb97298314ade218dfb213dd" }
-# pin wl-clipboard-rs to "Ignore EPIPE from paste destination closing the pipe
-# early", which fixes flaky clipboard copy
+# upstream's EPIPE fix for flaky clipboard copies, ahead of a release
+# TODO: drop once a wl-clipboard-rs release carries it
 wl-clipboard-rs = { git = "https://github.com/YaLTeR/wl-clipboard-rs", rev = "55d20c092928fed42a80b91e753f6e2fbf6041c7" }
 
 [profile.release]
@@ -168,7 +125,6 @@ inherits = "release"
 debug = true
 strip = false
 
-# dependencies build without debuginfo, half of a cold `just ci` target dir.
-# yip's own crates keep it for stepping and backtraces
+# halves the target dir
 [profile.dev.package."*"]
 debug = false

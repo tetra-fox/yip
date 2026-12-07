@@ -1,4 +1,4 @@
-# recipe arguments reach the shell as "$@", so a quoted `-r "0,0 100x100"` stays one word
+# keeps a quoted `-r "0,0 100x100"` one word
 set positional-arguments
 
 default:
@@ -25,8 +25,7 @@ lint:
 
 windows_target := "--target x86_64-pc-windows-gnu --no-default-features --all-targets"
 
-# bindgen makes the ffmpeg bindings from the linux headers, whose layouts don't match the windows
-# target, so yip-rec stays out. the linux lint run never compiles cfg(windows) code
+# yip-rec's ffmpeg bindings come from the linux headers
 
 # lint the windows build, without recording
 check-windows:

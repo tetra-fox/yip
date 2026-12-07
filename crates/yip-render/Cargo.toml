@@ -15,9 +15,7 @@ yip-capture.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 serde.workspace = true
-# Compression rides the daemon request
 postcard-schema.workspace = true
-# Compression is a flag value
 clap.workspace = true
 jiff.workspace = true
 wgpu.workspace = true
@@ -26,13 +24,11 @@ pollster.workspace = true
 rayon.workspace = true
 mtpng.workspace = true
 raw-window-handle.workspace = true
-# the pipeline cache dir, and on linux hyprland's socket dir
 dirs.workspace = true
 skrifa.workspace = true
 tiny-skia.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# hyprctl's JSON, for the picker's window list on hyprland
 serde_json.workspace = true
 wayland-client.workspace = true
 wayland-backend.workspace = true
@@ -40,9 +36,8 @@ wayland-protocols.workspace = true
 wayland-protocols-wlr.workspace = true
 wayland-protocols-plasma.workspace = true
 smithay-client-toolkit.workspace = true
-# the picker's event loop source, declared so it always builds with `log`
+# unused directly, declared so it builds with log
 calloop-wayland-source.workspace = true
-# the current plasma activity, which filters the picker's kwin window list
 zbus.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -50,7 +45,6 @@ windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
-    # the picker overlay: a borderless topmost HWND per monitor + its message loop
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
@@ -59,5 +53,5 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 yip-capture = { workspace = true, features = ["test-util"] }
-# the noop backend, so picker tests run uniform and tooltip updates without a gpu
+# picker tests run without a gpu
 wgpu = { workspace = true, features = ["noop"] }

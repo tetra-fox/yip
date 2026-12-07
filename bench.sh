@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
-# benchmark sweep for yip and the comparable wayland screenshot tools
-# (grim, wayshot). prints per-row wall-clock for every available tool,
-# plus yip's per-phase breakdown, read from the `close` lines its debug
-# phase spans log (see crates/yip/src/log.rs). prints a markdown summary
-# table at the end
+# yip against grim and wayshot, with yip's per-phase timings
 #
-# defaults assume the project author's hardware: three horizontally
-# arranged dell p2415q at 3840x2160 each, scale 1.67. monitors lay out
-# logical x [-2304, 4608], so logical and physical-pixel coords differ
-# substantially -- override the rect env vars for your own layout
+# the rect defaults fit three 3840x2160 monitors side by side at scale 1.67
 #
 # usage:
 #   nix develop --command bash bench.sh         # in-tree, with dev shell
@@ -23,16 +16,12 @@ BIN=${BIN:-./target/release/yip}
 WARMUP=${WARMUP:-3}
 RUNS=${RUNS:-20}
 
-# rects in logical (slurp/grim) coords, "X,Y WxH". the same strings
-# feed yip's `-r`, grim's / wayshot's `-g`. defaults assume the
-# project author's 3x4k @ scale 1.67 layout
+# logical coords, "X,Y WxH", for yip's -r and grim's and wayshot's -g
 TINY_RECT=${TINY_RECT:-"96,120 180x120"}
 MEDIUM_RECT=${MEDIUM_RECT:-"96,120 1150x647"}
 CROSS_RECT=${CROSS_RECT:-"1893,120 958x647"}
 
-# `-d N` for yip, `-o NAME` for grim/wayshot. NAME is a wayland
-# output name like DP-1; leave SINGLE_OUTPUT empty to skip rows that
-# need it on the comparison tools
+# an empty SINGLE_OUTPUT skips the single-display rows for grim and wayshot
 SINGLE_DISPLAY=${SINGLE_DISPLAY:-0}
 SINGLE_OUTPUT=${SINGLE_OUTPUT:-DP-1}
 
@@ -55,13 +44,8 @@ HAS_WAYSHOT=0
 [[ -n $GRIM_BIN    && -z ${SKIP_OTHERS:-} ]] && HAS_GRIM=1
 [[ -n $WAYSHOT_BIN && -z ${SKIP_OTHERS:-} ]] && HAS_WAYSHOT=1
 
-# wayshot has a post-screenshot exit hang on the nvidia proprietary
-# driver (it blocks on a wgpu device teardown that the driver fails to
-# wake). this harness launches wayshot, polls the output file size,
-# and kills wayshot once the file has been stable for ~15 ms. on
-# systems without the hang it adds ~15 ms of polling at the tail. on
-# nvidia it makes the number reflect wayshot's actual capture+encode
-# work rather than the hang
+# wayshot hangs at exit on nvidia's driver, so it's killed once its file
+# stops growing for 15 ms
 cat > "$WAYSHOT_HARNESS" <<'EOF'
 #!/usr/bin/env bash
 out=$1; shift
@@ -91,11 +75,8 @@ chmod +x "$WAYSHOT_HARNESS"
 # debug level turns on the phase spans, whose close lines carry the timings
 PHASE_LOG=yip=debug
 
-# averages yip's phase timings over the last $RUNS requests in a log. a
-# phase is a direct child of the `screenshot` (one-shot) or `request`
-# (daemon) span, and the root span itself is `total`. reads each span's
-# `time.busy`, which tracing-subscriber prints with a ns/µs/ms/s unit.
-# prints fields in a stable order so the output diffs cleanly between runs
+# a phase is a direct child of the `screenshot` or `request` span. the root
+# span is `total`
 avg_prof() {
     local log=$1
     LC_ALL=C awk -v runs="$RUNS" '
@@ -137,10 +118,7 @@ avg_prof() {
     ' "$log"
 }
 
-# runs hyperfine over `$1` and returns "MEAN ± STDDEV ms" from its json
-# export. a single run has no stddev, which reads as 0. the commands carry
-# quoting, env assignments and redirects, so they need a shell, which
-# hyperfine 2 no longer uses by default
+# the commands carry quoting and redirects, and hyperfine 2 runs no shell by default
 measure() {
     local cmd=$1 json mean stddev
     json=$(mktemp)
@@ -150,7 +128,6 @@ measure() {
     printf "%.1f ± %.1f ms\n" "$mean" "$stddev"
 }
 
-# accumulator for the summary table: keys are "row|tool"
 declare -A SUMMARY
 ROWS=("full-desktop" "single-4k" "region-tiny" "region-medium" "region-cross-seam")
 
@@ -165,8 +142,7 @@ row_label() {
 }
 
 # a running daemon would serve the one-shot rows. stopping it through the
-# binary leaves other yip processes alone, like the clipboard-serve helper
-# holding the current clipboard
+# binary spares the clipboard-serve helper
 stop_daemon() {
     "$BIN" daemon stop >/dev/null 2>&1 || true
 }

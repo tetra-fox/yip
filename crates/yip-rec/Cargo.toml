@@ -14,34 +14,23 @@ workspace = true
 yip-capture.workspace = true
 yip-render.workspace = true
 anyhow.workspace = true
-# EAGAIN for the encoder drain (all platforms), and on linux poll on dmabuf
-# fences
 libc.workspace = true
 clap.workspace = true
 ffmpeg-the-third.workspace = true
 rayon.workspace = true
 tracing.workspace = true
-# the stop signals: SIGINT/SIGTERM, and on windows Ctrl-C/Ctrl-Break
 signal-hook.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# desktop-audio capture for --audio, straight from the pipewire graph
-# (no pipewire-pulse hop), and kwin's screencast frames. wayland desktops
-# all run pipewire already, screenshare depends on it
 pipewire.workspace = true
-# the pipewire video stream's negotiated buffer formats
 drm-fourcc.workspace = true
-# the recording panel's layer-shell surface
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 smithay-client-toolkit.workspace = true
-# the panel's event loop, waiting on the wayland socket with a timeout
 calloop.workspace = true
 calloop-wayland-source.workspace = true
-# kwin's window geometry, for the panel to follow a window
 zbus.workspace = true
-# zbus's DeserializeDict derive expands to serde's derive, which names the
-# serde crate directly
+# zbus's DeserializeDict derive names the serde crate directly
 serde.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -52,5 +41,4 @@ windows = { workspace = true, features = [
 ] }
 
 [features]
-# link ffmpeg into the binary for portable release builds
 ffmpeg-static = ["ffmpeg-the-third/static"]
