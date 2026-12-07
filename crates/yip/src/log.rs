@@ -17,6 +17,9 @@ use tracing_subscriber::fmt::format::FmtSpan;
 /// - 2 (-vv):     debug
 /// - 3+ (-vvv+):  trace
 ///
+/// an invalid `RUST_LOG` directive is reported on stderr and skipped. when
+/// none is valid, the `-v` level applies
+///
 /// a span prints one `close` line with its `time.busy` and `time.idle`
 /// when it ends, so the debug-level phase spans time each capture at -vv.
 /// from -vv, or with `RUST_LOG`, each line also names its source file and
@@ -26,19 +29,23 @@ use tracing_subscriber::fmt::format::FmtSpan;
 /// covers yip_capture, yip_render and yip_rec, since EnvFilter matches
 /// targets by prefix
 pub(crate) fn init(verbosity: u8) {
-  let env = EnvFilter::try_from_default_env();
+  let level = match verbosity {
+    0 => "warn",
+    1 => "info",
+    2 => "debug",
+    _ => "trace",
+  };
+  let filter = EnvFilter::builder()
+    .with_default_directive(
+      format!("{}={level}", env!("CARGO_CRATE_NAME"))
+        .parse()
+        .expect("crate-level directive parses"),
+    )
+    .from_env_lossy();
   // the source location is for whoever is debugging. a user's warn line
   // stays short
-  let located = env.is_ok() || verbosity >= 2;
-  let filter = env.unwrap_or_else(|_| {
-    let level = match verbosity {
-      0 => "warn",
-      1 => "info",
-      2 => "debug",
-      _ => "trace",
-    };
-    EnvFilter::new(format!("{}={level}", env!("CARGO_CRATE_NAME")))
-  });
+  let located =
+    std::env::var_os(EnvFilter::DEFAULT_ENV).is_some_and(|v| !v.is_empty()) || verbosity >= 2;
   tracing_subscriber::fmt()
     .with_env_filter(filter)
     .with_writer(std::io::stderr)

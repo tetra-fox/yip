@@ -150,3 +150,16 @@ fn rejects_an_output_extension_other_than_png() {
   );
   assert_eq!(stderr.lines().count(), 1, "got: {stderr}");
 }
+
+#[test]
+fn reports_an_invalid_rust_log_directive() {
+  // a mistyped level would otherwise leave logging at the default with no
+  // sign the filter was rejected
+  let out = yip()
+    .args(["-o", "shot.jpg"])
+    .env("RUST_LOG", "yip=dbug")
+    .output()
+    .expect("spawn yip");
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(stderr.contains("ignoring `yip=dbug`"), "got: {stderr}");
+}
