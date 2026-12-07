@@ -9,9 +9,10 @@
 //! thread, so the prewarm-skip and the capture routing can't drift
 //!
 //! coordinate spaces: `-r` is logical (slurp/grim units), `-R` is physical
-//! at the desktop's max scale (one unit = one PNG pixel). [`normalize`]
-//! folds either flag into a single physical-space `Region` before any plan
-//! is built, so every variant below speaks physical max-scale coords
+//! at the desktop's max scale. the saved PNG is at the max scale of the
+//! monitors a capture covers. [`normalize`] folds either flag into a single
+//! physical-space `Region` before any plan is built, so every variant below
+//! speaks physical max-scale coords
 
 use anyhow::{Context, Result, anyhow, bail};
 

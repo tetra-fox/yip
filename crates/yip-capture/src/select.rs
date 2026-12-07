@@ -88,7 +88,8 @@ pub enum CoordinateSpace {
   Logical,
   /// physical pixels in the max-scale projection
   ///
-  /// one unit = one PNG pixel in the saved file
+  /// one unit is one pixel at the desktop's highest scale. the saved PNG is
+  /// at the highest scale among the monitors the capture covers
   Physical,
 }
 

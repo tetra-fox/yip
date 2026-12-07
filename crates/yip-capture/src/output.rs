@@ -211,8 +211,8 @@ impl OutputCapture {
 
   /// returns the largest horizontal physical/logical ratio across placements
   ///
-  /// converts between the physical max-scale space (`-R`, the PNG's pixels)
-  /// and the logical space (`-r`, slurp's units). 1.0 for an empty slice
+  /// converts between the physical max-scale space (`-R`) and the logical
+  /// space (`-r`, slurp's units). 1.0 for an empty slice
   pub fn global_scale(placements: &[Self]) -> f64 {
     placements
       .iter()
@@ -317,7 +317,7 @@ impl OutputInfo {
   /// returns the rect it covers in the physical max-scale space
   ///
   /// `scale` is the desktop's global physical/logical ratio. the physical
-  /// max-scale space is the unit of `-R` and of the saved PNG's pixels
+  /// max-scale space is the unit of `-R`
   pub const fn physical_bounds(&self, scale: f64) -> Rect {
     let r = self.logical_rect();
     Rect::from_xywh(
