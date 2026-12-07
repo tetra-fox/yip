@@ -64,7 +64,8 @@ impl BufferTransform {
   }
 
   /// the on-screen size of a buffer of `size`
-  pub const fn screen_size(self, size: (u32, u32)) -> (u32, u32) {
+  #[cfg(target_os = "linux")]
+  pub(crate) const fn screen_size(self, size: (u32, u32)) -> (u32, u32) {
     if self.mapping().swap_axes {
       (size.1, size.0)
     } else {
@@ -74,7 +75,8 @@ impl BufferTransform {
 
   /// the buffer pixel that shows at on-screen pixel `(x, y)`, for a buffer
   /// of `buffer_size`
-  pub const fn buffer_pixel(self, x: u32, y: u32, buffer_size: (u32, u32)) -> (u32, u32) {
+  #[cfg(target_os = "linux")]
+  pub(crate) const fn buffer_pixel(self, x: u32, y: u32, buffer_size: (u32, u32)) -> (u32, u32) {
     let m = self.mapping();
     let (a, b) = if m.swap_axes { (y, x) } else { (x, y) };
     (
@@ -339,6 +341,7 @@ mod tests {
     assert_eq!(OutputCapture::info_global_scale(&[info]), Some(0.5));
   }
 
+  #[cfg(target_os = "linux")]
   #[test]
   fn buffer_pixel_matches_wlroots() {
     // wlroots maps output-local coords to buffer coords with
