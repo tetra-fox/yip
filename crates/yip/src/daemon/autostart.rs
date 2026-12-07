@@ -4,26 +4,20 @@
 //! launches the daemon at logon, with no admin and no service. the launched
 //! instance passes `--hidden` so it doesn't leave a console window open
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::os::windows::process::CommandExt;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Console::GetConsoleWindow;
 use windows::Win32::System::Registry::{
   HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
 };
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 use yip_capture::NAME;
 
 /// the Run key the value lives under. explorer runs each value here at logon
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-
-/// process flag that starts the daemon without a console
-///
-/// used for the immediate start on install. the logon path can't pass this
-/// (the Run key just runs a command line), so it relies on `--hidden`
-/// instead
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// registers the daemon to start at logon and starts it now
 ///
@@ -31,24 +25,24 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) fn install() -> Result<()> {
   let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
   let command = format!("\"{}\" daemon serve --hidden", exe.display());
+  // a plain buffer rather than an HSTRING, since REG_SZ data is sized in
+  // bytes and must count its null terminator
   let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
-  let name = value_name();
 
-  // SAFETY: RUN_KEY and name are valid null-terminated wide strings. wide
-  // is a REG_SZ payload of cbdata bytes including its null terminator
-  let status = unsafe {
+  // SAFETY: RUN_KEY is a valid null-terminated wide string. wide is a REG_SZ
+  // payload of cbdata bytes including its null terminator
+  unsafe {
     RegSetKeyValueW(
       HKEY_CURRENT_USER,
       RUN_KEY,
-      PCWSTR(name.as_ptr()),
+      &value_name(),
       REG_SZ.0,
       Some(wide.as_ptr().cast()),
       (wide.len() * 2) as u32,
     )
-  };
-  if status != ERROR_SUCCESS {
-    bail!("writing the autostart registry value: error {}", status.0);
   }
+  .ok()
+  .context("writing the autostart registry value")?;
 
   let started = super::transport::connect().is_err();
   if started {
@@ -68,13 +62,15 @@ pub(crate) fn install() -> Result<()> {
 
 /// spawns the daemon server as a hidden background process
 ///
-/// no console window. shared by `yip daemon start` and `install`
+/// no console window. shared by `yip daemon start` and `install`. the logon
+/// path can't pass CREATE_NO_WINDOW (the Run key just runs a command line), so
+/// it relies on `--hidden` instead
 pub(super) fn spawn_daemon() -> Result<()> {
   let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
   std::process::Command::new(&exe)
     .arg("daemon")
     .arg("serve")
-    .creation_flags(CREATE_NO_WINDOW)
+    .creation_flags(CREATE_NO_WINDOW.0)
     .spawn()
     .context("starting the daemon")?;
   Ok(())
@@ -85,12 +81,13 @@ pub(super) fn spawn_daemon() -> Result<()> {
 /// a daemon already running keeps running and doesn't come back at the next
 /// logon
 pub(crate) fn uninstall() -> Result<()> {
-  let name = value_name();
-  // SAFETY: RUN_KEY and name are valid null-terminated wide strings
-  let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, PCWSTR(name.as_ptr())) };
+  // SAFETY: RUN_KEY is a valid null-terminated wide string
+  let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, &value_name()) };
   // absent value: already uninstalled, treat as success
-  if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
-    bail!("removing the autostart registry value: error {}", status.0);
+  if status != ERROR_FILE_NOT_FOUND {
+    status
+      .ok()
+      .context("removing the autostart registry value")?;
   }
   eprintln!(
     "{NAME}: autostart disabled. a running daemon keeps running until `{NAME} daemon stop`"
@@ -113,7 +110,7 @@ pub(crate) fn hide_console() {
   }
 }
 
-/// the Run value name (the crate name), as a null-terminated wide string
-fn value_name() -> Vec<u16> {
-  NAME.encode_utf16().chain(std::iter::once(0)).collect()
+/// the Run value name, the crate name
+fn value_name() -> HSTRING {
+  HSTRING::from(NAME)
 }
