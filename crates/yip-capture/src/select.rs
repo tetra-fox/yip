@@ -1,5 +1,6 @@
-//! what to capture, as the user names it: a display, a region and the
-//! units the region is in
+//! what to capture, as the user names it
+//!
+//! a display, a region and the units the region is in
 
 use std::str::FromStr;
 
@@ -85,8 +86,9 @@ pub enum CoordinateSpace {
   /// compositor's logical units. slurp / grim / wayshot speak this
   #[default]
   Logical,
-  /// physical pixels in the max-scale projection. one unit = one PNG
-  /// pixel in the saved file
+  /// physical pixels in the max-scale projection
+  ///
+  /// one unit = one PNG pixel in the saved file
   Physical,
 }
 

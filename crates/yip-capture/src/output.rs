@@ -136,9 +136,10 @@ impl OutputCapture {
     }
   }
 
-  /// toplevel frames carry no compositor logical geometry. placing them at
-  /// the origin with logical == physical makes a stitch over (0,0)..(w,h)
-  /// read the buffer back pixel for pixel
+  /// places a toplevel frame at the origin, logical == physical
+  ///
+  /// toplevel frames carry no compositor logical geometry. placing them this
+  /// way makes a stitch over (0,0)..(w,h) read the buffer back pixel for pixel
   pub(crate) fn from_toplevel_frame(frame: Picture) -> Self {
     Self {
       physical_size: (frame.width, frame.height),
@@ -264,8 +265,10 @@ impl OutputCapture {
     Some((min_x, min_y, max_x, max_y))
   }
 
-  /// test placement constructor, for this module's tests and the picker's,
-  /// which need an OutputCapture without a real backend
+  /// builds a placement for tests, with no real backend
+  ///
+  /// for this module's tests and the picker's, which need an OutputCapture
+  /// without a real backend
   #[cfg(any(test, feature = "test-util"))]
   pub fn for_test(origin_x: i32, origin_y: i32, w: u32, h: u32, scale: f64) -> Self {
     Self {
