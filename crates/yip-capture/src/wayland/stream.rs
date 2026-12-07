@@ -491,9 +491,8 @@ impl OutputStream<'_> {
         return Err(err).context("polling the wayland socket");
       }
       if n > 0 {
-        // events readable; a failed read means another thread won
-        // the race, which can't happen on this single-threaded
-        // connection, so surface real errors
+        // WouldBlock means POLLIN left nothing to read. every other read
+        // error is real
         if let Err(e) = guard.read()
           && !matches!(
               e,
