@@ -167,6 +167,7 @@ pub fn run_recording(
 /// to the encoder. runs unpaced (the source's `next_frame` blocks for the next
 /// present) so the per-frame convert + copy never lands on the encoder's
 /// pacing path. exits on a stop flag or when the encoder drops the pool
+#[allow(clippy::too_many_arguments)]
 fn capture_produce(
     source: &mut dyn FrameSource,
     frame_tx: &Sender<Vec<u8>>,
@@ -203,9 +204,8 @@ fn capture_produce(
         }
         // a free buffer to hand off; recv errors once the encoder exits and
         // drops the pool sender, which is how max_frames stops the producer
-        let mut buf = match pool_rx.recv() {
-            Ok(b) => b,
-            Err(_) => return,
+        let Ok(mut buf) = pool_rx.recv() else {
+            return;
         };
         let rgba = source.rgba();
         buf.clear();

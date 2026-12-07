@@ -286,11 +286,10 @@ impl Bindings {
         if tracing::enabled!(tracing::Level::TRACE) {
             for p in per_capture.iter() {
                 let advertised = &state.sessions[&p.id].dmabuf_formats;
-                let chosen_mods: Vec<u64> = advertised
+                let chosen_mods: &[u64] = advertised
                     .iter()
                     .find(|(f, _)| *f == p.fourcc)
-                    .map(|(_, m)| m.clone())
-                    .unwrap_or_default();
+                    .map_or(&[], |(_, m)| m);
                 tracing::trace!(
                     output = p.id,
                     fourcc = format!("{:#x}", p.fourcc),

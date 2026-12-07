@@ -82,8 +82,10 @@ mod compositor;
 mod daemon;
 mod gpu;
 // global hotkeys are registered by the daemon; the module has a backend only
-// where the OS allows a client to grab keys (windows), none on wayland
+// where the OS allows a client to grab keys (windows), none on wayland. the
+// bindings are read only by a backend, so they go unread where there is none
 #[cfg(any(unix, windows))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod hotkey;
 mod image;
 mod log;

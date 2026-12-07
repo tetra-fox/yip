@@ -260,7 +260,7 @@ pub(super) fn decode_to_rgba(
             for y in 0..h {
                 let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
                 let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-                for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
                     d[0] = s[2];
                     d[1] = s[1];
                     d[2] = s[0];
@@ -277,7 +277,7 @@ pub(super) fn decode_to_rgba(
                 let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
                 dst.copy_from_slice(src);
                 if force_alpha {
-                    for px in dst.chunks_exact_mut(4) {
+                    for px in dst.as_chunks_mut::<4>().0 {
                         px[3] = 0xff;
                     }
                 }
