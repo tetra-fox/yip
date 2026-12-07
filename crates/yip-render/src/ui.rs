@@ -238,12 +238,7 @@ impl<'a> Canvas<'a> {
     ) else {
       return;
     };
-    let mut paint = self.paint(color);
-    paint.anti_alias = false;
-    paint.blend_mode = BlendMode::Source;
-    self
-      .pixmap
-      .fill_rect(rect, &paint, Transform::identity(), None);
+    self.fill_unblended(rect, color);
   }
 
   /// makes every pixel a shape inside `area` can touch transparent
@@ -260,7 +255,12 @@ impl<'a> Canvas<'a> {
     ) else {
       return;
     };
-    let mut paint = self.paint(palette::CLEAR);
+    self.fill_unblended(rect, palette::CLEAR);
+  }
+
+  /// sets every pixel under a device-space rect to `color`
+  fn fill_unblended(&mut self, rect: Rect, color: Rgba) {
+    let mut paint = self.paint(color);
     paint.anti_alias = false;
     paint.blend_mode = BlendMode::Source;
     self
