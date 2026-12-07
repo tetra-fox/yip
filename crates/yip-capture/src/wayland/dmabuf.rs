@@ -8,10 +8,10 @@
 //! rejection at capture time) returns `Ok(None)` and the caller retries
 //! via shm
 
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 
-use anyhow::{Result, anyhow, bail};
-use wayland_client::{EventQueue, protocol::wl_buffer};
+use anyhow::{Context, Result, anyhow, bail};
+use wayland_client::{EventQueue, QueueHandle, protocol::wl_buffer};
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
   zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
@@ -184,56 +184,21 @@ impl Bindings {
       }
       let width = s.width;
       let height = s.height;
-      let bo = match allocator.allocate(width, height, *fourcc, mods) {
-        Ok(bo) => bo,
+      let (handle, buffer) = match allocate_wl_buffer(
+        &allocator,
+        linux_dmabuf,
+        &self.qh,
+        width,
+        height,
+        *fourcc,
+        mods,
+      ) {
+        Ok(pair) => pair,
         Err(e) => {
-          tracing::warn!(
-            "gbm allocate failed for output {id} \
-                         ({width}x{height} fourcc={fourcc:#x}): {e:#}; falling back to shm"
-          );
+          tracing::warn!("dmabuf buffer for output {id}: {e:#}. falling back to shm");
           return Ok(None);
         }
       };
-      if bo.plane_count() != 1 {
-        tracing::warn!(
-          planes = bo.plane_count(),
-          "compositor's chosen format yielded multi-plane buffer; \
-                     dmabuf path only handles single-plane formats; falling back to shm",
-        );
-        return Ok(None);
-      }
-      let stride = bo.stride_for_plane(0);
-      let offset = bo.offset(0);
-      let modifier: u64 = bo.modifier().into();
-      let fd_for_wayland = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
-      let fd_for_import = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
-
-      // wrap dmabuf as wl_buffer via params + create_immed
-      let params = linux_dmabuf.create_params(&self.qh, ());
-      params.add(
-        fd_for_wayland.as_fd(),
-        0,
-        offset,
-        stride,
-        (modifier >> 32) as u32,
-        (modifier & 0xFFFF_FFFF) as u32,
-      );
-      let buffer = params.create_immed(
-        width as i32,
-        height as i32,
-        *fourcc,
-        zwp_linux_buffer_params_v1::Flags::empty(),
-        &self.qh,
-        (),
-      );
-      params.destroy();
-      // wayland dupped the fd internally; drop ours
-      drop(fd_for_wayland);
-      // the compositor's wl_buffer dup and `fd_for_import` are
-      // independent kernel refcounts to the same memory, so dropping
-      // the BO (which closes its internal fd) is safe; the memory is
-      // freed when the last fd closes
-      drop(bo);
 
       let frame = session.create_frame(&self.qh, *id);
       frame.attach_buffer(&buffer);
@@ -242,13 +207,7 @@ impl Bindings {
 
       per_capture.push(PerDmabufCapture {
         id: *id,
-        width,
-        height,
-        fourcc: *fourcc,
-        modifier,
-        stride,
-        offset,
-        fd_for_import,
+        handle,
         buffer,
         frame,
       });
@@ -259,14 +218,14 @@ impl Bindings {
         let advertised = &state.sessions[&p.id].dmabuf_formats;
         let chosen_mods: &[u64] = advertised
           .iter()
-          .find(|(f, _)| *f == p.fourcc)
+          .find(|(f, _)| *f == p.handle.fourcc)
           .map_or(&[], |(_, m)| m);
         tracing::trace!(
           output = p.id,
-          fourcc = format!("{:#x}", p.fourcc),
-          chosen_mod = format!("{:#x}", p.modifier),
-          stride = p.stride,
-          offset = p.offset,
+          fourcc = format!("{:#x}", p.handle.fourcc),
+          chosen_mod = format!("{:#x}", p.handle.modifier),
+          stride = p.handle.stride,
+          offset = p.handle.offset,
           advertised_mods = chosen_mods
             .iter()
             .map(|m| format!("{m:#x}"))
@@ -307,15 +266,7 @@ impl Bindings {
       p.frame.destroy();
       p.buffer.destroy();
       results.push(DmabufCapture {
-        handle: DmabufHandle {
-          fd: p.fd_for_import,
-          width: p.width,
-          height: p.height,
-          stride: p.stride,
-          offset: p.offset,
-          fourcc: p.fourcc,
-          modifier: p.modifier,
-        },
+        handle: p.handle,
         transform,
       });
     }
@@ -328,15 +279,70 @@ impl Bindings {
 /// success path drains it
 struct PerDmabufCapture {
   id: u32,
+  handle: DmabufHandle,
+  buffer: wl_buffer::WlBuffer,
+  frame: ExtImageCopyCaptureFrameV1,
+}
+
+/// allocate one gbm buffer and wrap it as a wl_buffer the compositor writes
+/// into, with the description the gpu imports it by. single-plane layouts
+/// only. every capture path that hands the compositor a dmabuf goes through
+/// here
+pub(super) fn allocate_wl_buffer(
+  allocator: &DmabufAllocator,
+  linux_dmabuf: &ZwpLinuxDmabufV1,
+  qh: &QueueHandle<State>,
   width: u32,
   height: u32,
   fourcc: u32,
-  modifier: u64,
-  stride: u32,
-  offset: u32,
-  // dup of the gbm bo's fd, for the import path. the BO is dropped after
-  // this fd is extracted; dmabuf memory is kernel-refcounted via the fds
-  fd_for_import: OwnedFd,
-  buffer: wl_buffer::WlBuffer,
-  frame: ExtImageCopyCaptureFrameV1,
+  modifiers: &[u64],
+) -> Result<(DmabufHandle, wl_buffer::WlBuffer)> {
+  let bo = allocator
+    .allocate(width, height, fourcc, modifiers)
+    .with_context(|| format!("gbm allocate {width}x{height} fourcc={fourcc:#x}"))?;
+  if bo.plane_count() != 1 {
+    bail!(
+      "gbm allocated {} planes for fourcc={fourcc:#x}, and only single-plane buffers are handled",
+      bo.plane_count()
+    );
+  }
+  let stride = bo.stride_for_plane(0);
+  let offset = bo.offset(0);
+  let modifier: u64 = bo.modifier().into();
+  let fd_for_wayland = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
+  // a second fd to the same memory for the gpu import. dmabuf memory is
+  // kernel-refcounted through its fds, so it outlives the bo
+  let fd_for_import = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
+  let params = linux_dmabuf.create_params(qh, ());
+  params.add(
+    fd_for_wayland.as_fd(),
+    0,
+    offset,
+    stride,
+    (modifier >> 32) as u32,
+    (modifier & 0xFFFF_FFFF) as u32,
+  );
+  let buffer = params.create_immed(
+    width as i32,
+    height as i32,
+    fourcc,
+    zwp_linux_buffer_params_v1::Flags::empty(),
+    qh,
+    (),
+  );
+  params.destroy();
+  // wayland dupped fd_for_wayland when it sent the request. it and the bo
+  // drop here, leaving the compositor's dup and fd_for_import
+  Ok((
+    DmabufHandle {
+      fd: fd_for_import,
+      width,
+      height,
+      stride,
+      offset,
+      fourcc,
+      modifier,
+    },
+    buffer,
+  ))
 }

@@ -8,14 +8,14 @@
 //! modifier our driver can sample, and a compositor rejection at copy
 //! time drops to shm
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use wayland_client::protocol::{wl_buffer, wl_shm, wl_shm_pool};
-use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
 
 use crate::Picture;
 use crate::dmabuf::{Allocator, DmabufHandle, fourcc_importable};
 use crate::{BufferTransform, ModifierQuery, OutputCapture};
 
+use super::dmabuf::allocate_wl_buffer;
 use super::{HyprSessionState, WaylandCapturer, shm};
 
 impl WaylandCapturer {
@@ -50,8 +50,6 @@ impl WaylandCapturer {
     query: ModifierQuery<'_>,
     include_cursor: bool,
   ) -> Result<Option<OutputCapture>> {
-    use std::os::fd::AsFd;
-
     // the export protocol never names a DRM device; allocate on the
     // one the preceding output capture negotiated. none seen on this
     // connection yet means shm
@@ -73,18 +71,7 @@ impl WaylandCapturer {
     let mut wl_buffer: Option<wl_buffer::WlBuffer> = None;
     let result = (|| -> Result<Option<(DmabufHandle, BufferTransform)>> {
       // phase 1: wait for buffer_done (or failure)
-      while {
-        let s = self.state.hypr_session.as_ref().unwrap();
-        !s.buffer_done && !s.failed
-      } {
-        self.event_queue.blocking_dispatch(&mut self.state)?;
-      }
-      if self.state.hypr_session.as_ref().unwrap().failed {
-        anyhow::bail!(
-          "hyprland-toplevel-export-v1 rejected window address {handle:#x} \
-                     (window may have closed since picker enumeration)"
-        );
-      }
+      self.await_hyprland_buffer_done(handle)?;
       let Some((fourcc, width, height)) = self.state.hypr_session.as_ref().unwrap().dmabuf else {
         return Ok(None);
       };
@@ -105,54 +92,25 @@ impl WaylandCapturer {
       let allocator = match Allocator::from_dev_t(dev) {
         Ok(a) => a,
         Err(e) => {
-          tracing::warn!("dmabuf allocator init failed ({e:#}); falling back to shm");
+          tracing::warn!("dmabuf allocator init failed ({e:#}), falling back to shm");
           return Ok(None);
         }
       };
-      let bo = match allocator.allocate(width, height, fourcc, &modifiers) {
-        Ok(bo) => bo,
-        Err(e) => {
-          tracing::warn!(
-            "gbm allocate failed for hyprland toplevel \
-                         ({width}x{height} fourcc={fourcc:#x}): {e:#}; falling back to shm"
-          );
-          return Ok(None);
-        }
-      };
-      if bo.plane_count() != 1 {
-        tracing::warn!(
-          planes = bo.plane_count(),
-          "multi-plane buffer for hyprland toplevel export; falling back to shm",
-        );
-        return Ok(None);
-      }
-      let stride = bo.stride_for_plane(0);
-      let offset = bo.offset(0);
-      let modifier: u64 = bo.modifier().into();
-      let fd_for_wayland = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
-      let fd_for_import = bo.fd_for_plane(0).map_err(|e| anyhow!("gbm fd: {e}"))?;
-      let params = linux_dmabuf.create_params(&self.bindings.qh, ());
-      params.add(
-        fd_for_wayland.as_fd(),
-        0,
-        offset,
-        stride,
-        (modifier >> 32) as u32,
-        (modifier & 0xFFFF_FFFF) as u32,
-      );
-      let buffer = params.create_immed(
-        width as i32,
-        height as i32,
-        fourcc,
-        zwp_linux_buffer_params_v1::Flags::empty(),
+      let (dmabuf, buffer) = match allocate_wl_buffer(
+        &allocator,
+        &linux_dmabuf,
         &self.bindings.qh,
-        (),
-      );
-      params.destroy();
-      // wayland dupped the fd internally; drop ours. the bo can go
-      // too, dmabuf memory is kernel-refcounted via the fds
-      drop(fd_for_wayland);
-      drop(bo);
+        width,
+        height,
+        fourcc,
+        &modifiers,
+      ) {
+        Ok(pair) => pair,
+        Err(e) => {
+          tracing::warn!("dmabuf buffer for hyprland toplevel: {e:#}. falling back to shm");
+          return Ok(None);
+        }
+      };
       // ignore_damage=1: damage tracking is for incremental
       // screencast, irrelevant for a one-shot capture
       frame.copy(&buffer, 1);
@@ -166,21 +124,10 @@ impl WaylandCapturer {
       }
       let s = self.state.hypr_session.as_ref().unwrap();
       if s.failed {
-        tracing::warn!("hyprland export rejected the dmabuf; falling back to shm");
+        tracing::warn!("hyprland export rejected the dmabuf, falling back to shm");
         return Ok(None);
       }
-      Ok(Some((
-        DmabufHandle {
-          fd: fd_for_import,
-          width,
-          height,
-          stride,
-          offset,
-          fourcc,
-          modifier,
-        },
-        s.transform,
-      )))
+      Ok(Some((dmabuf, s.transform)))
     })();
     frame.destroy();
     if let Some(buffer) = wl_buffer {
@@ -194,6 +141,24 @@ impl WaylandCapturer {
     let out = result?;
     roundtrip?;
     Ok(out.map(|(handle, transform)| OutputCapture::from_toplevel_dmabuf(handle, transform)))
+  }
+
+  /// block until the hyprland frame announces its buffer layout, or fail
+  /// when the compositor rejected the window address
+  fn await_hyprland_buffer_done(&mut self, handle: u32) -> Result<()> {
+    while {
+      let s = self.state.hypr_session.as_ref().unwrap();
+      !s.buffer_done && !s.failed
+    } {
+      self.event_queue.blocking_dispatch(&mut self.state)?;
+    }
+    if self.state.hypr_session.as_ref().unwrap().failed {
+      anyhow::bail!(
+        "hyprland-toplevel-export-v1 rejected window address {handle:#x}, \
+         the window may have closed since the picker listed it"
+      );
+    }
+    Ok(())
   }
 
   /// shm driver for the hyprland path. flow:
@@ -219,18 +184,7 @@ impl WaylandCapturer {
     let mut shm_objects: Option<(wl_buffer::WlBuffer, wl_shm_pool::WlShmPool)> = None;
     let result = (|| -> Result<(MmapMut, usize, u32, u32, u32, wl_shm::Format, BufferTransform)> {
       // phase 1: wait for buffer_done (or failure)
-      while {
-        let s = self.state.hypr_session.as_ref().unwrap();
-        !s.buffer_done && !s.failed
-      } {
-        self.event_queue.blocking_dispatch(&mut self.state)?;
-      }
-      if self.state.hypr_session.as_ref().unwrap().failed {
-        anyhow::bail!(
-          "hyprland-toplevel-export-v1 rejected window address {handle:#x} \
-                     (window may have closed since picker enumeration)"
-        );
-      }
+      self.await_hyprland_buffer_done(handle)?;
       let (format, width, height, stride, pool_size) = {
         let s = self.state.hypr_session.as_ref().unwrap();
         let format = s.format.ok_or_else(|| {
