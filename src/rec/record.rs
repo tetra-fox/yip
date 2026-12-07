@@ -432,8 +432,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
 
   let conv = FrameConverter::new(&warmed, video.size(), crop);
   // capture starts after the countdown so no countdown-time audio
-  // leaks in; from here both clocks (video ticks, audio samples)
-  // count from the same start
+  // leaks in. the session lines the samples up with the video clock
   let audio_capture = if rec.audio {
     Some(audio::AudioCapture::desktop()?)
   } else {

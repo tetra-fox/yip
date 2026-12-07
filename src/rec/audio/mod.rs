@@ -1,11 +1,14 @@
 //! desktop-audio capture for `--audio`, behind a per-platform backend.
 //! the portable contract: interleaved f32 stereo at [`RATE`], delivered
-//! in capture-order chunks over an mpsc channel by whatever thread the
-//! backend runs, until [`AudioCapture`] stops it. backends that get a
+//! in capture-order [`AudioChunk`]s over an mpsc channel by whatever thread
+//! the backend runs, until [`AudioCapture`] stops it. each chunk is stamped
+//! the moment the backend receives it, so the recording can place it on the
+//! video's clock however late it gets forwarded. backends that get a
 //! different device format (WASAPI loopback hands over the device mix
 //! format) convert before sending; the encoder side never resamples
 
 use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
 use anyhow::Result;
 
@@ -14,6 +17,15 @@ mod pipewire;
 
 pub const RATE: u32 = 48_000;
 pub const CHANNELS: u32 = 2;
+
+/// one delivery from the backend
+pub struct AudioChunk {
+  /// when the backend received the chunk. its last frame was captured just
+  /// before, so the chunk covers its own length back from here
+  pub received: Instant,
+  /// interleaved f32 stereo at [`RATE`]
+  pub samples: Vec<f32>,
+}
 
 /// backend lifecycle handle. the sample path doesn't go through the
 /// trait: every backend pushes into the channel it was given at start
@@ -26,8 +38,8 @@ pub trait AudioBackend {
 /// a running desktop-audio capture: the receiving end of the sample
 /// channel plus the backend keeping it fed. dropping stops the backend
 pub struct AudioCapture {
-  /// interleaved f32 stereo at [`RATE`], in capture-order chunks
-  pub rx: Receiver<Vec<f32>>,
+  /// capture-order chunks
+  pub rx: Receiver<AudioChunk>,
   backend: Box<dyn AudioBackend>,
 }
 
@@ -36,7 +48,7 @@ impl AudioCapture {
   /// blocks until the backend is connected so a broken audio stack
   /// fails the recording up front instead of producing a silent track
   pub fn desktop() -> Result<Self> {
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
+    let (tx, rx) = std::sync::mpsc::channel::<AudioChunk>();
     #[cfg(target_os = "linux")]
     {
       let backend = pipewire::start(tx)?;

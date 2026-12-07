@@ -15,7 +15,7 @@ use pipewire as pw;
 use pw::{properties::properties, spa};
 use spa::pod::Pod;
 
-use super::{AudioBackend, CHANNELS, RATE};
+use super::{AudioBackend, AudioChunk, CHANNELS, RATE};
 
 struct PipewireBackend {
   stop: pw::channel::Sender<()>,
@@ -33,7 +33,7 @@ impl AudioBackend for PipewireBackend {
 }
 
 /// connect to the pipewire graph and start capturing into `tx`
-pub(super) fn start(tx: Sender<Vec<f32>>) -> Result<Box<dyn AudioBackend>> {
+pub(super) fn start(tx: Sender<AudioChunk>) -> Result<Box<dyn AudioBackend>> {
   {
     let (stop_tx, stop_rx) = pw::channel::channel::<()>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -60,7 +60,7 @@ pub(super) fn start(tx: Sender<Vec<f32>>) -> Result<Box<dyn AudioBackend>> {
 }
 
 fn capture_thread(
-  tx: &Sender<Vec<f32>>,
+  tx: &Sender<AudioChunk>,
   stop_rx: pw::channel::Receiver<()>,
   ready_tx: &Sender<Result<(), String>>,
 ) -> Result<()> {
@@ -85,6 +85,7 @@ fn capture_thread(
     .add_local_listener_with_user_data(())
     .process(move |stream, ()| {
       if let Some(mut buffer) = stream.dequeue_buffer() {
+        let received = std::time::Instant::now();
         let datas = buffer.datas_mut();
         if datas.is_empty() {
           return;
@@ -101,7 +102,7 @@ fn capture_thread(
             .collect();
           // send fails when the recording loop is gone; the
           // stop signal is already on its way then
-          let _ = sender.send(samples);
+          let _ = sender.send(AudioChunk { received, samples });
         }
       }
     })

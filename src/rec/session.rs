@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::EncoderChoice;
-use super::audio::AudioCapture;
+use super::audio::{AudioCapture, AudioChunk, CHANNELS, RATE};
 use super::encoder;
 use super::source::FrameSource;
 
@@ -114,7 +114,7 @@ pub fn run_recording(
   let frame_bytes = params.width as usize * params.height as usize * 4;
   let (frame_tx, frame_rx) = channel::<Vec<u8>>();
   let (pool_tx, pool_rx) = channel::<Vec<u8>>();
-  let (audio_tx, audio_rx) = channel::<Vec<f32>>();
+  let (audio_tx, audio_rx) = channel::<AudioChunk>();
   // prime the pool, then move the only remaining pool sender into the encoder
   // thread. when that thread exits (stop or max_frames) its sender drops, so
   // the producer's `pool_rx.recv()` errors and the producer stops too
@@ -173,7 +173,7 @@ fn capture_produce(
   frame_tx: &Sender<Vec<u8>>,
   pool_rx: &Receiver<Vec<u8>>,
   audio: Option<&AudioCapture>,
-  audio_tx: &Sender<Vec<f32>>,
+  audio_tx: &Sender<AudioChunk>,
   control: &UiControl,
   hard_stop: &AtomicBool,
   captured: &AtomicU64,
@@ -227,7 +227,7 @@ fn encode_loop(
   params: &RecordParams,
   frame_rx: Receiver<Vec<u8>>,
   pool_tx: Sender<Vec<u8>>,
-  audio_rx: Receiver<Vec<f32>>,
+  audio_rx: Receiver<AudioChunk>,
   audio_wanted: bool,
   control: &UiControl,
   hard_stop: &AtomicBool,
@@ -243,7 +243,9 @@ fn encode_loop(
   )?;
 
   let frame_dur = Duration::from_secs_f64(1.0 / f64::from(params.fps));
+  // the instant video frame 0 stands for, and the origin audio lines up to
   let start = Instant::now();
+  let mut audio_align = AudioAlign::new(start);
   let mut current: Option<Vec<u8>> = None;
   let mut aborted = false;
 
@@ -273,7 +275,7 @@ fn encode_loop(
       }
       // interleave whatever audio arrived this tick
       while let Ok(chunk) = audio_rx.try_recv() {
-        enc.push_audio(&chunk)?;
+        audio_align.push(&mut enc, &chunk)?;
       }
       // encode up to the frame count the wall clock says should exist by
       // now, repeating `current` for missed ticks. repeats compress to
@@ -301,7 +303,7 @@ fn encode_loop(
   // every chunk the producer forwards, up to the stop. ends when it drops
   // its sender
   for chunk in audio_rx {
-    if let Err(e) = enc.push_audio(&chunk) {
+    if let Err(e) = audio_align.push(&mut enc, &chunk) {
       tracing::warn!("flushing trailing audio: {e:#}");
       break;
     }
@@ -339,5 +341,173 @@ fn encode_loop(
     (Err(loop_err), Err(fin_err)) => {
       Err(loop_err.context(format!("also failed to finalize: {fin_err:#}")))
     }
+  }
+}
+
+/// lines the audio track up with the video clock: the first samples land
+/// against the epoch, captured-before-it dropped and a late start padded
+/// with silence. from then on the encoder counts samples, so audio and
+/// video share an origin without depending on how fast chunks get here
+struct AudioAlign {
+  epoch: Instant,
+  aligned: bool,
+}
+
+impl AudioAlign {
+  const fn new(epoch: Instant) -> Self {
+    Self {
+      epoch,
+      aligned: false,
+    }
+  }
+
+  fn push(&mut self, enc: &mut encoder::Encoder, chunk: &AudioChunk) -> Result<()> {
+    if self.aligned {
+      return enc.push_audio(&chunk.samples);
+    }
+    let channels = CHANNELS as usize;
+    let frames = chunk.samples.len() / channels;
+    match audio_lead(self.epoch, chunk.received, frames, RATE) {
+      // the whole chunk predates the epoch; the next one may straddle it
+      Lead::Drop(n) if n >= frames => Ok(()),
+      Lead::Drop(n) => {
+        self.aligned = true;
+        enc.push_audio(&chunk.samples[n * channels..])
+      }
+      Lead::Pad(n) => {
+        self.aligned = true;
+        enc.push_audio(&vec![0.0; n * channels])?;
+        enc.push_audio(&chunk.samples)
+      }
+    }
+  }
+}
+
+/// how a chunk's start sits against the epoch, in frames
+#[derive(Debug, PartialEq, Eq)]
+enum Lead {
+  /// the chunk starts this many frames before the epoch
+  Drop(usize),
+  /// the chunk starts this many frames after the epoch
+  Pad(usize),
+}
+
+/// where the first frame of a chunk of `frames` frames, received at
+/// `received`, falls against `epoch`, rounded to the nearest frame. the
+/// chunk's first frame was captured `frames / rate` before it was received
+fn audio_lead(epoch: Instant, received: Instant, frames: usize, rate: u32) -> Lead {
+  const NANOS: i128 = 1_000_000_000;
+  let received_ns = if received >= epoch {
+    (received - epoch).as_nanos().cast_signed()
+  } else {
+    -(epoch - received).as_nanos().cast_signed()
+  };
+  // nanos * rate stays far inside i128 for any recording length
+  let rate = i128::from(rate);
+  let start_scaled = received_ns * rate - frames as i128 * NANOS;
+  let half = NANOS / 2;
+  let lead = if start_scaled >= 0 {
+    (start_scaled + half) / NANOS
+  } else {
+    -((-start_scaled + half) / NANOS)
+  };
+  let n = usize::try_from(lead.unsigned_abs()).expect("a frame count fits in usize");
+  if lead >= 0 {
+    Lead::Pad(n)
+  } else {
+    Lead::Drop(n)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  const NANOS_PER_FRAME: f64 = 1e9 / RATE as f64;
+
+  /// a fixed epoch, and the instant `nanos` from it (either side), built
+  /// forward from an origin 10 s back so nothing subtracts from an Instant
+  struct Clock(Instant);
+
+  impl Clock {
+    fn new() -> Self {
+      Self(Instant::now())
+    }
+
+    fn epoch(&self) -> Instant {
+      self.at_nanos(0)
+    }
+
+    fn at_nanos(&self, nanos: i64) -> Instant {
+      self.0 + Duration::from_nanos(u64::try_from(10_000_000_000 + nanos).unwrap())
+    }
+
+    /// `frames` audio frames from the epoch, truncated to the nanosecond
+    fn at(&self, frames: i64) -> Instant {
+      self.at_nanos(frames * 1_000_000_000 / i64::from(RATE))
+    }
+  }
+
+  #[test]
+  fn chunk_starting_on_the_epoch_needs_nothing() {
+    let c = Clock::new();
+    assert_eq!(audio_lead(c.epoch(), c.at(1024), 1024, RATE), Lead::Pad(0));
+  }
+
+  #[test]
+  fn chunk_straddling_the_epoch_drops_its_early_frames() {
+    let c = Clock::new();
+    // received 300 frames after the epoch, so it began 724 before
+    assert_eq!(
+      audio_lead(c.epoch(), c.at(300), 1024, RATE),
+      Lead::Drop(724)
+    );
+  }
+
+  #[test]
+  fn chunk_wholly_before_the_epoch_drops_at_least_all_of_it() {
+    let c = Clock::new();
+    assert_eq!(
+      audio_lead(c.epoch(), c.epoch(), 1024, RATE),
+      Lead::Drop(1024)
+    );
+    assert_eq!(
+      // received a second before the epoch
+      audio_lead(c.epoch(), c.at(-i64::from(RATE)), 1024, RATE),
+      Lead::Drop(RATE as usize + 1024)
+    );
+  }
+
+  #[test]
+  fn late_chunk_is_padded_by_the_gap() {
+    let c = Clock::new();
+    // began 4800 frames (100 ms) after the epoch
+    assert_eq!(
+      audio_lead(c.epoch(), c.at(4800 + 512), 512, RATE),
+      Lead::Pad(4800)
+    );
+  }
+
+  #[test]
+  fn sub_frame_offsets_round_to_the_nearest_frame() {
+    let c = Clock::new();
+    let third = (NANOS_PER_FRAME / 3.0) as i64;
+    // a chunk of 0 frames is a bare instant
+    assert_eq!(
+      audio_lead(c.epoch(), c.at_nanos(third), 0, RATE),
+      Lead::Pad(0)
+    );
+    assert_eq!(
+      audio_lead(c.epoch(), c.at_nanos(2 * third), 0, RATE),
+      Lead::Pad(1)
+    );
+    assert_eq!(
+      audio_lead(c.epoch(), c.at_nanos(-third), 0, RATE),
+      Lead::Pad(0)
+    );
+    assert_eq!(
+      audio_lead(c.epoch(), c.at_nanos(-2 * third), 0, RATE),
+      Lead::Drop(1)
+    );
   }
 }

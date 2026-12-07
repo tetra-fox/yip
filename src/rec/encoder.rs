@@ -153,8 +153,8 @@ pub fn pick(choice: EncoderChoice, fps: u32) -> Result<&'static str> {
 /// the AAC side of the muxer when `--audio` is on. samples accumulate
 /// interleaved until a full aac frame (1024 samples) is ready, then
 /// encode with a sample-counted PTS: audio time is sample count over
-/// rate, independent of video's frame counter, and both count from the
-/// recording start
+/// rate, independent of video's frame counter. the session places the
+/// first sample against the instant video frame 0 stands for
 struct AudioTrack {
   enc: ff::encoder::Audio,
   stream_index: usize,
