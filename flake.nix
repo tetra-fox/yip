@@ -1,31 +1,21 @@
 {
   description = "yip - fast gpu-accelerated screen capture utility";
 
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    fenix = {
-      url = "github:nix-community/fenix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-  };
+  inputs.ci.url = "github:tetra-fox/ci";
 
   outputs = {
     self,
-    nixpkgs,
-    fenix,
+    ci,
   }: let
-    systems = [
-      "x86_64-linux"
-      "aarch64-linux"
-    ];
-    forAllSystems = f:
-      nixpkgs.lib.genAttrs systems (
-        system:
-          f {
-            inherit system;
-            pkgs = nixpkgs.legacyPackages.${system};
-          }
-      );
+    # every build uses the toolchain of rust-toolchain.toml, since nixpkgs' rustc can be older
+    # than the manifest's rust-version
+    rustPlatform = pkgs: let
+      toolchain = ci.lib.toolchain pkgs ./rust-toolchain.toml;
+    in
+      pkgs.makeRustPlatform {
+        cargo = toolchain;
+        rustc = toolchain;
+      };
 
     # ffmpeg built as static archives, linked into the portable release
     # binary so users don't need a system ffmpeg. only the encoders the
@@ -47,61 +37,51 @@
         dontDisableStatic = true;
       });
   in {
-    packages = forAllSystems (
-      {
-        pkgs,
-        system,
-      }: {
-        default = self.packages.${system}.yip;
-        # the only build: static ffmpeg linked in, ELF interpreter reset to
-        # the distro-standard path so the binary runs off the nix store.
-        yip = pkgs.callPackage ./package.nix {
-          ffmpeg = ffmpegStatic pkgs;
-        };
-      }
-    );
+    packages = ci.lib.eachSystem ci.lib.linux (pkgs: {
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.yip;
+      # the only build: static ffmpeg linked in, ELF interpreter reset to
+      # the distro-standard path so the binary runs off the nix store.
+      yip = pkgs.callPackage ./package.nix {
+        ffmpeg = ffmpegStatic pkgs;
+        rustPlatform = rustPlatform pkgs;
+      };
+    });
 
-    devShells = forAllSystems (
-      {
-        pkgs,
-        system,
-      }: let
-        rustToolchain = fenix.packages.${system}.stable.defaultToolchain;
-      in {
-        default = pkgs.mkShell {
-          # dev builds link ffmpeg dynamically (fast, cached from the binary
-          # cache), so pull build inputs from a plain-ffmpeg instance. using
-          # the release package here would force a from-source static ffmpeg
-          # build just to enter the shell.
-          inputsFrom = [(pkgs.callPackage ./package.nix {})];
-          packages = [
-            rustToolchain
-            pkgs.rust-analyzer
-            pkgs.samply
-            pkgs.hyperfine
-            pkgs.just
-          ];
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
-            with pkgs; [
-              wayland
-              libxkbcommon
-              libgbm
-              libdrm
-              zlib
-              vulkan-loader
-              libGL
-              ffmpeg
-              pipewire
-            ]
-          );
-        };
-      }
-    );
+    devShells = ci.lib.eachSystem ci.lib.linux (pkgs: {
+      default = pkgs.mkShell {
+        # dev builds link ffmpeg dynamically (fast, cached from the binary
+        # cache), so pull build inputs from a plain-ffmpeg instance. using
+        # the release package here would force a from-source static ffmpeg
+        # build just to enter the shell.
+        inputsFrom = [(pkgs.callPackage ./package.nix {rustPlatform = rustPlatform pkgs;})];
+        packages = [
+          (ci.lib.toolchain pkgs ./rust-toolchain.toml)
+          pkgs.just
+          pkgs.samply
+          pkgs.hyperfine
+        ];
 
-    overlays.default = final: _prev: {
-      yip = final.callPackage ./package.nix {};
-    };
+        # the mingw compiler builds the x86_64-pc-windows-gnu check of `just check-windows`
+        env =
+          ci.lib.mingw pkgs
+          // {
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
+              with pkgs; [
+                wayland
+                libxkbcommon
+                libgbm
+                libdrm
+                zlib
+                vulkan-loader
+                libGL
+                ffmpeg
+                pipewire
+              ]
+            );
+          };
+      };
+    });
 
-    formatter = forAllSystems ({pkgs, ...}: pkgs.nixfmt-rfc-style);
+    formatter = ci.formatter;
   };
 }

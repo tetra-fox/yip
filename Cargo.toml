@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "fast gpu-accelerated screen capture utility"
 license = "GPL-3.0-only"
 edition = "2024"
+rust-version = "1.100"
+publish = false
 
 [dependencies]
 raw-window-handle = "0.6"

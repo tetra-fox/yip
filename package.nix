@@ -21,63 +21,63 @@
     else "/lib64/ld-linux-x86-64.so.2";
 in
   rustPlatform.buildRustPackage {
-  pname = "yip";
-  version = "0.1.0";
+    pname = "yip";
+    version = "0.1.0";
 
-  src = ./.;
+    src = ./.;
 
-  cargoLock = {
-    lockFile = ./Cargo.lock;
-    outputHashes = {
-      # tetra-fox/mtpng
-      "mtpng-0.4.1" = "sha256-Bgty5Ul4T/3eDgqpsaQSZP/B15RWPObts0yeYTQoS3w=";
-      # upstream EPIPE fix ahead of the next release, see Cargo.toml
-      "wl-clipboard-rs-0.9.3" = "sha256-wnGIv2wzeGs1L19xxTrQnNhrbDC5FgtPWjk1HgfRQm8=";
+    cargoLock = {
+      lockFile = ./Cargo.lock;
+      outputHashes = {
+        # tetra-fox/mtpng
+        "mtpng-0.4.1" = "sha256-Bgty5Ul4T/3eDgqpsaQSZP/B15RWPObts0yeYTQoS3w=";
+        # upstream EPIPE fix ahead of the next release, see Cargo.toml
+        "wl-clipboard-rs-0.9.3" = "sha256-wnGIv2wzeGs1L19xxTrQnNhrbDC5FgtPWjk1HgfRQm8=";
+      };
     };
-  };
 
-  nativeBuildInputs = [
-    pkg-config
-    installShellFiles
-    # ffmpeg-sys-the-third generates its bindings with bindgen at build
-    # time, which needs libclang plus nix-aware include paths
-    rustPlatform.bindgenHook
-    patchelf
-  ];
-  buildInputs = [
-    wayland
-    libxkbcommon
-    zlib
-    libgbm
-    libdrm
-    ffmpeg
-    pipewire
-  ];
+    nativeBuildInputs = [
+      pkg-config
+      installShellFiles
+      # ffmpeg-sys-the-third generates its bindings with bindgen at build
+      # time, which needs libclang plus nix-aware include paths
+      rustPlatform.bindgenHook
+      patchelf
+    ];
+    buildInputs = [
+      wayland
+      libxkbcommon
+      zlib
+      libgbm
+      libdrm
+      ffmpeg
+      pipewire
+    ];
 
-  # link ffmpeg statically (via ffmpeg-the-third/static) so the binary
-  # carries it instead of asking users to install one.
-  buildFeatures = ["ffmpeg-static"];
+    # link ffmpeg statically (via ffmpeg-the-third/static) so the binary
+    # carries it instead of asking users to install one.
+    buildFeatures = ["ffmpeg-static"];
 
-  postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
-    installShellCompletion --cmd yip \
-      --bash <($out/bin/yip --completions bash) \
-      --zsh <($out/bin/yip --completions zsh) \
-      --fish <($out/bin/yip --completions fish)
-  '';
+    postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+      installShellCompletion --cmd yip \
+        --bash <($out/bin/yip --completions bash) \
+        --zsh <($out/bin/yip --completions zsh) \
+        --fish <($out/bin/yip --completions fish)
+    '';
 
-  # point the binary at the distro loader and drop the nix RUNPATH. ffmpeg
-  # is static so it isn't NEEDED; the remaining NEEDED libs (glibc, wayland,
-  # xkbcommon, gbm, drm, libstdc++) resolve from the system on any modern
-  # wayland desktop. runs after postInstall's completion probe, which still
-  # needs the un-patched binary to execute in the build sandbox.
-  postFixup = ''
-    patchelf --set-interpreter ${sysInterpreter} --remove-rpath $out/bin/yip
-  '';
+    # point the binary at the distro loader and drop the nix RUNPATH. ffmpeg
+    # is static so it isn't NEEDED; the remaining NEEDED libs (glibc, wayland,
+    # xkbcommon, gbm, drm, libstdc++) resolve from the system on any modern
+    # wayland desktop. runs after postInstall's completion probe, which still
+    # needs the un-patched binary to execute in the build sandbox.
+    postFixup = ''
+      patchelf --set-interpreter ${sysInterpreter} --remove-rpath $out/bin/yip
+    '';
 
-  meta = {
-    description = "fast gpu-accelerated screen capture utility";
-    license = lib.licenses.gpl3Only;
-    platforms = lib.platforms.linux;
-    mainProgram = "yip";
-  };
-}
+    meta = {
+      description = "fast gpu-accelerated screen capture utility";
+      license = lib.licenses.gpl3Only;
+      platforms = lib.platforms.linux;
+      mainProgram = "yip";
+    };
+  }
