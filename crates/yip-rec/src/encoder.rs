@@ -1,15 +1,13 @@
-//! H.265 encoder + MP4 muxer behind a three-call surface: [`open`],
-//! [`Encoder::push_rgba`], [`Encoder::finish`]. the vendor variance
-//! (nvenc / software x265) lives inside one probe table; each row names
-//! the codec and the pixel format its frames arrive in. adding a vendor
-//! whose encoder takes cpu frames is a new row, callers never change. a
-//! non-ffmpeg pipeline is the point where this would become a trait
+//! H.265 encoder and MP4 muxer
 //!
-//! every encoder is fed cpu frames (RGBA in, sws-converted to the codec's
-//! format), and nvenc uploads them itself. vaapi has no row because
+//! one probe table holds the per-vendor differences (nvenc, software x265).
+//! each row names the codec and the pixel format its frames arrive in, so a
+//! vendor whose encoder takes cpu frames is one new row
+//!
+//! every encoder is fed cpu frames: RGBA in, sws-converted to the codec's
+//! format, and nvenc uploads them itself. vaapi has no row because
 //! hevc_vaapi takes only hardware frames, which needs an hw device and
-//! frames context per encoder. zero-copy dmabuf handoff is a later
-//! milestone on this table
+//! frames context per encoder
 
 use std::path::Path;
 use std::sync::Once;
@@ -19,9 +17,10 @@ use ffmpeg_the_third as ff;
 
 use super::EncoderChoice;
 
-/// one probe row. order in [`CANDIDATES`] is the auto-probe preference:
-/// nvenc where an nvidia gpu is present, x265 the always-available
-/// software fallback
+/// one row of the probe table
+///
+/// order in [`CANDIDATES`] is the auto-probe preference: nvenc first, then
+/// x265 as the software fallback
 struct Candidate {
   choice: EncoderChoice,
   codec: &'static str,
@@ -45,9 +44,11 @@ const CANDIDATES: &[Candidate] = &[
   },
 ];
 
-/// codec-specific open options. x265 gets the fast preset (screen
-/// content, latency over size, same reasoning as PNG's fast level) and
-/// its logger silenced; the hardware encoders keep their defaults
+/// open options per codec
+///
+/// x265 gets the fast preset (screen content, latency over size, same
+/// reasoning as PNG's fast level) and logs only errors. nvenc keeps its
+/// defaults
 fn codec_options(codec: &'static str) -> ff::Dictionary {
   let mut opts = ff::Dictionary::new();
   if codec == "libx265" {
@@ -61,16 +62,16 @@ fn init_ffmpeg() {
   static INIT: Once = Once::new();
   INIT.call_once(|| {
     ff::init().expect("ffmpeg initializes");
-    // route ffmpeg's own logging below the noise floor; codec errors
-    // still surface through Result values
+    // ffmpeg prints only errors. codec failures reach callers as Result values
     ff::log::set_level(ff::log::Level::Error);
   });
 }
 
-/// open a codec standalone and encode one zeroed frame, without touching
-/// the real muxer. "codec is listed" alone is insufficient (nvenc on a
-/// box without an nvidia gpu lists but fails), and a probe frame catches codecs
-/// that open but reject the first encode
+/// opens a codec on its own and sends it one zeroed frame
+///
+/// a listed codec can still fail to open (nvenc lists without an nvidia
+/// gpu), and the probe frame catches codecs that open but reject the first
+/// encode
 fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
   let codec =
     ff::encoder::find_by_name(c.codec).ok_or_else(|| anyhow!("not in this ffmpeg build"))?;
@@ -94,19 +95,16 @@ fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
   opened
     .send_frame(&frame)
     .context("encoding a probe frame")?;
-  // don't drain: the throwaway context drops here; the real encoder is
-  // opened fresh so the probe frame never reaches the output
+  // no drain: the probe context drops here and the real encoder opens
+  // fresh, so the probe frame never reaches the output
   Ok(())
 }
 
-/// run the probe over the candidate rows and return the first that
-/// works. auto walks the whole table; an explicit choice probes only
-/// its own row, so its real failure reason surfaces instead of a
-/// silent substitute
+/// returns the first candidate whose probe passes, as [`EncoderChoice`]
+/// describes
 fn select(choice: EncoderChoice, width: u32, height: u32, fps: u32) -> Result<&'static Candidate> {
   init_ffmpeg();
-  // probe failures are flow control, not news; without this, a probed
-  // codec that can't open (nvenc without nvidia) spams its error to stderr
+  // a failed probe (nvenc without nvidia) would print its error to stderr
   ff::log::set_level(ff::log::Level::Quiet);
   let result = select_inner(choice, width, height, fps);
   ff::log::set_level(ff::log::Level::Error);
@@ -131,8 +129,7 @@ fn select_inner(
           tracing::debug!(skipped = failures.join("; "), "encoder probe");
         }
         if choice == EncoderChoice::Auto && c.choice == EncoderChoice::Software {
-          // a machine with a working hardware encoder shouldn't
-          // silently burn cpu; make misconfiguration visible
+          // x265 burns cpu, so a missing hardware encoder is made visible
           eprintln!("yip: hardware encoders unavailable, using software x265");
         }
         return Ok(c);
@@ -143,18 +140,19 @@ fn select_inner(
   bail!("no encoder available: {}", failures.join("; "));
 }
 
-/// probe-only entry for callers that want to know what would be used
-/// before any capture exists (dimensions are a nominal 1080p; the real
-/// open re-probes at the true size)
+/// returns the codec `choice` resolves to, probed at 1920x1080
+///
+/// [`open`] probes again at the real size
 pub(crate) fn pick(choice: EncoderChoice, fps: u32) -> Result<&'static str> {
   select(choice, 1920, 1080, fps).map(|c| c.codec)
 }
 
-/// the AAC side of the muxer when `--audio` is on. samples accumulate
-/// interleaved until a full aac frame (1024 samples) is ready, then
-/// encode with a sample-counted PTS: audio time is sample count over
-/// rate, independent of video's frame counter. the session places the
-/// first sample against the instant video frame 0 stands for
+/// the AAC side of the muxer when `--audio` is on
+///
+/// samples accumulate interleaved until a full aac frame (1024 samples) is
+/// ready, then encode with a sample-counted PTS: audio time is sample count
+/// over rate, independent of the video frame counter. the session places
+/// the first sample against the instant video frame 0 stands for
 struct AudioTrack {
   enc: ff::encoder::Audio,
   stream_index: usize,
@@ -166,22 +164,26 @@ struct AudioTrack {
   pts: i64,
 }
 
-/// the opened encoder + muxer. one video stream, CFR, synthetic PTS
-/// from the frame counter, plus an optional AAC track
+/// an open H.265 encoder and MP4 muxer
+///
+/// one CFR video stream with PTS from the frame counter, plus an optional
+/// AAC track
 pub(crate) struct Encoder {
   octx: ff::format::context::Output,
   enc: ff::encoder::Video,
   /// reused conversion target in the codec's pixel format. when the
   /// codec takes RGBA directly this is also the frame rgba lands in
   dst_frame: ff::frame::Video,
-  /// reused RGBA source frame the converter reads from; unused when
-  /// the codec takes RGBA directly
+  /// reused RGBA frame the converter reads from
+  ///
+  /// unused when the codec takes RGBA directly
   src_frame: ff::frame::Video,
   /// `None` when the codec's input format is RGBA and no conversion
   /// is needed
   sws: Option<ff::software::scaling::Context>,
-  /// encoder time base (1/fps); packets rescale from this to the
-  /// stream's own base
+  /// encoder time base, 1/fps
+  ///
+  /// packets rescale from this to the stream's own base
   in_time_base: ff::Rational,
   frame_index: i64,
   audio: Option<AudioTrack>,
@@ -189,11 +191,10 @@ pub(crate) struct Encoder {
   pub codec: &'static str,
 }
 
-/// pick and open an encoder for `choice`, wire the MP4 muxer at `path`
-/// (`-` streams a fragmented MP4 to stdout), and write the header.
-/// auto probes the table in order and reports every failure if nothing
-/// opens; an explicit choice that fails is a hard error, never a
-/// silent substitute
+/// opens the encoder for `choice` and writes the MP4 header to `path`
+///
+/// `-` streams a fragmented MP4 to stdout. when nothing opens, the error
+/// lists every probe failure
 pub(crate) fn open(
   choice: EncoderChoice,
   path: &Path,
@@ -203,7 +204,7 @@ pub(crate) fn open(
   audio: bool,
 ) -> Result<Encoder> {
   if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-    // 4:2:0 chroma halves both axes; odd dims are the caller's bug
+    // 4:2:0 chroma halves both axes. odd dims are the caller's bug
     // (the picker and region validation force even sizes)
     bail!("encoder dimensions must be even, got {width}x{height}");
   }
@@ -254,8 +255,8 @@ pub(crate) fn open(
   };
 
   if stdout_sentinel {
-    // stdout isn't seekable, so mp4's normal end-written moov can't
-    // work; fragmented mp4 keeps the pipe playable
+    // stdout isn't seekable, so mp4's end-written moov can't work.
+    // fragmented mp4 keeps the pipe playable
     let mut mux_opts = ff::Dictionary::new();
     mux_opts.set("movflags", "+frag_keyframe+empty_moov");
     octx
@@ -297,9 +298,10 @@ pub(crate) fn open(
   })
 }
 
-/// wire the AAC encoder and its stream into the muxer. ffmpeg's
-/// built-in aac encoder is present in every build, wants planar f32,
-/// and fixes the frame size (1024 samples)
+/// adds the AAC encoder and its stream to the muxer
+///
+/// ffmpeg's built-in aac encoder is in every build, takes planar f32, and
+/// fixes the frame size at 1024 samples
 fn open_audio_track(octx: &mut ff::format::context::Output) -> Result<AudioTrack> {
   let codec = ff::encoder::find(ff::codec::Id::AAC).context("ffmpeg has no aac encoder")?;
   let mut enc = ff::codec::Context::new_with_codec(codec)
@@ -339,9 +341,10 @@ impl Encoder {
     self.frame_index
   }
 
-  /// encode one RGBA frame (tightly packed, width*height*4). PTS is
-  /// synthetic from the frame counter, so pacing decisions (repeat a
-  /// frame, skip nothing) belong to the caller
+  /// encodes one tightly packed RGBA frame, width*height*4 bytes
+  ///
+  /// PTS comes from the frame counter, so the caller paces the stream by
+  /// repeating a frame when no new one arrived
   pub(crate) fn push_rgba(&mut self, rgba: &[u8]) -> Result<()> {
     let width = self.src_frame.width() as usize;
     let height = self.src_frame.height() as usize;
@@ -354,8 +357,6 @@ impl Encoder {
         height,
       );
     }
-    // rgba lands directly in dst_frame when the codec eats RGBA;
-    // otherwise in src_frame for the swscale conversion
     let into = if self.sws.is_some() {
       &mut self.src_frame
     } else {
@@ -388,9 +389,10 @@ impl Encoder {
     self.drain()
   }
 
-  /// feed captured desktop audio (interleaved f32 stereo at the
-  /// capture rate). encodes every full aac frame that accumulates;
-  /// leftovers wait for the next call. no-op without --audio
+  /// encodes captured desktop audio, interleaved f32 stereo at the capture rate
+  ///
+  /// encodes every full aac frame that accumulates. leftovers short of a
+  /// full frame wait for the next call. no-op without `--audio`
   pub(crate) fn push_audio(&mut self, samples: &[f32]) -> Result<()> {
     let Some(track) = self.audio.as_mut() else {
       return Ok(());
@@ -432,10 +434,11 @@ impl Encoder {
     drain_stream(&mut self.octx, &mut self.enc, 0, self.in_time_base)
   }
 
-  /// flush the encoders and write the trailer. call exactly once; the
-  /// mid-stream failure policy (finalize what's muxed, exit non-zero)
-  /// runs through here too so partial files stay playable. a partial
-  /// trailing aac frame (under 21 ms) is dropped rather than padded
+  /// flushes both encoders and writes the MP4 trailer
+  ///
+  /// the mid-stream failure path (finalize what's muxed, exit non-zero) runs
+  /// through here too, so a partial file stays playable. a trailing partial
+  /// aac frame, shorter than one 1024-sample frame, is dropped
   pub(crate) fn finish(mut self) -> Result<()> {
     self.enc.send_eof().context("flushing the video encoder")?;
     self.drain()?;
@@ -456,9 +459,10 @@ impl Encoder {
   }
 }
 
-/// pull every packet `enc` has ready and mux it to `stream_index`.
-/// EAGAIN means the encoder wants more input; EOF only appears after
-/// send_eof. shared by the video and audio sides
+/// muxes every packet `enc` has ready into `stream_index`
+///
+/// EAGAIN means the encoder wants more input. EOF appears only after
+/// send_eof. the video and audio sides both drain through here
 fn drain_stream(
   octx: &mut ff::format::context::Output,
   enc: &mut ff::codec::encoder::encoder::Encoder,
