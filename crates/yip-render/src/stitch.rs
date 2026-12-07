@@ -698,7 +698,10 @@ struct TileDest {
 /// borrowing the dst slice, so the caller can submit the next tile while
 /// the previous `collect_tile` still holds the dst `&mut`
 struct InFlightTile {
+  /// pooled, so it can be larger than this tile needs
   staging: wgpu::Buffer,
+  /// the mapped prefix of `staging`: `bpr * tile_h`
+  staging_bytes: u64,
   recv: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
   submission_index: wgpu::SubmissionIndex,
   tile_w: u32,
@@ -836,9 +839,8 @@ fn submit_tile(
 
   // wgpu requires bytes_per_row to be a multiple of 256
   let bpr = (tile_w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-  // pool the staging buffer: across daemon requests with a stable layout
-  // the size matches and we reuse it instead of re-mmapping
-  let staging = ctx.staging_pool.acquire(bpr as u64 * tile_h as u64);
+  let staging_bytes = u64::from(bpr) * u64::from(tile_h);
+  let staging = ctx.staging_pool.acquire(staging_bytes);
   encoder.copy_texture_to_buffer(
     wgpu::TexelCopyTextureInfo {
       texture: &tile_tex,
@@ -862,7 +864,7 @@ fn submit_tile(
   );
   let submission_index = ctx.queue.submit(std::iter::once(encoder.finish()));
 
-  let slice = staging.slice(..);
+  let slice = staging.slice(..staging_bytes);
   let (sender, recv) = std::sync::mpsc::channel();
   slice.map_async(wgpu::MapMode::Read, move |result| {
     let _ = sender.send(result);
@@ -870,6 +872,7 @@ fn submit_tile(
 
   InFlightTile {
     staging,
+    staging_bytes,
     recv,
     submission_index,
     tile_w,
@@ -898,7 +901,7 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
 
   let mapped = t
     .staging
-    .slice(..)
+    .slice(..t.staging_bytes)
     .get_mapped_range()
     .map_err(|e| anyhow!("get_mapped_range: {e}"))?;
   let row_bytes = (t.tile_w as usize) * 4;

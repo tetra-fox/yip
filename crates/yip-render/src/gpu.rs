@@ -37,34 +37,41 @@ pub struct Prewarmed {
   pub(crate) staging_pool: Arc<StagingBufferPool>,
 }
 
-/// pool of `MAP_READ | COPY_DST` staging buffers indexed by exact byte
-/// size. acquire pulls a free buffer or allocates one; release returns it
-/// unless the pool is at capacity. for the daemon's same-layout-each-
-/// request pattern, where the full-desktop path wants a 96 MB buffer
+/// pool of `MAP_READ | COPY_DST` staging buffers. acquire takes the
+/// smallest free buffer at least as large as the request, so the buffers a
+/// full-desktop stitch leaves behind also serve later, smaller picker drags
 pub(crate) struct StagingBufferPool {
   device: wgpu::Device,
+  /// oldest release first
   free: Mutex<Vec<wgpu::Buffer>>,
-  /// at most this many free buffers. one or two distinct sizes are
-  /// typical (full-desktop vs single-display), so 8 is ample headroom
-  capacity: usize,
 }
 
 impl StagingBufferPool {
-  pub(crate) const fn new(device: wgpu::Device, capacity: usize) -> Self {
+  /// the stitch keeps at most two tiles in flight (one renders while the
+  /// other is copied out), so two free buffers cover a whole stitch
+  const CAPACITY: usize = 2;
+
+  pub(crate) const fn new(device: wgpu::Device) -> Self {
     Self {
       device,
       free: Mutex::new(Vec::new()),
-      capacity,
     }
   }
 
-  /// pull a buffer of exactly `size` bytes, falling back to a fresh
-  /// allocation if no match is in the pool
+  /// pull a buffer of at least `size` bytes, falling back to a fresh
+  /// allocation if none in the pool is large enough. callers map only
+  /// `..size` of it
   pub(crate) fn acquire(&self, size: u64) -> wgpu::Buffer {
     {
       let mut free = self.free.lock().expect("staging pool mutex");
-      if let Some(idx) = free.iter().position(|b| b.size() == size) {
-        return free.swap_remove(idx);
+      let best = free
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.size() >= size)
+        .min_by_key(|(_, b)| b.size())
+        .map(|(idx, _)| idx);
+      if let Some(idx) = best {
+        return free.remove(idx);
       }
     }
     self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -79,10 +86,12 @@ impl StagingBufferPool {
   /// already so the next acquire gets a buffer in COPY_DST state
   pub(crate) fn release(&self, buf: wgpu::Buffer) {
     let mut free = self.free.lock().expect("staging pool mutex");
-    if free.len() < self.capacity {
-      free.push(buf);
+    // a full pool drops its oldest buffer, so the pool follows the sizes
+    // recent stitches ask for
+    if free.len() == Self::CAPACITY {
+      free.remove(0);
     }
-    // over capacity -> drop releases the backing mmap
+    free.push(buf);
   }
 }
 
@@ -155,7 +164,7 @@ pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
     if let Some(cache) = pipeline_cache.as_ref() {
       save_pipeline_cache(cache, &adapter);
     }
-    let staging_pool = Arc::new(StagingBufferPool::new(device.clone(), 8));
+    let staging_pool = Arc::new(StagingBufferPool::new(device.clone()));
     Ok(Prewarmed {
       instance,
       adapter,
