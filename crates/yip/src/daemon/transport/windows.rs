@@ -108,7 +108,7 @@ impl Drop for Stream {
     // a drop has no caller to hand a close failure to, and the handle is
     // unusable either way
     // SAFETY: handle came from CreateFileW / CreateNamedPipeW and is owned
-    // by this Stream. closing drains and disconnects the instance
+    // by this Stream. closing disconnects the instance
     let _ = unsafe { CloseHandle(self.handle) };
   }
 }
