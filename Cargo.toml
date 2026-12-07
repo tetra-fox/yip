@@ -50,16 +50,18 @@ signal-hook = "0.4"
 # v0_3_33 has the DONT_FIXATE flag that dmabuf modifier negotiation needs
 pipewire = { version = "0.10", features = ["v0_3_33"] }
 wayland-client = "0.31"
-# log on both, or they print protocol errors (and libwayland's own lines, via
-# the backend's log handler) straight to stderr past the tracing filter. the
-# overlays read the error back off the connection instead
+# wayland-backend and calloop-wayland-source print protocol errors straight to
+# stderr past the tracing filter unless built with log. log on wayland-backend
+# also hands libwayland's own lines to log. the overlays read the error back
+# off the connection instead
 wayland-backend = { version = "0.3", features = ["client_system", "log"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-hyprland = { version = "1", features = ["client"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 smithay-client-toolkit = "0.20"
-# the versions smithay-client-toolkit's default features already pull in
+# the versions smithay-client-toolkit's default features already pull in. log
+# on calloop-wayland-source for the reason given at wayland-backend
 calloop = "0.14.4"
 calloop-wayland-source = { version = "0.4.1", features = ["log"] }
 # the recording panel and the picker tooltip: font layout, outlines and shapes
