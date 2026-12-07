@@ -1032,8 +1032,6 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   }
   match &spec.mode {
     UiMode::Region { .. } | UiMode::Window { .. } => {
-      // ring: white -> light blue over the countdown, green while
-      // recording
       let ring_color = match phase {
         PHASE_COUNTDOWN => {
           let len = spec.countdown.max(1) as f32;
@@ -1048,8 +1046,6 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
       }
       if let Some(panel) = &geom.panel {
         let corner = geom.px(5.0);
-        // hairline outline: outline-colored rounded rect with the
-        // bg inset one physical px inside it
         p.rounded_rect(panel, corner, COLOR_PANEL_OUTLINE);
         let inner = Rect {
           x: panel.x + 1,
@@ -1082,9 +1078,8 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
             )
           };
           let font = geom.px(2.0);
-          // pulsing record dot + elapsed, the pair centered in
-          // the area left of the buttons. the pulse breathes at
-          // ~1hz, quantized by the 10hz redraw tick
+          // the dot and readout center together left of the buttons. the dot pulses
+          // at 1 Hz, sampled at the 10 Hz redraw tick
           let dot_r = geom.px(3.0);
           let dot_gap = geom.px(4.0);
           let tw = text_width(&text, font);
@@ -1115,11 +1110,9 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
           if hovered(rect) {
             p.rounded_rect(rect, geom.px(4.0), COLOR_HOVER);
           }
-          // icons centered in their hit boxes
           let ix = (rect.x as u32 + rect.w / 2).saturating_sub(icon / 2);
           let iy = (rect.y as u32 + rect.h / 2).saturating_sub(icon / 2);
           if is_stop {
-            // filled rounded square = stop
             p.rounded_rect(
               &Rect {
                 x: ix as i32,
@@ -1239,8 +1232,9 @@ impl Painter<'_> {
     fill_rect(self.canvas, self.width, bx, by, bw, bh, color);
   }
 
-  /// signed rect, clipped to the buffer (ring/panel rects may poke
-  /// past the output)
+  /// fills a signed rect, clipped to the buffer
+  ///
+  /// ring and panel rects can reach past the output
   fn rect_clipped(&mut self, r: &Rect, color: u32) {
     let bh = (self.canvas.len() / 4) as u32 / self.width.max(1);
     let x0 = ((f64::from(r.x.max(0) as u32) * self.ratio).round() as u32).min(self.width);
@@ -1252,9 +1246,10 @@ impl Painter<'_> {
     }
   }
 
-  /// rounded-corner rect: full fill minus the corner pixels farther
-  /// than `radius` from the corner circle centers. hard 1px edges,
-  /// consistent with the ring
+  /// fills a rect with rounded corners
+  ///
+  /// skips the corner pixels farther than `radius` from the corner circle
+  /// centers. the edges are hard 1px, like the ring's
   fn rounded_rect(&mut self, r: &Rect, radius: u32, color: u32) {
     let (x0, y0) = (r.x.max(0) as u32, r.y.max(0) as u32);
     let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
@@ -1301,7 +1296,7 @@ impl Painter<'_> {
     }
   }
 
-  /// an X of two diagonals inside a size*size box
+  /// draws an X of two diagonals in a `size` by `size` box
   fn cross(&mut self, x: u32, y: u32, size: u32, color: u32) {
     let thick = (size / 6).max(1) as i32;
     for dy in 0..size as i32 {
@@ -1331,9 +1326,11 @@ impl Painter<'_> {
   }
 }
 
-/// 5x7 bitmap glyphs, 5 LSBs per row. the digit shapes match the
-/// picker shader's WGSL FONT table (its own copy; the two renderers
-/// share nothing else), letters exist only here for the overlay hint
+/// returns the 5x7 bitmap of `c`, 5 LSBs per row
+///
+/// the digit shapes match the picker shader's WGSL FONT table, a separate
+/// copy since the two renderers share nothing else. the letters exist only in
+/// this copy, for the overlay hint
 const fn glyph(c: u8) -> [u8; 7] {
   match c {
     b'0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
@@ -1360,8 +1357,9 @@ const fn glyph(c: u8) -> [u8; 7] {
   }
 }
 
-/// physical width of `text` at `font` physical px per font pixel (5px
-/// glyph + 1px spacing)
+/// returns the physical width of `text` at `font` px per font pixel
+///
+/// glyphs are 5 font pixels wide with 1 of spacing between them
 const fn text_width(text: &str, font: u32) -> u32 {
   let n = text.len() as u32;
   if n == 0 { 0 } else { n * 6 * font - font }
