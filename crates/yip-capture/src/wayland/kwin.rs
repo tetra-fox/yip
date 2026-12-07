@@ -332,6 +332,49 @@ mod tests {
     }
   }
 
+  /// decodes `dict` the way a ScreenShot2 call's reply body is decoded
+  fn decode(dict: &HashMap<&str, Variant<'_>>) -> zbus::wire::Result<Reply> {
+    use zbus::wire::{LE, serialized::Context, to_bytes};
+    let bytes = to_bytes(Context::new(LE, 0), dict).unwrap();
+    bytes.deserialize::<Reply>().map(|(reply, _)| reply)
+  }
+
+  /// the dict KWin 6.8 replies with for a window capture
+  fn kwin_dict() -> HashMap<&'static str, Variant<'static>> {
+    HashMap::from([
+      ("type", Variant::from("raw")),
+      ("format", Variant::from(18u32)),
+      ("width", Variant::from(3u32)),
+      ("height", Variant::from(2u32)),
+      ("stride", Variant::from(16u32)),
+      ("scale", Variant::from(1.5f64)),
+      (
+        "windowId",
+        Variant::from("{0f6c5ab4-5e2b-4a1c-9d0e-3f8b7c6a5d4e}"),
+      ),
+    ])
+  }
+
+  #[test]
+  fn reply_decodes_kwin_dict() {
+    let reply = decode(&kwin_dict()).unwrap();
+    assert_eq!(reply.kind, "raw");
+    assert_eq!(
+      (reply.format, reply.width, reply.height, reply.stride),
+      (18, 3, 2, 16)
+    );
+  }
+
+  #[test]
+  fn reply_without_stride_names_it() {
+    let mut dict = kwin_dict();
+    dict.remove("stride");
+    let Err(err) = decode(&dict) else {
+      panic!("a reply without stride decoded");
+    };
+    assert!(err.to_string().contains("stride"), "{err}");
+  }
+
   #[test]
   fn reply_sizes_buffer_from_stride() {
     let frame = RawFrame::from_reply(&reply("raw", 16, 3, 2, 16)).unwrap();
