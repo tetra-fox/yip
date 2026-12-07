@@ -228,6 +228,8 @@ pub(crate) fn run(
           None
         }
       })
+      // no window source on this compositor: window mode falls back to
+      // per-monitor
       .unwrap_or_default();
     crate::picker::toplevels::merge_identifiers(rects, capturer_toplevels)
   });
@@ -423,9 +425,13 @@ pub(crate) fn run(
     });
   }
 
-  // join the toplevel enumeration started at run() entry. missing/failed
-  // -> empty list -> window-mode falls back to per-monitor
-  let toplevels = toplevels_handle.join().unwrap_or_default();
+  // join the toplevel enumeration started at run() entry. an empty list
+  // makes window mode fall back to per-monitor
+  let toplevels = toplevels_handle.join().unwrap_or_else(|_| {
+    // the panic hook already printed the message
+    tracing::warn!("window listing thread panicked, window mode is per-monitor");
+    Vec::new()
+  });
   tracing::debug!(count = toplevels.len(), "picker toplevels");
 
   let base = if freeze {

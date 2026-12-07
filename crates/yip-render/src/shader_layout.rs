@@ -23,6 +23,7 @@ pub(crate) fn uniforms(shader: &str) -> (Vec<(String, usize)>, usize) {
       naga::TypeInner::Struct { members, span } if ty.name.as_deref() == Some("Uniforms") => {
         let fields = members
           .iter()
+          // an unnamed member compares as "" and fails against the rust names
           .map(|m| (m.name.clone().unwrap_or_default(), m.offset as usize))
           .collect();
         Some((fields, *span as usize))

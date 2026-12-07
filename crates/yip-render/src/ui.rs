@@ -447,6 +447,8 @@ impl Shape {
         .face
         .glyph_metrics(Size::new(ppem), LocationRef::default())
         .advance_width(id)
+        // every glyph in the embedded subset has metrics. zero only for an
+        // id the font lacks, which `text` already asserts against
         .unwrap_or_default()
     };
     let Some(glyph) = font.outlines.get(id) else {
