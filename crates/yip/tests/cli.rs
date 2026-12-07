@@ -7,8 +7,9 @@
 //! checks, so none reaches the daemon or the capture backend. a case that
 //! gets further would capture the screen of whoever runs it, since
 //! `Command::output` pipes stdout and that counts as a destination. the
-//! daemon cases only probe, with `daemon status`. parse successes are
-//! asserted in main.rs with `TopCli::try_parse_from`
+//! daemon cases only probe, with `daemon status`, or talk to a fake daemon
+//! that never captures. parse successes are asserted in main.rs with
+//! `TopCli::try_parse_from`
 
 use std::process::Command;
 
@@ -177,4 +178,42 @@ fn daemon_actions_honor_rust_log() {
     .expect("spawn yip");
   let stderr = String::from_utf8_lossy(&out.stderr);
   assert!(stderr.contains("ignoring `yip=dbug`"), "got: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn names_the_step_when_the_daemon_hangs_up() {
+  use std::io::Read;
+  use std::os::unix::net::UnixListener;
+
+  // a daemon that dies mid-request leaves only an EOF. the error has to
+  // say it came from the daemon
+  let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("daemon-hangs-up");
+  // a socket left by an aborted run would fail the bind. none is fine too
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).expect("create the runtime dir");
+  let listener = UnixListener::bind(dir.join("yip.sock")).expect("bind the fake daemon");
+  let daemon = std::thread::spawn(move || {
+    let (mut stream, _) = listener.accept().expect("accept the client");
+    // read the whole frame so the client's write lands before the close
+    let mut len = [0u8; 4];
+    stream.read_exact(&mut len).expect("read the frame length");
+    let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
+    stream.read_exact(&mut body).expect("read the frame body");
+  });
+
+  let out = yip()
+    .args(["daemon", "stop"])
+    .env("XDG_RUNTIME_DIR", &dir)
+    .output()
+    .expect("spawn yip");
+  daemon.join().expect("fake daemon thread");
+  std::fs::remove_dir_all(&dir).expect("remove the runtime dir");
+
+  assert!(!out.status.success(), "expected non-zero exit");
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    stderr.starts_with("yip: reading the daemon's response: "),
+    "got: {stderr}"
+  );
 }

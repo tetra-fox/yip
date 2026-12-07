@@ -1,11 +1,11 @@
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::cli::Cli;
 
 use super::transport;
-use super::{ClientMessage, read_response, write_request};
+use super::{ClientMessage, Response, read_response, write_request};
 
 /// dispatches `cli` through a running daemon, if one is reachable
 ///
@@ -27,13 +27,14 @@ pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
     }
   };
 
-  write_request(&mut stream, &ClientMessage::Screenshot(cli.clone()))?;
-
   // stream the response straight to stdout so the daemon's large PNG
   // payload (`-o -`) never sits in client memory
   let stdout = std::io::stdout();
-  let mut stdout = stdout.lock();
-  let resp = read_response(&mut stream, &mut stdout)?;
+  let resp = exchange(
+    &mut stream,
+    &ClientMessage::Screenshot(cli.clone()),
+    &mut stdout.lock(),
+  )?;
   tracing::debug!(exit_code = resp.exit_code, "daemon served the request");
   if !resp.stderr.is_empty() {
     // a failed stderr write has no other stream left to report on
@@ -69,12 +70,21 @@ pub(crate) fn stop() -> Result<()> {
     eprintln!("{}: no daemon running", yip_capture::NAME);
     return Ok(());
   };
-  write_request(&mut stream, &ClientMessage::Shutdown)?;
   let stdout = std::io::stdout();
-  let resp = read_response(&mut stream, &mut stdout.lock())?;
+  let resp = exchange(&mut stream, &ClientMessage::Shutdown, &mut stdout.lock())?;
   if !resp.stderr.is_empty() {
     // a failed stderr write has no other stream left to report on
     let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
   }
   Ok(())
+}
+
+/// sends `msg` and reads the reply, streaming its stdout into `stdout`
+fn exchange(
+  stream: &mut transport::Stream,
+  msg: &ClientMessage,
+  stdout: &mut impl Write,
+) -> Result<Response> {
+  write_request(stream, msg).context("sending the request to the daemon")?;
+  read_response(stream, stdout).context("reading the daemon's response")
 }
