@@ -418,20 +418,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 /// signed low word of a 32-bit-packed lparam value (GET_X_LPARAM)
-fn loword_signed(v: isize) -> i32 {
+const fn loword_signed(v: isize) -> i32 {
   (v & 0xffff) as u16 as i16 as i32
 }
 
 /// signed high word (GET_Y_LPARAM / GET_WHEEL_DELTA_WPARAM)
-fn hiword_signed(v: isize) -> i32 {
+const fn hiword_signed(v: isize) -> i32 {
   ((v >> 16) & 0xffff) as u16 as i16 as i32
 }
 
-fn is_modifier_vk(vk: u16) -> bool {
+const fn is_modifier_vk(vk: u16) -> bool {
   vk == VK_SHIFT.0 || vk == VK_CONTROL.0 || vk == VK_MENU.0
 }
 
-fn map_vk(vk: u16) -> Option<PickerKey> {
+const fn map_vk(vk: u16) -> Option<PickerKey> {
   let key = match VIRTUAL_KEY(vk) {
     VK_ESCAPE => PickerKey::Escape,
     VK_SPACE => PickerKey::Space,
