@@ -150,8 +150,9 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ()> for State {
     _: &Connection,
     _: &QueueHandle<Self>,
   ) {
-    // create_immed is synchronous; Created/Failed only fire on the
-    // async create() path we don't take
+    // create_immed never sends created. a failed import arrives as a fatal
+    // protocol error or as the frame's failed event, which the dmabuf
+    // driver turns into the shm fallback
   }
 }
 
