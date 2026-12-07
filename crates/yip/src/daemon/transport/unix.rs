@@ -1,9 +1,10 @@
-//! unix-socket transport for the daemon. the socket lives at
-//! `$XDG_RUNTIME_DIR/<name>.sock`, a directory the XDG spec makes private
-//! to the user (0700), so no other user can reach or squat the socket. the
-//! wayland connection needs the variable too, so the daemon can't run
-//! without it. an flock on the sibling `<name>.lock` allows one daemon per
-//! user
+//! unix-socket transport for the daemon
+//!
+//! the socket lives at `$XDG_RUNTIME_DIR/<name>.sock`, a directory the XDG
+//! spec makes private to the user (0700), so no other user can reach or
+//! squat the socket. the wayland connection needs the variable too, so the
+//! daemon can't run without it. an flock on the sibling `<name>.lock`
+//! allows one daemon per user
 
 use std::fs::{File, TryLockError};
 use std::io;
@@ -16,7 +17,8 @@ use yip_capture::NAME;
 
 pub(crate) type Stream = UnixStream;
 
-/// the bound socket plus the lock that makes this process its only daemon.
+/// bound socket plus the lock that makes this process the only daemon
+///
 /// the kernel releases the lock when the process exits, however it exits
 pub(crate) struct Listener {
   socket: UnixListener,
@@ -51,9 +53,10 @@ pub(crate) fn endpoint_display() -> String {
   )
 }
 
-/// open a client connection to the daemon. returns the raw io error so
-/// `daemon::client::try_dispatch` can decide whether to fall back to
-/// in-process
+/// opens a client connection to the daemon
+///
+/// returns the raw io error so `daemon::client::try_dispatch` can decide
+/// whether to fall back to in-process
 pub(crate) fn connect() -> io::Result<Stream> {
   UnixStream::connect(socket_path(&runtime_dir()?))
 }
@@ -94,8 +97,9 @@ fn bind(dir: &Path) -> Result<Listener> {
   })
 }
 
-/// unlink the socket at shutdown. the lock is still held here, so the
-/// socket at the path is this daemon's
+/// unlinks the socket at shutdown
+///
+/// the lock is still held here, so the socket at the path is this daemon's
 pub(crate) fn cleanup() {
   let removed = runtime_dir().and_then(|dir| std::fs::remove_file(socket_path(&dir)));
   if let Err(e) = removed {
