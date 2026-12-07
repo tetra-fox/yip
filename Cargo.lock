@@ -1279,7 +1279,7 @@ dependencies = [
 [[package]]
 name = "mtpng"
 version = "0.4.1"
-source = "git+https://github.com/tetra-fox/mtpng.git#dc1fb4a3af6d6431fb97298314ade218dfb213dd"
+source = "git+https://github.com/tetra-fox/mtpng.git?rev=dc1fb4a3af6d6431fb97298314ade218dfb213dd#dc1fb4a3af6d6431fb97298314ade218dfb213dd"
 dependencies = [
  "crc",
  "crc32fast",
