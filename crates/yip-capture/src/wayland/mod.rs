@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use wayland_backend::client::ObjectId;
 use wayland_client::{
   Connection, EventQueue, QueueHandle,
-  protocol::{wl_output, wl_shm},
+  protocol::{wl_output, wl_registry, wl_shm},
 };
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
   ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
@@ -126,11 +126,11 @@ impl ExtCapture {
 }
 
 /// event-queue state. module-private; outside callers use [`WaylandCapturer`]
-#[derive(Default)]
 pub(super) struct State {
   pub(super) sessions: HashMap<u32, SessionState>,
   outputs: HashMap<u32, WaylandOutput>,
-  xdg_output_mgr: Option<ZxdgOutputManagerV1>,
+  /// binds xdg_output for every wl_output, including hot-plugged ones
+  xdg_output_mgr: ZxdgOutputManagerV1,
   /// currently-mapped toplevels, keyed by the handle proxy's ObjectId.
   /// populated by ext-foreign-toplevel-list-v1 events, removed on
   /// `closed`. empty when the compositor doesn't expose the protocol
@@ -180,6 +180,27 @@ pub(super) struct ToplevelEntry {
 }
 
 impl State {
+  fn new(xdg_output_mgr: ZxdgOutputManagerV1) -> Self {
+    Self {
+      sessions: HashMap::new(),
+      outputs: HashMap::new(),
+      xdg_output_mgr,
+      toplevels: HashMap::new(),
+      hypr_session: None,
+      last_dmabuf_dev: None,
+      screencast: None,
+    }
+  }
+
+  /// bind a wl_output global and its xdg_output, keyed by the global name
+  fn bind_output(&mut self, registry: &wl_registry::WlRegistry, name: u32, qh: &QueueHandle<Self>) {
+    let output = registry.bind::<wl_output::WlOutput, _, _>(name, 4, qh, name);
+    let xdg_output = self.xdg_output_mgr.get_xdg_output(&output, qh, name);
+    self
+      .outputs
+      .insert(name, WaylandOutput::new(output, xdg_output, name));
+  }
+
   /// fully-advertised outputs, sorted by global_name for stable order
   pub(super) fn ready_outputs(&self) -> Vec<WaylandOutput> {
     let mut o: Vec<WaylandOutput> = self

@@ -40,7 +40,7 @@ use wayland_protocols_plasma::screencast::v1::client::{
   zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1,
 };
 
-use super::{State, ToplevelEntry, WaylandOutput};
+use super::{State, ToplevelEntry};
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
   fn event(
@@ -55,16 +55,10 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
       wl_registry::Event::Global {
         name, interface, ..
       } if interface == wl_output::WlOutput::interface().name => {
-        // monitor hot-plugged. bind it so later captures include it;
+        // monitor hot-plugged. bind it so later captures include it.
         // ready_outputs() filters it out until wl_output.done +
         // xdg_output.logical_size arrive
-        let output = registry.bind::<wl_output::WlOutput, _, _>(name, 4, qh, name);
-        if let Some(mgr) = state.xdg_output_mgr.as_ref() {
-          let xdg_output = mgr.get_xdg_output(&output, qh, name);
-          state
-            .outputs
-            .insert(name, WaylandOutput::new(output, xdg_output, name));
-        }
+        state.bind_output(registry, name, qh);
       }
       wl_registry::Event::GlobalRemove { name } => {
         // monitor unplugged. the lookup is keyed by name, so an

@@ -19,7 +19,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::Zxd
 use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
 
 use super::kwin::KwinScreenshot;
-use super::{Bindings, ExtCapture, OutputPath, State, WaylandOutput};
+use super::{Bindings, ExtCapture, OutputPath, State};
 
 /// bind globals + roundtrip until every wl_output has its xdg-output
 /// layout, after which outputs are accessible via [`State::ready_outputs`]
@@ -54,11 +54,8 @@ pub(super) fn setup(
   // metadata-matching ambiguity). other compositors use the ext path
   let hypr_export_mgr: Option<HyprlandToplevelExportManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
 
-  let mut state = State::default();
-  bind_outputs(&globals, &qh, &xdg_output_mgr, &mut state)?;
-  // store the manager so wl_registry dispatch can bind xdg_output for
-  // hot-plugged outputs
-  state.xdg_output_mgr = Some(xdg_output_mgr);
+  let mut state = State::new(xdg_output_mgr);
+  bind_outputs(&globals, &qh, &mut state)?;
 
   while !state.all_outputs_ready() {
     event_queue.blocking_dispatch(&mut state)?;
@@ -113,12 +110,7 @@ fn bind_output_path(
   })
 }
 
-fn bind_outputs(
-  globals: &GlobalList,
-  qh: &QueueHandle<State>,
-  xdg_output_mgr: &ZxdgOutputManagerV1,
-  state: &mut State,
-) -> Result<()> {
+fn bind_outputs(globals: &GlobalList, qh: &QueueHandle<State>, state: &mut State) -> Result<()> {
   let iface = wl_output::WlOutput::interface().name;
   let names: Vec<u32> = globals.contents().with_list(|list| {
     list
@@ -132,11 +124,7 @@ fn bind_outputs(
   }
   let registry = globals.registry();
   for name in names {
-    let output = registry.bind::<wl_output::WlOutput, _, _>(name, 4, qh, name);
-    let xdg_output = xdg_output_mgr.get_xdg_output(&output, qh, name);
-    state
-      .outputs
-      .insert(name, WaylandOutput::new(output, xdg_output, name));
+    state.bind_output(registry, name, qh);
   }
   Ok(())
 }
