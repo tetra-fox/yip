@@ -1,11 +1,12 @@
-//! request planner: turn a parsed [`Cli`] plus the backend's current
-//! output list into a [`CapturePlan`], the single description of which
-//! capture path a request takes. pure (no I/O, no wgpu, no compositor),
-//! so the routing decision is unit-testable and lives in exactly one
-//! place. [`crate::pipeline`] walks the plan to drive the backend. the
-//! one-shot in [`crate::main`] reads [`CapturePlan::needs_wgpu`] to decide
-//! whether to spawn the gpu prewarm thread, so the prewarm-skip and the
-//! capture routing can't drift
+//! request planner that turns a [`Cli`] into a [`CapturePlan`]
+//!
+//! turns a parsed [`Cli`] plus the backend's current output list into a
+//! [`CapturePlan`], the single description of which capture path a request
+//! takes. pure (no I/O, no wgpu, no compositor), so the routing decision is
+//! unit-testable and lives in exactly one place. [`crate::pipeline`] walks
+//! the plan to drive the backend. the one-shot in [`crate::main`] reads
+//! [`CapturePlan::needs_wgpu`] to decide whether to spawn the gpu prewarm
+//! thread, so the prewarm-skip and the capture routing can't drift
 //!
 //! coordinate spaces: `-r` is logical (slurp/grim units), `-R` is physical
 //! at the desktop's max scale (one unit = one PNG pixel). [`normalize`]
@@ -19,42 +20,54 @@ use yip_capture::{CoordinateSpace, NAME, Region};
 use yip_capture::{OutputCapture, OutputInfo};
 use yip_render::picker::InitialMode;
 
-/// the capture path a request resolves to, chosen from the cli flags and
-/// the live output set. one variant per distinct pipeline. the orchestrator
-/// in [`crate::pipeline`] matches on this and nothing else routes
+/// capture path a request resolves to
+///
+/// chosen from the cli flags and the live output set. one variant per
+/// distinct pipeline. the orchestrator in [`crate::pipeline`] matches on
+/// this and nothing else routes
 #[derive(Debug)]
 pub(crate) enum CapturePlan {
-  /// servable from one output without wgpu. `crop` `None` means the whole
-  /// output frame is the answer. `Some` shm-captures the output then
-  /// memcpys the sub-rect (cheaper than spinning up wgpu just to crop).
-  /// fires for `-d N`, bare-on-single-monitor, and `-r`/`-R` rects that
-  /// equal or sit inside one output without crossing a seam
+  /// capture served from one output without wgpu
+  ///
+  /// `crop` `None` means the whole output frame is the answer. `Some`
+  /// shm-captures the output then memcpys the sub-rect (cheaper than
+  /// spinning up wgpu just to crop). fires for `-d N`,
+  /// bare-on-single-monitor, and `-r`/`-R` rects that equal or sit inside
+  /// one output without crossing a seam
   SingleOutput { idx: usize, crop: Option<Region> },
-  /// interactive picker (`-i`/`-I`/`-D`). captures every output, runs the
-  /// overlay, and either crops the desktop stitch or asks the backend for
-  /// a toplevel buffer depending on the user's selection
+  /// interactive picker (`-i`, `-I`, `-D`)
+  ///
+  /// captures every output, runs the overlay, and either crops the desktop
+  /// stitch or asks the backend for a toplevel buffer depending on the
+  /// user's selection
   Picker { initial_mode: InitialMode },
-  /// explicit `-r`/`-R` region that crosses a monitor seam (or whose
-  /// scale couldn't be derived pre-capture). `capture_set` is the outputs
-  /// to capture (filtered to those the region intersects when scale is
-  /// known, else all of them). `region` is in physical max-scale coords.
-  /// `scale` is the physical/logical ratio for the post-capture rect
-  /// conversion. `None` scale means "derive it from the captures"
+  /// explicit `-r`/`-R` region that crosses a monitor seam
+  ///
+  /// also used when the region's scale couldn't be derived pre-capture.
+  /// `capture_set` is the outputs to capture (filtered to those the region
+  /// intersects when scale is known, else all of them). `region` is in
+  /// physical max-scale coords. `scale` is the physical/logical ratio for
+  /// the post-capture rect conversion. `None` scale means "derive it from
+  /// the captures"
   RegionStitch {
     region: Region,
     capture_set: Vec<OutputInfo>,
     scale: Option<f64>,
   },
-  /// bare `yip` on a multi-monitor desktop: stitch the bounding box across
-  /// every output, gaps filled opaque black
+  /// bare `yip` on a multi-monitor desktop
+  ///
+  /// stitches the bounding box across every output, gaps filled opaque
+  /// black
   FullDesktop,
 }
 
 impl CapturePlan {
-  /// true when the plan needs the wgpu stitch pipeline (everything except
-  /// the single-output shm fast path). the one-shot uses this to gate the
-  /// prewarm thread. gating on the plan rather than re-deriving the
-  /// condition keeps the prewarm-skip in sync with the actual routing.
+  /// reports whether the plan needs the wgpu stitch pipeline
+  ///
+  /// true for everything except the single-output shm fast path. the
+  /// one-shot uses this to gate the prewarm thread. gating on the plan
+  /// rather than re-deriving the condition keeps the prewarm-skip in sync
+  /// with the actual routing
   ///
   /// SingleOutput returns false so the one-shot skips the prewarm and
   /// serves the frame straight off shm. daemon requests already hold a
@@ -64,18 +77,22 @@ impl CapturePlan {
     !matches!(self, Self::SingleOutput { .. })
   }
 
-  /// true when this request will open the interactive overlay, so prewarm
-  /// should build the picker render pipeline. the stitch one-shot paths
-  /// (full-desktop, region) need wgpu but never the picker pipeline, so on
-  /// dx12 (no on-disk pipeline cache) they skip its shader compile
+  /// reports whether the request opens the interactive overlay
+  ///
+  /// when it does, prewarm should build the picker render pipeline. the
+  /// stitch one-shot paths (full-desktop, region) need wgpu but never the
+  /// picker pipeline, so on dx12 (no on-disk pipeline cache) they skip its
+  /// shader compile
   pub(crate) const fn needs_picker(&self) -> bool {
     matches!(self, Self::Picker { .. })
   }
 }
 
-/// project a rect from logical coords (`-r`, slurp/grim/wayshot units) into
-/// the physical max-scale space the pipeline operates in. every component
-/// is multiplied by `scale`, the desktop's max scale
+/// projects a logical rect into physical max-scale space
+///
+/// the rect is in logical coords (`-r`, slurp/grim/wayshot units). physical
+/// max-scale is the space the pipeline operates in. every component is
+/// multiplied by `scale`, the desktop's max scale
 fn logical_to_physical(r: &Region, scale: f64) -> Region {
   Region {
     x: (r.x as f64 * scale).round() as i32,
@@ -85,9 +102,11 @@ fn logical_to_physical(r: &Region, scale: f64) -> Region {
   }
 }
 
-/// fold whichever region flag the user passed into `cli.region` in physical
-/// coords, and set `picker_space` to the space the interactive flag asked
-/// for. downstream plan + pipeline code only sees physical-space rects.
+/// folds the region flags into `cli.region` in physical coords
+///
+/// takes whichever region flag the user passed, and sets `picker_space` to
+/// the space the interactive flag asked for. downstream plan + pipeline
+/// code only sees physical-space rects
 ///
 /// call once per request, after `Capturer::ready_outputs()` returns.
 /// consumes `cli.region_physical` so the daemon's per-request
@@ -112,10 +131,12 @@ pub(crate) fn normalize(cli: &mut Cli, outputs: &[OutputInfo]) -> Result<()> {
   Ok(())
 }
 
-/// resolve a request to its [`CapturePlan`]. `outputs` is the backend's
-/// current list. `cli.region` is already physical max-scale (call
-/// [`normalize`] first). errors on an empty output set, an unknown `-d`
-/// name or out-of-range index, and a region that misses every display
+/// resolves a request to its [`CapturePlan`]
+///
+/// `outputs` is the backend's current list. `cli.region` is already
+/// physical max-scale (call [`normalize`] first). errors on an empty output
+/// set, an unknown `-d` name or out-of-range index, and a region that
+/// misses every display
 pub(crate) fn plan(cli: &Cli, outputs: &[OutputInfo]) -> Result<CapturePlan> {
   if outputs.is_empty() {
     bail!("no displays available");
@@ -139,8 +160,9 @@ pub(crate) fn plan(cli: &Cli, outputs: &[OutputInfo]) -> Result<CapturePlan> {
   }
 }
 
-/// detect a single-output path that bypasses wgpu, as a
-/// [`CapturePlan::SingleOutput`]. fires for:
+/// detects a single-output path that bypasses wgpu
+///
+/// returns it as a [`CapturePlan::SingleOutput`]. fires for:
 /// - `-d N` (full output N)
 /// - bare invocation on a single-monitor desktop (full output 0)
 /// - `-r`/`-R` rectangles that exactly equal one output's max-scale bounds
@@ -207,12 +229,13 @@ fn single_output(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<CapturePlan
   Ok(None)
 }
 
-/// build a [`CapturePlan::RegionStitch`] for a seam-crossing region. filters
-/// the capture set to outputs the region intersects so the backend skips
-/// outputs outside it. an undecidable scale (missing mode info) falls back
-/// to capturing every output and deriving the scale post-capture. an empty
-/// intersection means the region is off-desktop, which we reject here
-/// before any compositor work rather than after a no-op capture
+/// builds a [`CapturePlan::RegionStitch`] for a seam-crossing region
+///
+/// filters the capture set to outputs the region intersects so the backend
+/// skips outputs outside it. an undecidable scale (missing mode info) falls
+/// back to capturing every output and deriving the scale post-capture. an
+/// empty intersection means the region is off-desktop, which is rejected
+/// here before any compositor work rather than after a no-op capture
 fn region_stitch(region: &Region, outputs: &[OutputInfo]) -> Result<CapturePlan> {
   match intersecting_outputs(outputs, region) {
     Some(filtered) if filtered.is_empty() => Err(off_desktop(region)),
@@ -233,8 +256,9 @@ fn region_stitch(region: &Region, outputs: &[OutputInfo]) -> Result<CapturePlan>
   }
 }
 
-/// the error for a region that misses every display. `r` is in physical
-/// max-scale pixels
+/// builds the error for a region that misses every display
+///
+/// `r` is in physical max-scale pixels
 pub(crate) fn off_desktop(r: &Region) -> anyhow::Error {
   anyhow!(
     "region \"{},{} {}x{}\" (physical pixels) doesn't intersect any display. \
@@ -246,10 +270,12 @@ pub(crate) fn off_desktop(r: &Region) -> anyhow::Error {
   )
 }
 
-/// outputs whose max-scale physical bounds intersect the region. `None` if
-/// any output is missing mode info (caller captures every output instead).
-/// a region fully outside the desktop returns `Some(empty)`, which
-/// [`region_stitch`] bails on before any compositor work
+/// returns the outputs whose physical bounds intersect `r`
+///
+/// the bounds are max-scale. `None` if any output is missing mode info
+/// (caller captures every output instead). a region fully outside the
+/// desktop returns `Some(empty)`, which [`region_stitch`] bails on before
+/// any compositor work
 fn intersecting_outputs(outputs: &[OutputInfo], r: &Region) -> Option<Vec<OutputInfo>> {
   let scale = OutputCapture::info_global_scale(outputs)?;
   let rx = r.x as f64;
