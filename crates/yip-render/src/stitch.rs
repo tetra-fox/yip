@@ -11,7 +11,7 @@
 
 use std::io::Write;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
@@ -666,7 +666,7 @@ pub fn gpu_stitch_to_png<W: Write>(
         stitch_tile_row(ctx, &plan, ty, tile_size, &mut strip[..strip_bytes], 0)?;
         encoder
           .write_image_rows(&strip[..strip_bytes])
-          .map_err(|e| anyhow!("mtpng write_image_rows: {e}"))?;
+          .context("writing PNG rows")?;
       }
       Ok(())
     },
@@ -939,17 +939,17 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
       submission_index: Some(t.submission_index),
       timeout: None,
     })
-    .map_err(|e| anyhow!("device.poll: {e}"))?;
+    .context("waiting for the gpu")?;
   t.recv
     .recv()
-    .map_err(|e| anyhow!("map channel: {e}"))?
-    .map_err(|e| anyhow!("buffer map: {e}"))?;
+    .context("receiving the staging map result")?
+    .context("mapping the staging buffer")?;
 
   let mapped = t
     .staging
     .slice(..t.staging_bytes)
     .get_mapped_range()
-    .map_err(|e| anyhow!("get_mapped_range: {e}"))?;
+    .context("reading the mapped staging buffer")?;
   let row_bytes = (t.tile_w as usize) * 4;
   let src_stride = t.bpr as usize;
   let tile_h_usize = t.tile_h as usize;

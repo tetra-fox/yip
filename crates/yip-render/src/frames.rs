@@ -13,7 +13,7 @@
 //! so no barrier is ever emitted for the foreign writes. the import costs well
 //! under a millisecond against a 16.6 ms frame budget
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::Prewarmed;
@@ -284,15 +284,15 @@ impl FrameConverter {
         submission_index: Some(submission),
         timeout: None,
       })
-      .map_err(|e| anyhow!("device.poll: {e}"))?;
+      .context("waiting for the gpu")?;
     recv
       .recv()
-      .map_err(|e| anyhow!("map channel: {e}"))?
-      .map_err(|e| anyhow!("buffer map: {e}"))?;
+      .context("receiving the staging map result")?
+      .context("mapping the staging buffer")?;
     {
       let mapped = slice
         .get_mapped_range()
-        .map_err(|e| anyhow!("get_mapped_range: {e}"))?;
+        .context("reading the mapped staging buffer")?;
       let row = (self.width * 4) as usize;
       let src_stride = self.bpr as usize;
       // parallel rows: the mapped staging buffer is often

@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use mtpng::{ColorType, Header, encoder::Options};
 use postcard_schema::Schema;
 use rayon::prelude::*;
@@ -82,10 +82,10 @@ fn png_header(width: u32, height: u32, color: PngColor) -> Result<Header> {
   let mut header = Header::new();
   header
     .set_size(width, height)
-    .map_err(|e| anyhow!("mtpng header size: {e}"))?;
+    .context("setting the PNG size")?;
   header
     .set_color(color.mtpng(), 8)
-    .map_err(|e| anyhow!("mtpng header color: {e}"))?;
+    .context("setting the PNG color type")?;
   Ok(header)
 }
 
@@ -98,10 +98,10 @@ fn png_options(compression: Compression) -> Result<Options<'static>> {
   let mut options = Options::new();
   options
     .set_compression_level(compression.mtpng())
-    .map_err(|e| anyhow!("mtpng compression: {e}"))?;
+    .context("setting the PNG compression level")?;
   options
     .set_streaming(true)
-    .map_err(|e| anyhow!("mtpng streaming: {e}"))?;
+    .context("enabling PNG streaming")?;
   Ok(options)
 }
 
@@ -127,9 +127,9 @@ where
   let mut encoder = mtpng::encoder::Encoder::new(writer, &options);
   encoder
     .write_header(&header)
-    .map_err(|e| anyhow!("mtpng write_header: {e}"))?;
+    .context("writing the PNG header")?;
   write_body(&mut encoder)?;
-  encoder.finish().map_err(|e| anyhow!("mtpng finish: {e}"))?;
+  encoder.finish().context("finishing the PNG")?;
   Ok(())
 }
 
@@ -181,11 +181,7 @@ pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: 
     compression,
     color,
     writer,
-    |encoder| {
-      encoder
-        .write_image_rows(rows)
-        .map_err(|e| anyhow!("mtpng write_image_rows: {e}"))
-    },
+    |encoder| encoder.write_image_rows(rows).context("writing PNG rows"),
   )
 }
 

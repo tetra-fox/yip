@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 
 use crate::png::{Compression, write_png};
 use yip_capture::Picture;
@@ -44,7 +44,7 @@ impl Destination {
   pub fn open(&self) -> Result<Box<dyn Write>> {
     match self {
       Self::File(path) => {
-        let file = File::create(path).map_err(|e| anyhow!("creating {}: {e}", path.display()))?;
+        let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
         Ok(Box::new(BufWriter::with_capacity(WRITE_BUFFER_BYTES, file)))
       }
       Self::Stdout => Ok(Box::new(BufWriter::with_capacity(

@@ -156,7 +156,7 @@ pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
     let (device, queue) = adapter
       .request_device(&device_desc)
       .await
-      .map_err(|e| anyhow!("request_device: {e}"))?;
+      .context("requesting the gpu device")?;
     let pipeline_cache = load_pipeline_cache(&device, &adapter);
     let stitch_resources = build_stitch_resources(&device, pipeline_cache.as_ref());
     // the picker pipeline's fragment shader dominates the pipeline build
