@@ -19,7 +19,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -102,8 +102,8 @@ const POOL_FRAMES: usize = 4;
 
 /// run a recording to completion. the capture producer runs `source` on this
 /// thread; an encoder-pacer thread owns the encoder and finalizes the file.
-/// returns the encoder thread's result (the file is written, or the failure
-/// that stopped it)
+/// an error from either side still finalizes what was muxed, then returns
+/// the failure that stopped the recording
 pub(crate) fn run_recording(
   source: &mut dyn FrameSource,
   params: RecordParams,
@@ -125,7 +125,7 @@ pub(crate) fn run_recording(
   let encoder_done = AtomicBool::new(false);
   let audio_wanted = audio.is_some();
 
-  thread::scope(|s| -> Result<()> {
+  let (produced, finished) = thread::scope(|s| {
     let enc = s.spawn(|| {
       encode_loop(
         &params,
@@ -135,11 +135,10 @@ pub(crate) fn run_recording(
         audio_wanted,
         control,
         hard_stop,
-        &captured,
         &encoder_done,
       )
     });
-    capture_produce(
+    let produced = capture_produce(
       source,
       &frame_tx,
       &pool_rx,
@@ -162,14 +161,30 @@ pub(crate) fn run_recording(
       }
     }
     drop(audio_tx);
-    enc.join().map_err(|_| anyhow!("encoder thread panicked"))?
-  })
+    (produced, enc.join())
+  });
+  let finished = finished.map_err(|_| anyhow!("encoder thread panicked"))??;
+  report(&params, finished, produced, captured.load(Ordering::Relaxed))
+}
+
+/// whether a stop was requested, and how: `Some(true)` aborts (finalize, then
+/// delete), `Some(false)` stops and keeps the file. the flags are only ever
+/// set, so a later read never loses an earlier request
+fn requested_end(control: &UiControl, hard_stop: &AtomicBool) -> Option<bool> {
+  if hard_stop.load(Ordering::Acquire) || control.stop.load(Ordering::Acquire) {
+    Some(false)
+  } else if control.abort.load(Ordering::Acquire) {
+    Some(true)
+  } else {
+    None
+  }
 }
 
 /// the capture producer: convert each present into a pooled buffer and hand it
 /// to the encoder. runs unpaced (the source's `next_frame` blocks for the next
 /// present) so the per-frame convert + copy never lands on the encoder's
-/// pacing path. exits on a stop flag or once the encoder is done
+/// pacing path. exits on a stop flag or once the encoder is done, and errors
+/// when the source fails
 #[allow(clippy::too_many_arguments)]
 fn capture_produce(
   source: &mut dyn FrameSource,
@@ -181,17 +196,13 @@ fn capture_produce(
   hard_stop: &AtomicBool,
   captured: &AtomicU64,
   encoder_done: &AtomicBool,
-) {
+) -> Result<()> {
   loop {
     // encoder_done is how a --duration limit or an encoder error stops the
     // producer on a static screen, where next_frame keeps timing out and
     // the pool and frame channel below are never touched
-    if hard_stop.load(Ordering::Acquire)
-      || control.stop.load(Ordering::Acquire)
-      || control.abort.load(Ordering::Acquire)
-      || encoder_done.load(Ordering::Acquire)
-    {
-      return;
+    if requested_end(control, hard_stop).is_some() || encoder_done.load(Ordering::Acquire) {
+      return Ok(());
     }
     // forward whatever audio arrived; the encoder muxes it
     if let Some(cap) = audio {
@@ -202,24 +213,19 @@ fn capture_produce(
     // wait up to 100 ms for the next present, so a stop is noticed promptly
     // on a static screen
     let deadline = Instant::now() + Duration::from_millis(100);
-    match source.next_frame(deadline) {
-      Ok(true) => {}
-      Ok(false) => continue,
-      Err(e) => {
-        tracing::error!("capture stopped: {e:#}");
-        return;
-      }
+    if !source.next_frame(deadline).context("capture stopped")? {
+      continue;
     }
     // a free buffer to hand off. recv errors once the encoder exits and
     // drops the pool sender, which wakes a producer blocked here
     let Ok(mut buf) = pool_rx.recv() else {
-      return;
+      return Ok(());
     };
     let rgba = source.rgba();
     buf.clear();
     buf.extend_from_slice(rgba);
     if frame_tx.send(buf).is_err() {
-      return;
+      return Ok(());
     }
     // Relaxed: only read once, at finalize, after the threads join
     captured.fetch_add(1, Ordering::Relaxed);
@@ -229,7 +235,8 @@ fn capture_produce(
 /// the encoder-pacer: own the encoder, CFR-pace to the wall clock, and encode
 /// the newest handed-off frame each tick (repeating the last when none
 /// arrived). the wall-clock `due` count keeps the output realtime instead of a
-/// timelapse when encode falls behind. finalizes the file before returning
+/// timelapse when encode falls behind. finalizes the file before returning,
+/// and errors only when the encoder fails to open
 #[allow(clippy::too_many_arguments)]
 fn encode_loop(
   params: &RecordParams,
@@ -239,9 +246,8 @@ fn encode_loop(
   audio_wanted: bool,
   control: &UiControl,
   hard_stop: &AtomicBool,
-  captured: &AtomicU64,
   encoder_done: &AtomicBool,
-) -> Result<()> {
+) -> Result<Finished> {
   let opened = encoder::open(
     params.choice,
     &params.output,
@@ -263,30 +269,45 @@ fn encode_loop(
   let start = Instant::now();
   let mut audio_align = AudioAlign::new(start);
   let mut current: Option<Vec<u8>> = None;
-  let mut aborted = false;
 
-  let loop_result = (|| -> Result<()> {
+  // Ok(aborted) on every requested or natural end. an abort finalizes too,
+  // so the file has a valid trailer for the moment before the unlink, and a
+  // failed unlink leaves a playable partial instead of a corrupt one
+  let loop_result = (|| -> Result<bool> {
     loop {
-      if hard_stop.load(Ordering::Acquire) || control.stop.load(Ordering::Acquire) {
-        return Ok(());
-      }
-      if control.abort.load(Ordering::Acquire) {
-        // finalize even on abort so the file has a valid trailer for the
-        // moment before the unlink; a failed unlink then leaves a
-        // playable partial instead of a corrupt one
-        aborted = true;
-        return Ok(());
+      if let Some(aborted) = requested_end(control, hard_stop) {
+        return Ok(aborted);
       }
       if let Some(max) = params.max_frames
         && enc.frames_pushed() >= max
       {
-        return Ok(());
+        return Ok(false);
+      }
+      // nothing to encode or pace against before the first frame, so block
+      // for it, waking each tick to poll the flags above. the producer
+      // dropping its sender ends the recording, its result says why
+      if current.is_none() {
+        match frame_rx.recv_timeout(frame_dur) {
+          Ok(buf) => current = Some(buf),
+          Err(RecvTimeoutError::Timeout) => continue,
+          Err(RecvTimeoutError::Disconnected) => {
+            return Ok(requested_end(control, hard_stop).unwrap_or(false));
+          }
+        }
       }
       // take the newest handed-off frame, recycling the previous one and
       // any older ones still queued
-      while let Ok(buf) = frame_rx.try_recv() {
-        if let Some(old) = current.replace(buf) {
-          let _ = pool_tx.send(old);
+      loop {
+        match frame_rx.try_recv() {
+          Ok(buf) => {
+            if let Some(old) = current.replace(buf) {
+              let _ = pool_tx.send(old);
+            }
+          }
+          Err(TryRecvError::Empty) => break,
+          Err(TryRecvError::Disconnected) => {
+            return Ok(requested_end(control, hard_stop).unwrap_or(false));
+          }
         }
       }
       // interleave whatever audio arrived this tick
@@ -305,7 +326,7 @@ fn encode_loop(
       }
       // sleep to the next frame boundary; if we're behind, loop straight
       // back to catch up
-      let next = start + frame_dur.mul_f64(enc.frames_pushed().max(1) as f64);
+      let next = start + frame_dur.mul_f64(enc.frames_pushed() as f64);
       let now = Instant::now();
       if next > now {
         thread::sleep((next - now).min(frame_dur));
@@ -328,9 +349,54 @@ fn encode_loop(
 
   let frames = enc.frames_pushed();
   let codec = enc.codec;
-  let finalize = enc.finish();
+  let (stopped, aborted) = match loop_result {
+    Ok(aborted) => (Ok(()), aborted),
+    Err(e) => (Err(e), false),
+  };
+  Ok(Finished {
+    stopped,
+    finalized: enc.finish(),
+    aborted,
+    frames,
+    codec,
+  })
+}
+
+/// how the encoder-pacer ended, for [`report`]
+struct Finished {
+  /// the encode error that stopped the loop, if one did
+  stopped: Result<()>,
+  /// writing the trailer
+  finalized: Result<()>,
+  aborted: bool,
+  frames: i64,
+  codec: &'static str,
+}
+
+/// print the outcome, delete the file after an abort, and merge the
+/// producer's and the encoder's failures into the recording's result
+fn report(
+  params: &RecordParams,
+  finished: Finished,
+  produced: Result<()>,
+  captured: u64,
+) -> Result<()> {
+  let Finished {
+    stopped,
+    finalized,
+    aborted,
+    frames,
+    codec,
+  } = finished;
+  // each side ends the other, so both failing is rare. the encoder's error
+  // leads since its finalize policy is what the message describes
+  let stopped = match (stopped, produced) {
+    (stopped, Ok(())) => stopped,
+    (Ok(()), Err(e)) => Err(e),
+    (Err(enc), Err(cap)) => Err(enc.context(format!("capture also failed: {cap:#}"))),
+  };
   let output = &params.output;
-  match (loop_result, finalize) {
+  match (stopped, finalized) {
     (Ok(()), Ok(())) if aborted => {
       // stdout can't be unlinked; the trailer is written and the consumer
       // decides what to do with the bytes
@@ -347,9 +413,8 @@ fn encode_loop(
       // screen legitimately captures few, and a big gap on busy content
       // means the machine can't keep up
       eprintln!(
-        "wrote {} ({frames} frames / {} captured, {secs:.1}s, {codec})",
+        "wrote {} ({frames} frames / {captured} captured, {secs:.1}s, {codec})",
         output.display(),
-        captured.load(Ordering::Relaxed),
       );
       Ok(())
     }
@@ -524,16 +589,28 @@ mod tests {
     (result, bytes)
   }
 
-  /// whether `bytes` holds a top-level mp4 box named `name`
-  fn has_box(bytes: &[u8], name: &[u8; 4]) -> bool {
-    bytes.windows(4).any(|w| w == name)
+  /// whether a file mp4 holds the moov box, which a seekable output gets
+  /// only when the trailer is written
+  fn has_trailer(bytes: &[u8]) -> bool {
+    bytes.windows(4).any(|w| w == b"moov")
+  }
+
+  #[test]
+  fn capture_failure_ends_the_recording_with_its_error() {
+    // before the first frame and mid-recording take different paths
+    for (name, frames) in [("fail-early", 0), ("fail-late", 2)] {
+      let (result, bytes) = record_unattended(name, FakeSource::new(frames, After::Fail), None);
+      let err = result.expect_err("a failed capture is an error");
+      assert!(format!("{err:#}").contains("source went away"), "{err:#}");
+      assert!(has_trailer(&bytes), "no trailer written");
+    }
   }
 
   #[test]
   fn duration_limit_ends_a_recording_of_a_static_screen() {
     let (result, bytes) = record_unattended("static", FakeSource::new(1, After::Idle), Some(3));
     result.expect("recording");
-    assert!(has_box(&bytes, b"moov"), "no trailer written");
+    assert!(has_trailer(&bytes), "no trailer written");
   }
 
   const NANOS_PER_FRAME: f64 = 1e9 / RATE as f64;
