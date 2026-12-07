@@ -40,7 +40,7 @@ fmt:
 
 # cut the embedded ui font down to the characters the ui draws. re-run after a ui string gains one
 subset-font:
-    nix shell nixpkgs#python3Packages.fonttools --command pyftsubset "$(nix build nixpkgs#dejavu_fonts --no-link --print-out-paths)/share/fonts/truetype/DejaVuSans.ttf" --text='0123456789:.,x- CTRLOSP' --layout-features='' --drop-tables+=kern --no-hinting --output-file=crates/yip-render/assets/fonts/DejaVuSans-subset.ttf
+    nix shell nixpkgs#python3Packages.fonttools --command pyftsubset "$(nix build nixpkgs#dejavu_fonts --no-link --print-out-paths)/share/fonts/truetype/DejaVuSans.ttf" --text='0123456789:.,x- CTRLOSP' --layout-features='' --drop-tables+=kern --output-file=crates/yip-render/assets/fonts/DejaVuSans-subset.ttf
 
 # pass-through. e.g. `just run -r "0,0 100x100" -o /tmp/snap.png`
 run *ARGS:
