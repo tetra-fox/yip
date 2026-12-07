@@ -25,7 +25,7 @@ pub use dmabuf::{DmabufHandle, FOURCC_PREFERENCE, driver_supported_modifiers, im
 pub use output::{BufferMapping, BufferTransform, OutputCapture, OutputSource};
 pub use select::{CoordinateSpace, DisplaySelector, Region};
 
-/// continuous capture for recording, as opposed to the one-shot [`Capturer`]
+/// continuous capture for recording
 pub mod stream {
   #[cfg(target_os = "linux")]
   pub use crate::wayland::{
@@ -37,8 +37,7 @@ pub mod stream {
   pub use crate::windows::DuplicationStream;
 }
 
-/// kwin's D-Bus session, shared by the stills path and anything else that
-/// asks kwin about its windows
+/// KWin D-Bus helpers: the session bus connection and result-field lookup
 #[cfg(target_os = "linux")]
 pub mod kwin {
   pub use crate::wayland::kwin::{field, session_bus_with};
@@ -273,46 +272,47 @@ pub enum WindowHandle {
   Win32 { hwnd: isize },
 }
 
-/// query the driver's supported dmabuf modifiers for a DRM fourcc. the
-/// backend calls this while negotiating a GPU-import capture; it's passed
-/// in (rather than the trait depending on wgpu) so the capture layer stays
-/// free of GPU types. the gpu layer's `dmabuf_modifier_query` builds one from
-/// the warmed wgpu device
+/// the driver's supported dmabuf modifiers for a DRM fourcc
+///
+/// the backend calls it while negotiating a gpu-import capture. passing it in
+/// keeps wgpu types out of the capture layer
 pub type ModifierQuery<'a> = &'a dyn Fn(u32) -> Vec<u64>;
 
-/// how the caller wants an output capture's pixels delivered. the backend
-/// picks the protocol path to satisfy it; the caller picks the variant from
-/// whether it has a warmed gpu to import into
+/// how an output capture's pixels arrive
+///
+/// the backend picks the protocol path that satisfies it
 pub enum OutputDelivery<'a> {
-  /// CPU-side RGBA (wl_shm, or the pipe on KWin's ScreenShot2 path).
-  /// always available, no gpu needed. used by the single-output fast path
-  /// where the bytes go straight to the encoder
+  /// CPU-side RGBA from wl_shm, KWin's ScreenShot2 pipe or DXGI duplication
+  ///
+  /// always available, needs no gpu
   Cpu,
-  /// prefer a zero-copy dmabuf the caller imports into wgpu, falling back
-  /// to shm when dmabuf can't be negotiated. `ModifierQuery` reports the
-  /// driver's supported modifiers during negotiation
+  /// a zero-copy dmabuf for import into wgpu where one can be negotiated
+  ///
+  /// shm otherwise. KWin and windows always deliver shm. the
+  /// [`ModifierQuery`] reports the driver's supported modifiers during
+  /// negotiation
   GpuPreferred(ModifierQuery<'a>),
 }
 
-/// a capture request: which outputs, how the pixels should arrive, and
-/// whether to composite the OS cursor. the backend dispatches the best
-/// protocol path internally to satisfy `delivery`
+/// outputs to capture, with their pixel delivery and cursor choice
 pub struct OutputRequest<'a> {
   pub outputs: &'a [OutputInfo],
   pub delivery: OutputDelivery<'a>,
   pub include_cursor: bool,
 }
 
-/// enumerate + capture outputs and toplevels. `&mut self` so the impl can
-/// own its event queue / capture session behind the trait. the methods
-/// describe *what* the caller wants; each backend picks the best protocol
-/// path (dmabuf vs shm, hyprland-native vs ext-foreign-toplevel) internally
+/// a platform capture backend for outputs and toplevels
+///
+/// methods take `&mut self` so a backend owns its event queue or capture
+/// session. each backend picks the protocol path itself: dmabuf or shm,
+/// hyprland-native or ext-foreign-toplevel
 pub trait Capturer {
-  /// currently-ready outputs. re-read per request for hot-plug
+  /// returns the currently ready outputs, re-read on each call for hot-plug
   fn ready_outputs(&mut self) -> Vec<OutputInfo>;
 
-  /// optionally begin capturing `outputs` in the background so the grab can
-  /// overlap other startup work (the wgpu prewarm). a later
+  /// starts capturing `outputs` in the background, if the backend can
+  ///
+  /// the grab then overlaps other startup work (the wgpu prewarm). a later
   /// [`Self::capture_outputs`] for the same outputs picks up the result.
   /// default no-op: backends whose capture needs the warmed gpu (wayland's
   /// dmabuf negotiation) capture synchronously in the request instead.
@@ -320,10 +320,12 @@ pub trait Capturer {
   /// composited (or skipped) the cursor is reusable
   fn start_background_capture(&mut self, _outputs: &[OutputInfo], _include_cursor: bool) {}
 
-  /// capture the requested outputs. `OutputDelivery::Cpu` returns shm
-  /// `OutputCapture`s (CPU rgba); `GpuPreferred` returns dmabuf handles
-  /// where the compositor + driver allowed it and shm where they didn't,
-  /// so the caller imports or uploads uniformly through `OutputCapture`
+  /// captures the requested outputs
+  ///
+  /// [`OutputDelivery::Cpu`] returns shm [`OutputCapture`]s (CPU rgba).
+  /// [`OutputDelivery::GpuPreferred`] returns dmabuf handles where the
+  /// compositor + driver allowed it and shm where they didn't, so the caller
+  /// imports or uploads uniformly through `OutputCapture`
   fn capture_outputs(&mut self, request: OutputRequest<'_>) -> Result<Vec<OutputCapture>>;
 
   /// returns a snapshot of the currently mapped toplevels
