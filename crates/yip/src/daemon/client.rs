@@ -7,10 +7,11 @@ use crate::cli::Cli;
 use super::transport;
 use super::{ClientMessage, read_response, write_request};
 
-/// try to dispatch through a running daemon. `Ok(Some(exit_code))` if the
-/// daemon handled it, `Ok(None)` if no daemon is reachable (caller falls
-/// back to in-process), `Err` on protocol/transport failure after a
-/// connection was established
+/// dispatches `cli` through a running daemon, if one is reachable
+///
+/// `Ok(Some(exit_code))` if the daemon handled it, `Ok(None)` if no daemon
+/// is reachable (caller falls back to in-process), `Err` on
+/// protocol/transport failure after a connection was established
 pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
   let Ok(mut stream) = transport::connect() else {
     return Ok(None);
@@ -30,8 +31,10 @@ pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
   Ok(Some(resp.exit_code))
 }
 
-/// `yip daemon status`: print whether a daemon accepts a connection at the
-/// endpoint, and return whether one did
+/// prints and returns whether a daemon accepts a connection
+///
+/// backs `yip daemon status`. the connection is tried at the transport
+/// endpoint
 pub(crate) fn status() -> bool {
   let endpoint = transport::endpoint_display();
   match transport::connect() {
@@ -46,8 +49,10 @@ pub(crate) fn status() -> bool {
   }
 }
 
-/// ask a running daemon to shut down (`yip daemon stop`). a no-op with a
-/// note when nothing is running, so it's safe to call unconditionally
+/// asks a running daemon to shut down (`yip daemon stop`)
+///
+/// a no-op with a note when nothing is running, so it's safe to call
+/// unconditionally
 pub(crate) fn stop() -> Result<()> {
   let Ok(mut stream) = transport::connect() else {
     eprintln!("{}: no daemon running", yip_capture::NAME);
