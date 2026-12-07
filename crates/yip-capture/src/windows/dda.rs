@@ -701,7 +701,7 @@ mod tests {
     DXGI_MODE_ROTATION_ROTATE270, rotate_rgba,
   };
 
-  /// a 3x2 surface whose pixels are numbered 0..6 in reading order, turned
+  /// returns a 3x2 surface, pixels numbered 0..6 in reading order, turned
   fn turned(rotation: DXGI_MODE_ROTATION) -> Vec<u32> {
     let src: Vec<u8> = (0u32..6).flat_map(u32::to_le_bytes).collect();
     let mut dst = Vec::new();
