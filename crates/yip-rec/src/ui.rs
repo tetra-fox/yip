@@ -1012,7 +1012,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   let buffer = buffer.as_ref().expect("a buffer is attached");
   let canvas = buffer
     .canvas(pool)
-    .context("buffer canvas unavailable after release check")?;
+    .context("getting the canvas of a released chrome buffer")?;
   // the digit counts whole seconds down to 1, like the terminal's
   let digit = countdown_left.as_secs_f64().ceil() as u64;
 
