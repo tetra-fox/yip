@@ -206,16 +206,11 @@ pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: 
   )
 }
 
-/// encode `picture` as PNG into `writer` through the mtpng path
-pub fn write_image<W: Write>(picture: &Picture, compression: Compression, writer: W) -> Result<()> {
-  write_png(picture, compression, writer)
-}
-
 pub fn save_image(picture: &Picture, compression: Compression, path: &Path) -> Result<()> {
   let file = File::create(path)?;
   // matches Destination::open's capacity; smaller would split mtpng's
   // strip writes into multiple syscalls per strip
-  write_image(
+  write_png(
     picture,
     compression,
     BufWriter::with_capacity(256 * 1024, file),
@@ -273,7 +268,7 @@ mod tests {
   #[test]
   fn png_encodes_with_png_magic() {
     let mut bytes = Vec::new();
-    write_image(&tiny_picture(), Compression::Fast, &mut bytes).expect("encode");
+    write_png(&tiny_picture(), Compression::Fast, &mut bytes).expect("encode");
     assert_eq!(
       &bytes[..8],
       &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']

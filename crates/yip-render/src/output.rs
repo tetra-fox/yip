@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::png::{Compression, save_image, write_image};
+use crate::png::{Compression, save_image, write_png};
 use yip_capture::Picture;
 
 /// `-o -` writes the PNG to stdout. used as a sentinel inside the path field
@@ -83,7 +83,7 @@ pub fn write_outputs<W: Write>(
 ) -> Result<()> {
   match output {
     Some(Destination::File(path)) => save_image(picture, compression, path)?,
-    Some(Destination::Stdout) => write_image(picture, compression, stdout_writer)?,
+    Some(Destination::Stdout) => write_png(picture, compression, stdout_writer)?,
     None => {}
   }
   Ok(())
