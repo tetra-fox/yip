@@ -229,26 +229,27 @@ mod tests {
   }
 }
 
-/// backend-neutral toplevel metadata. populated only when the platform
-/// can capture individual windows (Wayland with ext-foreign-toplevel-
-/// list-v1 + ext-foreign-toplevel-image-capture-source-manager-v1);
-/// empty otherwise
+/// backend-neutral toplevel metadata
+///
+/// listed only on wayland compositors with ext-foreign-toplevel-list-v1 and
+/// ext-foreign-toplevel-image-capture-source-manager-v1. other backends list
+/// none
 #[derive(Clone, Debug)]
 pub struct ToplevelInfo {
-  /// compositor-assigned stable string, unique per mapped toplevel for
-  /// its lifetime; two independent clients see the same value (per
-  /// ext-foreign-toplevel-list-v1). picker uses it as the cross-
-  /// connection key into [`Capturer::capture_toplevel`]
+  /// compositor-assigned id, unique per mapped toplevel for its lifetime
+  ///
+  /// every client sees the same value (per ext-foreign-toplevel-list-v1), so
+  /// it names the same window across connections, as
+  /// [`Capturer::capture_toplevel`] needs
   pub identifier: String,
   pub title: String,
   pub app_id: String,
 }
 
-/// a clicked window as the platform's capture protocols name it. each
-/// variant carries the keys its own capture and geometry paths need, so a
-/// handle can only reach the protocol it belongs to. `None` where an
-/// `Option<WindowHandle>` is expected means the picker resolved no window
-/// and the caller crops the desktop capture instead
+/// a window as the platform's capture protocols name it
+///
+/// each variant carries the keys its own capture and geometry paths need, so
+/// a handle reaches only the protocol it belongs to
 #[derive(Clone, Debug)]
 pub enum WindowHandle {
   /// a hyprctl client. `address` is hyprctl's hex `address` field (e.g.
@@ -325,17 +326,18 @@ pub trait Capturer {
   /// so the caller imports or uploads uniformly through `OutputCapture`
   fn capture_outputs(&mut self, request: OutputRequest<'_>) -> Result<Vec<OutputCapture>>;
 
-  /// snapshot of currently-mapped toplevels. backends that have no
-  /// per-window capture protocol return an empty list and the picker's
-  /// window-mode silently falls back to crop-from-desktop
+  /// returns a snapshot of the currently mapped toplevels
+  ///
+  /// empty outside the wayland compositors [`ToplevelInfo`] names
   fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo>;
 
-  /// capture the window `handle` names, through whichever protocol its
-  /// variant pairs with. a hyprland handle prefers
-  /// `hyprland-toplevel-export-v1` by address (no metadata matching) and
-  /// falls back to `ext-foreign-toplevel-image-capture-source-manager-v1`
-  /// by identifier. `Err` when no protocol for the handle is available, and
-  /// the caller falls back to a region capture.
+  /// captures the window `handle` names
+  ///
+  /// goes through whichever protocol the handle's variant pairs with. a
+  /// hyprland handle prefers `hyprland-toplevel-export-v1` by address (no
+  /// metadata matching) and falls back to
+  /// `ext-foreign-toplevel-image-capture-source-manager-v1` by identifier.
+  /// `Err` when no protocol for the handle is available
   ///
   /// `GpuPreferred` yields a zero-copy dmabuf where the compositor + driver
   /// allow it and shm otherwise. the returned capture is placed at the
