@@ -54,7 +54,7 @@ use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use yip_render::overlay::{Host, dispatch_error};
+use yip_render::overlay::{Host, dispatch_error, registry_error, roundtrip_error};
 
 use crate::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
 use draw::redraw;
@@ -526,8 +526,9 @@ const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let conn = Connection::connect_to_env().context("connecting to wayland")?;
-  let (globals, mut event_queue) =
-    registry_queue_init::<UiState>(&conn).context("listing wayland globals")?;
+  let (globals, mut event_queue) = registry_queue_init::<UiState>(&conn)
+    .map_err(registry_error)
+    .context("listing wayland globals")?;
   let qh: QueueHandle<UiState> = event_queue.handle();
 
   let registry = RegistryState::new(&globals);
@@ -584,8 +585,14 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   };
 
   // two roundtrips: globals list, then per-output metadata (names)
-  event_queue.roundtrip(&mut state)?;
-  event_queue.roundtrip(&mut state)?;
+  event_queue
+    .roundtrip(&mut state)
+    .map_err(roundtrip_error)
+    .context("reading wayland globals")?;
+  event_queue
+    .roundtrip(&mut state)
+    .map_err(roundtrip_error)
+    .context("reading output metadata")?;
 
   state.viewporter = viewporter;
   let mut event_loop: EventLoop<UiState> =

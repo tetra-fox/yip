@@ -47,7 +47,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 };
 
 use crate::gpu::Prewarmed;
-use crate::overlay::dispatch_error;
+use crate::overlay::{dispatch_error, registry_error, roundtrip_error};
 use yip_capture::OutputCapture;
 
 use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
@@ -215,8 +215,9 @@ pub(crate) fn run(
   let conn = Connection::connect_to_env().context("connecting to wayland for picker")?;
   let display_ptr = conn.backend().display_ptr() as *mut c_void;
 
-  let (globals, mut event_queue) =
-    registry_queue_init::<AppState>(&conn).context("registry init for picker")?;
+  let (globals, mut event_queue) = registry_queue_init::<AppState>(&conn)
+    .map_err(registry_error)
+    .context("registry init for picker")?;
   let qh: QueueHandle<AppState> = event_queue.handle();
   let host = crate::overlay::Host::detect(&globals);
 
@@ -295,6 +296,7 @@ pub(crate) fn run(
   // a seat that gains a keyboard later is not waited for
   event_queue
     .roundtrip(&mut state)
+    .map_err(roundtrip_error)
     .context("wayland roundtrip for outputs and seats")?;
   if state.keyboard.is_none() {
     bail!("no keyboard on the wayland seat (the picker needs one to cancel with Escape)");

@@ -4,8 +4,8 @@
 //! registry of the connection that creates their surfaces
 
 use smithay_client_toolkit::reexports::calloop;
-use wayland_client::Connection;
-use wayland_client::globals::GlobalList;
+use wayland_client::globals::{GlobalError, GlobalList};
+use wayland_client::{Connection, DispatchError};
 
 /// returns the wl_surface buffer scale for an overlay without wp_viewporter
 ///
@@ -61,15 +61,51 @@ pub fn dispatch_error(conn: &Connection, err: calloop::Error) -> anyhow::Error {
     .map_or_else(|| std::io::Error::from(err).into(), anyhow::Error::new)
 }
 
+/// returns a failed overlay roundtrip with its backend cause printed once
+///
+/// `DispatchError::Backend` writes its cause into its own message and returns
+/// it as the source too, so an error chain would print it twice
+pub fn roundtrip_error(err: DispatchError) -> anyhow::Error {
+  match err {
+    DispatchError::Backend(cause) => cause.into(),
+    err @ DispatchError::BadMessage { .. } => err.into(),
+  }
+}
+
+/// returns a failed overlay registry listing with its backend cause printed once
+///
+/// `GlobalError::Backend` doubles its cause the way `DispatchError` does
+pub fn registry_error(err: GlobalError) -> anyhow::Error {
+  match err {
+    GlobalError::Backend(cause) => cause.into(),
+    err @ GlobalError::InvalidId(_) => err.into(),
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
   use std::io::Write as _;
   use std::os::unix::net::UnixStream;
+  use wayland_client::QueueHandle;
+  use wayland_client::globals::GlobalListContents;
   use wayland_client::protocol::wl_callback::WlCallback;
+  use wayland_client::protocol::wl_registry::{self, WlRegistry};
 
   struct Client;
   wayland_client::delegate_noop!(Client: ignore WlCallback);
+
+  impl wayland_client::Dispatch<WlRegistry, GlobalListContents> for Client {
+    fn event(
+      _: &mut Self,
+      _: &WlRegistry,
+      _: wl_registry::Event,
+      _: &GlobalListContents,
+      _: &Connection,
+      _: &QueueHandle<Self>,
+    ) {
+    }
+  }
 
   fn wire_error(object: u32, code: u32, message: &str) -> Vec<u8> {
     let mut text = message.as_bytes().to_vec();
@@ -116,6 +152,34 @@ mod tests {
     assert_eq!(
       format!("{:#}", failed()),
       "dispatching: Protocol error 7 on object wl_callback@2"
+    );
+  }
+
+  #[test]
+  fn setup_errors_print_the_backend_cause_once() {
+    use anyhow::Context as _;
+    use wayland_client::globals::registry_queue_init;
+
+    let (client, server) = UnixStream::pair().expect("a socket pair");
+    drop(server);
+    let conn = Connection::from_socket(client).expect("a connection on the socket");
+    let listed = registry_queue_init::<Client>(&conn)
+      .map_err(registry_error)
+      .context("listing")
+      .expect_err("the server end is closed");
+    let mut queue = conn.new_event_queue::<Client>();
+    let roundtrip = queue
+      .roundtrip(&mut Client)
+      .map_err(roundtrip_error)
+      .context("reading")
+      .expect_err("the server end is closed");
+    assert_eq!(
+      format!("{listed:#}"),
+      "listing: Io error: Broken pipe (os error 32)"
+    );
+    assert_eq!(
+      format!("{roundtrip:#}"),
+      "reading: Io error: Broken pipe (os error 32)"
     );
   }
 }
