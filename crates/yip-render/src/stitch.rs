@@ -538,15 +538,13 @@ pub(crate) struct IntendedOutput {
   pub(crate) bounds: Rect,
 }
 
-/// plans the stitch of the rect between `corner_a` and `corner_b`
+/// plans the stitch of `bounds`
 ///
 /// `None` when the rect intersects no monitor
 pub(crate) fn intended_output(
   placements: &[OutputCapture],
-  corner_a: (f64, f64),
-  corner_b: (f64, f64),
+  bounds: Rect,
 ) -> Option<IntendedOutput> {
-  let bounds = Rect::from_corners(corner_a, corner_b);
   let intersecting: Vec<usize> = placements
     .iter()
     .enumerate()
@@ -569,7 +567,7 @@ pub(crate) fn intended_output(
   })
 }
 
-/// stitches the rect between two corners into an RGBA picture
+/// stitches the logical rect `rect` into an RGBA picture
 ///
 /// renders a quad per monitor intersecting the rect, sampling its screenshot
 /// texture, then reads the result back as RGBA bytes. `None` when the rect
@@ -578,12 +576,8 @@ pub(crate) fn intended_output(
 /// outputs larger than the GPU's `max_texture_dimension_2d` split into
 /// tiles rendered sequentially, each readback writing into its slot in the
 /// final RGBA buffer. the common case is a single tile
-pub fn gpu_stitch(
-  ctx: &StitchCtx<'_>,
-  corner_a: (f64, f64),
-  corner_b: (f64, f64),
-) -> Result<Option<Picture>> {
-  let Some(plan) = intended_output(ctx.placements, corner_a, corner_b) else {
+pub fn gpu_stitch(ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<Picture>> {
+  let Some(plan) = intended_output(ctx.placements, rect) else {
     return Ok(None);
   };
   let (out_w, out_h) = plan.dims;
@@ -623,12 +617,11 @@ pub fn gpu_stitch(
 /// monitor (same as [`gpu_stitch`]). a sub-pixel rect rounds up to 1x1
 pub fn gpu_stitch_to_png<W: Write>(
   ctx: &StitchCtx<'_>,
-  corner_a: (f64, f64),
-  corner_b: (f64, f64),
+  rect: Rect,
   compression: crate::png::Compression,
   open: impl FnOnce() -> Result<W>,
 ) -> Result<Option<(u32, u32)>> {
-  let Some(plan) = intended_output(ctx.placements, corner_a, corner_b) else {
+  let Some(plan) = intended_output(ctx.placements, rect) else {
     return Ok(None);
   };
   let (out_w, out_h) = plan.dims;

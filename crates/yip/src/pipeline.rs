@@ -34,17 +34,11 @@ pub(crate) trait Sink {
   /// land an already-decoded CPU frame
   fn take_picture(self, picture: Picture) -> Result<Self::Output>;
 
-  /// renders a gpu stitch of the rect between two logical corners
+  /// renders a gpu stitch of the logical rect `rect`
   ///
-  /// the rect is `(corner_a, corner_b)` in logical coords. `Ok(None)` when
-  /// the rect produced no pixels (an empty intersection), which the caller
-  /// turns into an error
-  fn stitch(
-    self,
-    ctx: &StitchCtx<'_>,
-    corner_a: (f64, f64),
-    corner_b: (f64, f64),
-  ) -> Result<Option<Self::Output>>;
+  /// `Ok(None)` when the rect produced no pixels (an empty intersection),
+  /// which the caller turns into an error
+  fn stitch(self, ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<Self::Output>>;
 }
 
 /// sink that collects a [`Picture`] in memory
@@ -60,13 +54,8 @@ impl Sink for BufferSink {
     Ok(picture)
   }
 
-  fn stitch(
-    self,
-    ctx: &StitchCtx<'_>,
-    corner_a: (f64, f64),
-    corner_b: (f64, f64),
-  ) -> Result<Option<Picture>> {
-    gpu_stitch(ctx, corner_a, corner_b)
+  fn stitch(self, ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<Picture>> {
+    gpu_stitch(ctx, rect)
   }
 }
 
@@ -94,15 +83,8 @@ impl Sink for PngSink<'_> {
     Ok((picture.width, picture.height))
   }
 
-  fn stitch(
-    self,
-    ctx: &StitchCtx<'_>,
-    corner_a: (f64, f64),
-    corner_b: (f64, f64),
-  ) -> Result<Option<(u32, u32)>> {
-    gpu_stitch_to_png(ctx, corner_a, corner_b, self.compression, || {
-      self.dest.open()
-    })
+  fn stitch(self, ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<(u32, u32)>> {
+    gpu_stitch_to_png(ctx, rect, self.compression, || self.dest.open())
   }
 }
 
@@ -141,12 +123,8 @@ pub(crate) fn produce<S: Sink>(
       match run_picker(cli, capturer, warmed, outputs, initial_mode)? {
         None => Ok(None),
         Some(PickerCapture::Toplevel(cap)) => produce_toplevel(cap, warmed, sink),
-        Some(PickerCapture::Stitch {
-          stitch,
-          corner_a,
-          corner_b,
-        }) => sink
-          .stitch(&stitch.stitch_ctx(), corner_a, corner_b)?
+        Some(PickerCapture::Stitch { stitch, rect }) => sink
+          .stitch(&stitch.stitch_ctx(), rect)?
           .ok_or_else(|| anyhow!("stitch returned no pixels"))
           .map(Some),
       }
@@ -161,9 +139,9 @@ pub(crate) fn produce<S: Sink>(
       // missing mode info -> fall back to the captures' own global_scale
       let scale = scale.unwrap_or_else(|| OutputCapture::global_scale(&captures));
       let stitch = create_stitch(captures, warmed)?;
-      let (a, b) = region_corners(&stitch, &region, scale)?;
+      let rect = region_rect(&stitch, &region, scale)?;
       sink
-        .stitch(&stitch.stitch_ctx(), a, b)?
+        .stitch(&stitch.stitch_ctx(), rect)?
         .ok_or_else(|| anyhow!("stitch returned no pixels"))
         .map(Some)
     }
@@ -173,11 +151,10 @@ pub(crate) fn produce<S: Sink>(
       // empty output set, so the captures (and placements) are non-empty
       let captures = capture_for_stitch(cli, capturer, warmed, outputs)?;
       let stitch = create_stitch(captures, warmed)?;
-      let (a, b) = OutputCapture::bounding_rect(stitch.placements())
-        .expect("FullDesktop implies non-empty placements")
-        .corners();
+      let rect = OutputCapture::bounding_rect(stitch.placements())
+        .expect("FullDesktop implies non-empty placements");
       sink
-        .stitch(&stitch.stitch_ctx(), a, b)?
+        .stitch(&stitch.stitch_ctx(), rect)?
         .ok_or_else(|| anyhow!("stitch returned no pixels"))
         .map(Some)
     }
@@ -202,12 +179,12 @@ fn capture_for_stitch(
   })
 }
 
-/// converts a physical region into logical stitch corners
+/// converts a physical region into the logical rect to stitch
 ///
-/// translates a physical-max-scale region into the logical-coord corners
+/// translates a physical-max-scale region into the logical rect
 /// `gpu_stitch` consumes, bailing if the rect misses every placement.
 /// `scale` is the physical/logical ratio from the unfiltered output set
-fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64), (f64, f64))> {
+fn region_rect(stitch: &Stitch, r: &Region, scale: f64) -> Result<Rect> {
   let rect = Rect::from_xywh(
     r.x as f64 / scale,
     r.y as f64 / scale,
@@ -221,7 +198,7 @@ fn region_corners(stitch: &Stitch, r: &Region, scale: f64) -> Result<((f64, f64)
   if !intersects {
     return Err(crate::plan::off_desktop(r));
   }
-  Ok(rect.corners())
+  Ok(rect)
 }
 
 /// captures one output and reads back the selection on the gpu
@@ -264,19 +241,18 @@ fn produce_single_gpu<S: Sink>(
   // logical coords, so divide by the per-axis scale and offset by the
   // monitor's origin. intended_output multiplies back by the same
   // scale, so the readback dims land on the crop's exact pixel counts
-  let (a, b) = match &crop {
-    None => mon.corners(),
-    Some(c) => (
-      (mon.min_x + c.x as f64 / sx, mon.min_y + c.y as f64 / sy),
-      (
-        mon.min_x + (c.x as f64 + c.w as f64) / sx,
-        mon.min_y + (c.y as f64 + c.h as f64) / sy,
-      ),
-    ),
+  let rect = match &crop {
+    None => mon,
+    Some(c) => Rect {
+      min_x: mon.min_x + c.x as f64 / sx,
+      min_y: mon.min_y + c.y as f64 / sy,
+      max_x: mon.min_x + (c.x as f64 + c.w as f64) / sx,
+      max_y: mon.min_y + (c.y as f64 + c.h as f64) / sy,
+    },
   };
   let stitch = create_stitch(vec![capture], warmed)?;
   sink
-    .stitch(&stitch.stitch_ctx(), a, b)?
+    .stitch(&stitch.stitch_ctx(), rect)?
     .ok_or_else(|| anyhow!("stitch returned no pixels"))
     .map(Some)
 }
@@ -347,18 +323,14 @@ fn crop_picture(picture: Picture, crop: &Region) -> Picture {
 /// desktop capture plus the rect, for the sink to render
 enum PickerCapture {
   Toplevel(OutputCapture),
-  Stitch {
-    stitch: Stitch,
-    corner_a: (f64, f64),
-    corner_b: (f64, f64),
-  },
+  Stitch { stitch: Stitch, rect: Rect },
 }
 
 /// lands a toplevel capture in the sink
 ///
 /// shm frames go straight to the sink, dmabuf frames import + read back
 /// through a single-placement stitch. the capture sits at the origin with
-/// logical == physical, so full-rect corners read back exactly the buffer
+/// logical == physical, so the full rect reads back exactly the buffer
 /// pixels
 fn produce_toplevel<S: Sink>(
   capture: OutputCapture,
@@ -373,8 +345,7 @@ fn produce_toplevel<S: Sink>(
   sink
     .stitch(
       &stitch.stitch_ctx(),
-      (0.0, 0.0),
-      (f64::from(w), f64::from(h)),
+      Rect::from_xywh(0.0, 0.0, f64::from(w), f64::from(h)),
     )?
     .ok_or_else(|| anyhow!("stitch returned no pixels"))
     .map(Some)
@@ -409,8 +380,7 @@ fn run_picker(
     return Ok(None);
   };
   tracing::debug!(
-      corner_a = ?picked.corner_a,
-      corner_b = ?picked.corner_b,
+      rect = ?picked.rect,
       handle = ?picked.handle,
       "picker returned",
   );
@@ -440,8 +410,7 @@ fn run_picker(
   }
   Ok(Some(PickerCapture::Stitch {
     stitch: picked.stitch,
-    corner_a: picked.corner_a,
-    corner_b: picked.corner_b,
+    rect: picked.rect,
   }))
 }
 

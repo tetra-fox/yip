@@ -278,7 +278,7 @@ fn pick_recording_area(
   else {
     return Ok(None);
   };
-  let sel = yip_capture::Rect::from_corners(picked.corner_a, picked.corner_b);
+  let sel = picked.rect;
   let (cx, cy) = sel.center();
   // the picker clamps the drag to one monitor, so the midpoint finds it
   let output = outputs

@@ -491,16 +491,11 @@ fn finish(
   match outcome {
     PickerOutcome::Continue => unreachable!("Continue never escapes route_input"),
     PickerOutcome::Cancelled => Ok(None),
-    PickerOutcome::Selected {
-      corner_a,
-      corner_b,
-      handle,
-    } => {
+    PickerOutcome::Selected { rect, handle } => {
       let stitch = stitch.expect("Selected only fires after the picker is built");
       Ok(Some(crate::picker::Picked {
         stitch,
-        corner_a,
-        corner_b,
+        rect,
         handle,
       }))
     }

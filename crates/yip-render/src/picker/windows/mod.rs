@@ -236,14 +236,9 @@ pub(crate) fn run(
   // the overlays drop when this returns, so they're gone before the
   // pipeline's slower stitch runs
   match event_loop(&mut picker)? {
-    PickerOutcome::Selected {
-      corner_a,
-      corner_b,
-      handle,
-    } => Ok(Some(Picked {
+    PickerOutcome::Selected { rect, handle } => Ok(Some(Picked {
       stitch: picker.into_stitch_assets(),
-      corner_a,
-      corner_b,
+      rect,
       handle,
     })),
     PickerOutcome::Cancelled => Ok(None),

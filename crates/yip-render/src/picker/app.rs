@@ -35,8 +35,8 @@ pub(crate) enum PickerOutcome {
   Continue,
   Cancelled,
   Selected {
-    corner_a: (f64, f64),
-    corner_b: (f64, f64),
+    /// the selection in logical coords
+    rect: Rect,
     /// the selected window's handle, when the picker resolved one
     handle: Option<yip_capture::WindowHandle>,
   },
@@ -109,7 +109,8 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       };
       match state.current_corners() {
         Some((a, b)) => {
-          if (a.0 - b.0).abs() < MIN_DRAG_LOGICAL_PX || (a.1 - b.1).abs() < MIN_DRAG_LOGICAL_PX {
+          let rect = Rect::from_corners(a, b);
+          if rect.width() < MIN_DRAG_LOGICAL_PX || rect.height() < MIN_DRAG_LOGICAL_PX {
             state.drag_start = None;
             invalidate(state);
             return PickerOutcome::Continue;
@@ -117,8 +118,8 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
           // encoder minimum: treat a drag below it like a misclick,
           // keeping the picker open
           if let Some(c) = state.drag_clamp {
-            let w = ((b.0 - a.0).abs() * c.rx).round();
-            let h = ((b.1 - a.1).abs() * c.ry).round();
+            let w = (rect.width() * c.rx).round();
+            let h = (rect.height() * c.ry).round();
             let min = f64::from(super::MIN_RECORD_SIDE_PX);
             if w < min || h < min {
               state.drag_start = None;
@@ -126,7 +127,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
               return PickerOutcome::Continue;
             }
           }
-          let Some(out) = intended_output(&state.placements, a, b) else {
+          let Some(out) = intended_output(&state.placements, rect) else {
             state.drag_start = None;
             invalidate(state);
             return PickerOutcome::Continue;
@@ -138,11 +139,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
           if let Err(e) = ensure_alloc_fits(w, h) {
             return PickerOutcome::Error(e);
           }
-          PickerOutcome::Selected {
-            corner_a: a,
-            corner_b: b,
-            handle,
-          }
+          PickerOutcome::Selected { rect, handle }
         }
         None => PickerOutcome::Continue,
       }

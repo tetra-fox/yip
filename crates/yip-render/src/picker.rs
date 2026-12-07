@@ -12,7 +12,7 @@ use crate::gpu::Prewarmed;
 use crate::picker::render::PickerMode;
 use crate::stitch::Stitch;
 use yip_capture::CoordinateSpace;
-use yip_capture::{OutputCapture, ToplevelInfo, WindowHandle};
+use yip_capture::{OutputCapture, Rect, ToplevelInfo, WindowHandle};
 
 pub(crate) mod app;
 pub(crate) mod geom;
@@ -41,13 +41,12 @@ pub const MIN_RECORD_SIDE_PX: u32 = 16;
 /// what the picker hands back to the pipeline on a successful selection
 ///
 /// `stitch` holds the uploaded monitor captures that gpu_stitch crops from.
-/// `corner_a` and `corner_b` are the selection rect in logical coords. with a
+/// `rect` is the selection in logical coords. with a
 /// `handle`, the pipeline tries `Capturer::capture_toplevel(handle)` first and
 /// falls back to stitching the rect on failure
 pub struct Picked {
   pub stitch: Stitch,
-  pub corner_a: (f64, f64),
-  pub corner_b: (f64, f64),
+  pub rect: Rect,
   pub handle: Option<WindowHandle>,
 }
 
