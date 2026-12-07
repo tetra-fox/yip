@@ -19,6 +19,7 @@ use raw_window_handle::{
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
   GetKeyState, ReleaseCapture, SetCapture, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE,
   VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
@@ -65,10 +66,6 @@ impl OsCursorWarp for WindowsCursorWarp {
     }
   }
 }
-
-/// win32 wake bit for MsgWaitForMultipleObjectsEx: block forever until a
-/// message arrives (used when no animation is in flight)
-const INFINITE: u32 = u32::MAX;
 
 /// raw win32 event, pushed from the wndproc and drained on the main thread.
 /// pointer moves carry the source window so the drain can add that monitor's
