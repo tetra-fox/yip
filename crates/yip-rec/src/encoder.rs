@@ -60,7 +60,7 @@ fn codec_options(codec: &'static str) -> ff::Dictionary {
 fn init_ffmpeg() {
   static INIT: Once = Once::new();
   INIT.call_once(|| {
-    ff::init().expect("ffmpeg init");
+    ff::init().expect("ffmpeg initializes");
     // route ffmpeg's own logging below the noise floor; codec errors
     // still surface through Result values
     ff::log::set_level(ff::log::Level::Error);
@@ -72,8 +72,8 @@ fn init_ffmpeg() {
 /// box without an nvidia gpu lists but fails), and a probe frame catches codecs
 /// that open but reject the first encode
 fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
-  let codec = ff::encoder::find_by_name(c.codec)
-    .ok_or_else(|| anyhow!("codec {} not present in this ffmpeg build", c.codec))?;
+  let codec =
+    ff::encoder::find_by_name(c.codec).ok_or_else(|| anyhow!("not in this ffmpeg build"))?;
   let mut enc = ff::codec::Context::new_with_codec(codec)
     .encoder()
     .video()?;
@@ -84,7 +84,7 @@ fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
   enc.set_frame_rate(Some(ff::Rational(fps as i32, 1)));
   let mut opened = enc
     .open_with(codec_options(c.codec))
-    .with_context(|| format!("{} failed to open", c.codec))?;
+    .context("opening the codec")?;
   let mut frame = ff::frame::Video::new(c.pix_fmt, width, height);
   // av_frame_get_buffer leaves the planes uninitialized
   for plane in 0..frame.planes() {
@@ -93,7 +93,7 @@ fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
   frame.set_pts(Some(0));
   opened
     .send_frame(&frame)
-    .with_context(|| format!("{} rejected a probe frame", c.codec))?;
+    .context("encoding a probe frame")?;
   // don't drain: the throwaway context drops here; the real encoder is
   // opened fresh so the probe frame never reaches the output
   Ok(())
@@ -241,7 +241,7 @@ pub(crate) fn open(
   }
   let opened = enc
     .open_with(codec_options(c.codec))
-    .with_context(|| format!("{} failed to open", c.codec))?;
+    .with_context(|| format!("opening {}", c.codec))?;
 
   let mut stream = octx.add_stream(codec)?;
   stream.set_parameters(ff::codec::Parameters::from(&opened));
@@ -318,7 +318,7 @@ fn open_audio_track(octx: &mut ff::format::context::Output) -> Result<AudioTrack
   {
     enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
   }
-  let opened = enc.open().context("aac failed to open")?;
+  let opened = enc.open().context("opening the aac encoder")?;
   let mut stream = octx.add_stream(codec)?;
   stream.set_parameters(ff::codec::Parameters::from(&opened));
   stream.set_time_base(time_base);
@@ -377,11 +377,14 @@ impl Encoder {
     if let Some(sws) = self.sws.as_mut() {
       sws
         .run(&self.src_frame, &mut self.dst_frame)
-        .context("rgba conversion")?;
+        .context("converting the rgba frame")?;
     }
     self.dst_frame.set_pts(Some(self.frame_index));
     self.frame_index += 1;
-    self.enc.send_frame(&self.dst_frame).context("send_frame")?;
+    self
+      .enc
+      .send_frame(&self.dst_frame)
+      .context("sending a frame to the encoder")?;
     self.drain()
   }
 
@@ -411,7 +414,10 @@ impl Encoder {
       track.buf.drain(..frame_samples);
       frame.set_pts(Some(track.pts));
       track.pts += track.frame_size as i64;
-      track.enc.send_frame(&frame).context("audio send_frame")?;
+      track
+        .enc
+        .send_frame(&frame)
+        .context("sending audio to the encoder")?;
       drain_stream(
         &mut self.octx,
         &mut track.enc,
@@ -431,10 +437,10 @@ impl Encoder {
   /// runs through here too so partial files stay playable. a partial
   /// trailing aac frame (under 21 ms) is dropped rather than padded
   pub(crate) fn finish(mut self) -> Result<()> {
-    self.enc.send_eof().context("send_eof")?;
+    self.enc.send_eof().context("flushing the video encoder")?;
     self.drain()?;
     if let Some(track) = self.audio.as_mut() {
-      track.enc.send_eof().context("audio send_eof")?;
+      track.enc.send_eof().context("flushing the audio encoder")?;
       drain_stream(
         &mut self.octx,
         &mut track.enc,
@@ -442,7 +448,10 @@ impl Encoder {
         track.time_base,
       )?;
     }
-    self.octx.write_trailer().context("write_trailer")?;
+    self
+      .octx
+      .write_trailer()
+      .context("writing the mp4 trailer")?;
     Ok(())
   }
 }
@@ -472,7 +481,7 @@ fn drain_stream(
       Err(ff::Error::Other {
         errno: libc::EAGAIN,
       }) => return Ok(()),
-      Err(e) => return Err(anyhow!("receive_packet: {e}")),
+      Err(e) => return Err(e).context("receiving a packet from the encoder"),
     }
   }
 }
@@ -509,8 +518,12 @@ mod tests {
     enc.finish().expect("finish");
     let bytes = std::fs::read(&path).expect("read output");
     // ISOBMFF: size box then "ftyp"
-    assert_eq!(&bytes[4..8], b"ftyp", "not an mp4");
-    assert!(bytes.len() > 4096, "suspiciously small: {}", bytes.len());
+    assert_eq!(&bytes[4..8], b"ftyp", "output starts with an ftyp box");
+    assert!(
+      bytes.len() > 4096,
+      "output is over 4096 bytes, got {}",
+      bytes.len()
+    );
     let _ = std::fs::remove_file(&path);
   }
 }
