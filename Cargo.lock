@@ -2509,6 +2509,7 @@ checksum = "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078"
 dependencies = [
  "cc",
  "downcast-rs",
+ "log",
  "rustix 1.1.6",
  "scoped-tls",
  "smallvec",
@@ -3195,6 +3196,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "calloop-wayland-source",
  "clap",
  "dirs",
  "jiff",

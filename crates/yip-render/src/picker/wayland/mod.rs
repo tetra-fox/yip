@@ -12,16 +12,14 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use anyhow::{Context, Result, anyhow, bail};
+use calloop_wayland_source::WaylandSource;
 use raw_window_handle::{
   RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
 use smithay_client_toolkit::{
   compositor::CompositorState,
   output::OutputState,
-  reexports::{
-    calloop::{EventLoop, LoopHandle, LoopSignal},
-    calloop_wayland_source::WaylandSource,
-  },
+  reexports::calloop::{EventLoop, LoopHandle, LoopSignal},
   registry::RegistryState,
   seat::{SeatState, pointer::ThemedPointer},
   shell::{

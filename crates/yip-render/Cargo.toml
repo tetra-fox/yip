@@ -40,6 +40,8 @@ wayland-protocols.workspace = true
 wayland-protocols-wlr.workspace = true
 wayland-protocols-plasma.workspace = true
 smithay-client-toolkit.workspace = true
+# the picker's event loop source, declared so it always builds with `log`
+calloop-wayland-source.workspace = true
 # the current plasma activity, which filters the picker's kwin window list
 zbus.workspace = true
 
