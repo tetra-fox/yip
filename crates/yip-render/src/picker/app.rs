@@ -58,7 +58,6 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       let Some(vd) = state.cursor_vd else {
         return PickerOutcome::Continue;
       };
-      state.drag_start = Some(vd);
       if !state.freeze {
         // the drag clamps to the mouse-down monitor: a recording
         // region can't cross seams (one encoder, one coordinate
@@ -70,12 +69,21 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
           // side's border off-screen
           let (x, y, w, h) = p.logical_rect();
           DragClamp {
-            rect: (x + 2.0, y + 2.0, (w - 4.0).max(1.0), (h - 4.0).max(1.0)),
+            bounds: (
+              x + 2.0,
+              y + 2.0,
+              x + (w - 2.0).max(3.0),
+              y + (h - 2.0).max(3.0),
+            ),
             rx: p.physical_per_logical().0,
             ry: p.physical_per_logical().1,
           }
         });
       }
+      // selection_corners measures room from the anchor, so it starts
+      // inside the bounds. a press in the recording inset lands on its edge
+      let (min_x, min_y, max_x, max_y) = state.drag_bounds();
+      state.drag_start = Some((vd.0.clamp(min_x, max_x), vd.1.clamp(min_y, max_y)));
       update_uniforms_and_redraw(state);
       PickerOutcome::Continue
     }
@@ -172,11 +180,16 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
           state.mode = PickerMode::Drag;
         }
       }
-      if state.drag_start.is_some()
+      if let Some(start) = state.drag_start
         && state.modifiers.ctrl
         && let Some(p) = prev
       {
-        translate_anchor(state, (position.0 - p.0, position.1 - p.1));
+        let delta = clamp_delta(
+          (position.0 - p.0, position.1 - p.1),
+          &[start],
+          state.drag_bounds(),
+        );
+        translate_anchor(state, delta);
       }
       // always redraw on motion: the tooltip follows the cursor and,
       // in window mode, the highlighted rect snaps under it
@@ -639,28 +652,21 @@ fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
     snap(delta_physical.0 / scale),
     snap(delta_physical.1 / scale),
   );
-  let translates_anchor = state.drag_start.is_some() && state.modifiers.ctrl;
+  let translated_anchor = state.drag_start.filter(|_| state.modifiers.ctrl);
 
-  let delta = match OutputCapture::bounding_rect(&state.placements) {
-    Some(bounds) => {
-      let mut points = [cursor; 2];
-      let n = if translates_anchor && let Some(s) = state.drag_start {
-        points[1] = s;
-        2
-      } else {
-        1
-      };
-      clamp_delta(delta, &points[..n], bounds)
-    }
-    None => delta,
-  };
+  // the cursor may roam the whole desktop. a translated anchor keeps to
+  // the drag bounds, which for a recording is just the press monitor
+  let mut delta = clamp_delta(delta, &[cursor], state.desktop_bounds());
+  if let Some(start) = translated_anchor {
+    delta = clamp_delta(delta, &[start], state.drag_bounds());
+  }
   if delta == (0.0, 0.0) {
     return;
   }
 
   let new_cursor = (cursor.0 + delta.0, cursor.1 + delta.1);
   state.cursor_vd = Some(new_cursor);
-  if translates_anchor {
+  if translated_anchor.is_some() {
     translate_anchor(state, delta);
   }
   if let Some(warp) = state.cursor_warp.as_ref() {

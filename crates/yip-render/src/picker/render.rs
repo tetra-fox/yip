@@ -188,7 +188,8 @@ impl PickerState {
 /// clamps to this rect and snaps to even physical dimensions
 #[derive(Copy, Clone)]
 pub(crate) struct DragClamp {
-  pub(super) rect: (f64, f64, f64, f64),
+  /// `(min_x, min_y, max_x, max_y)` in logical coords
+  pub(super) bounds: (f64, f64, f64, f64),
   pub(super) rx: f64,
   pub(super) ry: f64,
 }
@@ -215,14 +216,8 @@ impl PickerState {
     match self.mode {
       PickerMode::Drag => {
         let start = self.drag_start?;
-        let mut cursor = self.cursor_vd?;
-        if let Some(c) = self.drag_clamp {
-          cursor = (
-            cursor.0.clamp(c.rect.0, c.rect.0 + c.rect.2),
-            cursor.1.clamp(c.rect.1, c.rect.1 + c.rect.3),
-          );
-        }
-        let corners = selection_corners(start, cursor, self.modifiers);
+        let cursor = self.cursor_vd?;
+        let corners = selection_corners(start, cursor, self.modifiers, self.drag_bounds());
         Some(match self.drag_clamp {
           Some(c) => snap_even_physical(corners, c),
           None => corners,
@@ -239,6 +234,22 @@ impl PickerState {
         Some(((x, y), (x + w, y + h)))
       }
     }
+  }
+
+  /// `(min_x, min_y, max_x, max_y)` the drag rect and its anchor stay
+  /// inside: the press monitor's clamp when recording, else the desktop.
+  /// a frozen rect past the desktop would pad the PNG with pixels the
+  /// overlay never showed
+  pub(super) fn drag_bounds(&self) -> (f64, f64, f64, f64) {
+    self
+      .drag_clamp
+      .map_or_else(|| self.desktop_bounds(), |c| c.bounds)
+  }
+
+  /// `(min_x, min_y, max_x, max_y)` around every monitor
+  pub(super) fn desktop_bounds(&self) -> (f64, f64, f64, f64) {
+    OutputCapture::bounding_rect(&self.placements)
+      .expect("pick rejects an empty capture list and each capture becomes a placement")
   }
 
   /// the monitor under the cursor in logical coords, Display mode's
