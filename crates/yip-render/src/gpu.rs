@@ -108,8 +108,13 @@ impl StagingBufferPool {
   }
 }
 
+#[tracing::instrument(
+  level = "debug",
+  name = "gpu_prewarm",
+  skip_all,
+  fields(needs_picker = needs_picker)
+)]
 pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
-  let _span = tracing::debug_span!("gpu_prewarm", needs_picker).entered();
   pollster::block_on(async {
     let instance_desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     #[cfg(target_os = "windows")]

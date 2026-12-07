@@ -672,6 +672,12 @@ pub(crate) enum PickerBase {
   Live { magnifier: bool },
 }
 
+#[tracing::instrument(
+  level = "debug",
+  name = "picker_setup",
+  skip_all,
+  fields(surfaces = surfaces.len())
+)]
 pub(crate) fn create_picker_state(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
@@ -681,7 +687,6 @@ pub(crate) fn create_picker_state(
   initial_mode: PickerMode,
   base: PickerBase,
 ) -> Result<PickerState> {
-  let _span = tracing::debug_span!("picker_setup", surfaces = surfaces.len()).entered();
   let freeze = matches!(base, PickerBase::Frozen);
   let live_mag = matches!(base, PickerBase::Live { magnifier: true });
   // wgpu handles are Arc-backed. cloning yields handles to the same

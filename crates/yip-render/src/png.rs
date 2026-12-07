@@ -110,6 +110,12 @@ fn png_options(compression: Compression) -> Result<Options<'static>> {
 /// writes the header, runs `write_body`, then finishes the stream. [`write_png`]
 /// hands the full buffer in one `write_image_rows` call, and the streaming
 /// stitch path hands one tile-row strip at a time
+#[tracing::instrument(
+  level = "debug",
+  name = "png_encode",
+  skip_all,
+  fields(width = width, height = height, %compression, ?color)
+)]
 pub fn write_png_streaming<W, F>(
   width: u32,
   height: u32,
@@ -122,7 +128,6 @@ where
   W: Write,
   F: FnOnce(&mut mtpng::encoder::Encoder<'_, W>) -> Result<()>,
 {
-  let _span = tracing::debug_span!("png_encode", width, height, %compression, ?color).entered();
   let header = png_header(width, height, color)?;
   let options = png_options(compression)?;
   let mut encoder = mtpng::encoder::Encoder::new(writer, &options);

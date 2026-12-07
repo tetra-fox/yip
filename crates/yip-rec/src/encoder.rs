@@ -112,6 +112,12 @@ fn select(choice: EncoderChoice, width: u32, height: u32, fps: u32) -> Result<&'
   result
 }
 
+#[tracing::instrument(
+  level = "debug",
+  name = "encoder_probe",
+  skip_all,
+  fields(?choice, width = width, height = height, fps = fps)
+)]
 fn select_inner(
   choice: EncoderChoice,
   width: u32,
@@ -122,7 +128,6 @@ fn select_inner(
     EncoderChoice::Auto => CANDIDATES.iter().collect(),
     _ => CANDIDATES.iter().filter(|c| c.choice == choice).collect(),
   };
-  let _probe = tracing::debug_span!("encoder_probe", ?choice, width, height, fps).entered();
   let mut failures: Vec<String> = Vec::new();
   for c in candidates {
     match probe(c, width, height, fps) {
@@ -204,6 +209,7 @@ pub(crate) struct Encoder {
 ///
 /// `-` streams a fragmented MP4 to stdout. when nothing opens, the error
 /// lists every probe failure
+#[tracing::instrument(level = "debug", name = "encoder_open", skip_all, fields(audio = audio))]
 pub(crate) fn open(
   choice: EncoderChoice,
   path: &Path,
@@ -218,7 +224,6 @@ pub(crate) fn open(
     bail!("encoder dimensions must be even, got {width}x{height}");
   }
 
-  let _open = tracing::debug_span!("encoder_open", audio).entered();
   let c = select(choice, width, height, fps)?;
 
   let stdout_sentinel = path.as_os_str() == yip_render::output::STDOUT_SENTINEL;

@@ -224,6 +224,12 @@ impl WaylandCapturer {
   /// the shared body of both openers: creates the session on a source,
   /// negotiates, allocates the buffer pair, and captures a first frame for
   /// its transform
+  #[tracing::instrument(
+    level = "debug",
+    name = "open_stream",
+    skip_all,
+    fields(session = id, cursor = include_cursor)
+  )]
   fn open_stream_from<'a>(
     &'a mut self,
     make_source: impl FnOnce(&ExtCapture, &QueueHandle<State>) -> Result<ExtImageCaptureSourceV1>,
@@ -231,8 +237,6 @@ impl WaylandCapturer {
     modifier_query: ModifierQuery<'a>,
     include_cursor: bool,
   ) -> Result<OutputStream<'a>> {
-    let _span =
-      tracing::debug_span!("open_stream", session = id, cursor = include_cursor).entered();
     let OutputPath::Ext(ext) = &self.bindings.output_path else {
       bail!("compositor lacks ext-image-copy-capture-v1, which recording needs");
     };

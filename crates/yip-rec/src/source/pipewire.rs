@@ -122,8 +122,13 @@ impl<'w> PipewireFrameSource<'w> {
   /// the format is one the `warmed` device imports, at most `fps` frames a
   /// second. returns once the producer has fixated one, with the stream
   /// paused
+  #[tracing::instrument(
+    level = "debug",
+    name = "pipewire_connect",
+    skip_all,
+    fields(node = node, fps = fps)
+  )]
   pub(crate) fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
-    let _connect = tracing::debug_span!("pipewire_connect", node, fps).entered();
     let formats = format_pods(&yip_render::gpu::dmabuf_modifier_query(warmed), fps)?;
     pw::init();
     let mainloop =

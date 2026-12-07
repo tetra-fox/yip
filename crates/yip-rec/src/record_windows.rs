@@ -54,11 +54,11 @@ fn resolve_monitor(target: &RecTarget, outputs: &[OutputInfo]) -> Result<OutputI
   }
 }
 
+#[tracing::instrument(level = "info", name = "rec", skip_all)]
 pub(crate) fn record(rec: &RecCli) -> Result<()> {
   if rec.audio {
     bail!("--audio is not implemented on windows yet");
   }
-  let _rec = tracing::info_span!("rec").entered();
   let target = rec.target();
 
   let mut capturer = yip_capture::new_for_platform()?;

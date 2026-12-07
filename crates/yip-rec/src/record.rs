@@ -332,8 +332,8 @@ fn pick_recording_area(
   Ok(Some(PickedArea::Region(output, Crop { x, y, w, h })))
 }
 
+#[tracing::instrument(level = "info", name = "rec", skip_all)]
 pub(crate) fn record(rec: &RecCli) -> Result<()> {
-  let _rec = tracing::info_span!("rec").entered();
   let target = rec.target();
   // TODO(linux): default fps to the wayland output's refresh rate like the
   // windows path does (DuplicationStream::refresh_hz). 60 until then

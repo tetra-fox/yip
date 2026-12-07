@@ -267,8 +267,13 @@ pub(crate) fn build_stitch_resources(
 /// the shared stitch pipeline, sampler and bind group layout. used by the
 /// full-desktop and explicit-region paths. the picker uses
 /// `create_picker_state`, which adds its own pipeline and windows
+#[tracing::instrument(
+  level = "debug",
+  name = "stitch_upload",
+  skip_all,
+  fields(outputs = captures.len())
+)]
 pub fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result<Stitch> {
-  let _span = tracing::debug_span!("stitch_upload", outputs = captures.len()).entered();
   let device = warmed.device.clone();
   let queue = warmed.queue.clone();
   let (placements, screenshot_views, _) =
@@ -609,8 +614,8 @@ pub(crate) fn intended_output(
 /// outputs larger than the GPU's `max_texture_dimension_2d` split into
 /// tiles rendered sequentially, each readback writing into its slot in the
 /// final RGBA buffer. the common case is a single tile
+#[tracing::instrument(level = "debug", name = "gpu_stitch", skip_all, fields(?rect))]
 pub fn gpu_stitch(ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<Picture>> {
-  let _span = tracing::debug_span!("gpu_stitch", ?rect).entered();
   let Some(plan) = intended_output(ctx.placements, rect) else {
     tracing::debug!("stitch rect misses every output");
     return Ok(None);
@@ -651,13 +656,18 @@ pub fn gpu_stitch(ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<Picture>> {
 ///
 /// returns the dimensions written, or `None` when the rect intersects no
 /// monitor (same as [`gpu_stitch`]). a sub-pixel rect rounds up to 1x1
+#[tracing::instrument(
+  level = "debug",
+  name = "gpu_stitch_to_png",
+  skip_all,
+  fields(?rect, %compression)
+)]
 pub fn gpu_stitch_to_png<W: Write>(
   ctx: &StitchCtx<'_>,
   rect: Rect,
   compression: crate::png::Compression,
   open: impl FnOnce() -> Result<W>,
 ) -> Result<Option<(u32, u32)>> {
-  let _span = tracing::debug_span!("gpu_stitch_to_png", ?rect, %compression).entered();
   let Some(plan) = intended_output(ctx.placements, rect) else {
     tracing::debug!("stitch rect misses every output");
     return Ok(None);

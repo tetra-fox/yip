@@ -108,6 +108,12 @@ pub fn pick_for_recording(
 /// or physical max-scale). `toplevels` is the capturer's snapshot of mapped
 /// wayland toplevels (empty without ext-foreign-toplevel-list-v1), used to
 /// attach an identifier to each window-mode rect and ignored in display mode
+#[tracing::instrument(
+  level = "debug",
+  name = "picker",
+  skip_all,
+  fields(outputs = captures.len(), toplevels = toplevels.len())
+)]
 pub fn pick(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
@@ -119,12 +125,6 @@ pub fn pick(
   if captures.is_empty() {
     bail!("no captures supplied to picker");
   }
-  let _span = tracing::debug_span!(
-    "picker",
-    outputs = captures.len(),
-    toplevels = toplevels.len()
-  )
-  .entered();
   tracing::info!(?initial_mode, freeze, "picker opened");
   let picked = run_backend(
     captures,

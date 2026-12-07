@@ -394,8 +394,8 @@ pub struct WaylandCapturer {
 
 impl WaylandCapturer {
   /// connects, binds globals, and roundtrips until outputs are advertised
+  #[tracing::instrument(level = "debug", name = "wayland_connect", skip_all)]
   pub fn new() -> Result<Self> {
-    let _span = tracing::debug_span!("wayland_connect").entered();
     let conn = Connection::connect_to_env().context("connecting to the wayland compositor")?;
     let (bindings, state, event_queue) = setup::setup(&conn)?;
     Ok(Self {
@@ -448,14 +448,14 @@ impl crate::Capturer for WaylandCapturer {
     self.state.ready_outputs()
   }
 
+  #[tracing::instrument(
+    level = "debug",
+    name = "capture_outputs",
+    skip_all,
+    fields(outputs = request.outputs.len(), cursor = request.include_cursor)
+  )]
   fn capture_outputs(&mut self, request: crate::OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
     use crate::OutputDelivery;
-    let _span = tracing::debug_span!(
-      "capture_outputs",
-      outputs = request.outputs.len(),
-      cursor = request.include_cursor,
-    )
-    .entered();
     let crate::OutputRequest {
       outputs,
       delivery,
@@ -545,6 +545,12 @@ impl crate::Capturer for WaylandCapturer {
     out
   }
 
+  #[tracing::instrument(
+    level = "debug",
+    name = "capture_toplevel",
+    skip_all,
+    fields(?handle, cursor = include_cursor)
+  )]
   fn capture_toplevel(
     &mut self,
     handle: &crate::WindowHandle,
@@ -552,8 +558,6 @@ impl crate::Capturer for WaylandCapturer {
     include_cursor: bool,
   ) -> Result<OutputCapture> {
     use crate::{OutputDelivery, WindowHandle};
-    let _span =
-      tracing::debug_span!("capture_toplevel", ?handle, cursor = include_cursor).entered();
     let modifier_query = match delivery {
       OutputDelivery::Cpu => None,
       OutputDelivery::GpuPreferred(query) => Some(query),

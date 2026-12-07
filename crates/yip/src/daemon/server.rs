@@ -37,9 +37,9 @@ struct DaemonApp {
 }
 
 impl DaemonApp {
+  #[tracing::instrument(level = "debug", name = "request", skip_all)]
   fn handle_request(&mut self, mut cli: Cli) -> Response {
     // the phase spans' close events carry their timings, printed at -vv
-    let _request = tracing::debug_span!("request").entered();
     let outputs = tracing::debug_span!("outputs").in_scope(|| self.capturer.ready_outputs());
     let plan = tracing::debug_span!("plan").in_scope(|| {
       crate::plan::normalize(&mut cli, &outputs)?;

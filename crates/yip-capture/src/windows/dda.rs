@@ -120,9 +120,13 @@ impl Duplicator {
     Ok(Self { monitors })
   }
 
+  #[tracing::instrument(
+    level = "debug",
+    name = "dda_capture",
+    skip_all,
+    fields(monitor_id = format_args!("{monitor_id:#x}"))
+  )]
   pub(super) fn capture(&self, monitor_id: u64) -> Result<Picture> {
-    let _span =
-      tracing::debug_span!("dda_capture", monitor_id = format_args!("{monitor_id:#x}")).entered();
     let t = self
       .monitors
       .iter()

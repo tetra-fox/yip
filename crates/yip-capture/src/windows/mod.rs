@@ -87,13 +87,13 @@ impl Capturer for WindowsCapturer {
     });
   }
 
+  #[tracing::instrument(
+    level = "debug",
+    name = "capture_outputs",
+    skip_all,
+    fields(outputs = request.outputs.len(), cursor = request.include_cursor)
+  )]
   fn capture_outputs(&mut self, request: OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
-    let _span = tracing::debug_span!(
-      "capture_outputs",
-      outputs = request.outputs.len(),
-      cursor = request.include_cursor,
-    )
-    .entered();
     // windows produces only shm (cpu rgba). a GpuPreferred request takes
     // the same path and downstream uploads it
     let request_ids: Vec<u64> = request.outputs.iter().map(|o| o.id).collect();
@@ -125,13 +125,13 @@ impl Capturer for WindowsCapturer {
     Vec::new()
   }
 
+  #[tracing::instrument(level = "debug", name = "capture_toplevel", skip_all, fields(?handle))]
   fn capture_toplevel(
     &mut self,
     handle: &WindowHandle,
     _delivery: OutputDelivery<'_>,
     _include_cursor: bool,
   ) -> Result<OutputCapture> {
-    let _span = tracing::debug_span!("capture_toplevel", ?handle).entered();
     let WindowHandle::Win32 { hwnd } = *handle;
     let frame = window::capture_window(HWND(hwnd as *mut std::ffi::c_void))?;
     Ok(OutputCapture::from_toplevel_frame(frame))
