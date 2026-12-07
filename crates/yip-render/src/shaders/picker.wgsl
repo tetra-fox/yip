@@ -6,35 +6,19 @@ struct Uniforms {
     // 1.0 / window physical size, so a 1px border is a half-pixel UV
     // half-thickness per side regardless of aspect ratio
     pixel_size: vec2<f32>,
-    // top-left of the tooltip box, in UV (0..1)
+    // top-left of the tooltip box, in UV (0..1). the CPU snaps it to a
+    // whole pixel, so tooltip texels land 1:1 on the screen
     tooltip_origin: vec2<f32>,
-    // tooltip box size in UV
+    // tooltip box size in UV, the drawn part of the tooltip texture
     tooltip_size: vec2<f32>,
-    // number of glyphs the CPU encoded in tooltip_glyphs_*. 0..16
-    tooltip_count: u32,
     // 0 or 1. cheap early-out for the common no-tooltip case
     tooltip_visible: u32,
-    // 4 glyph indices per u32, 8 bits each, little-endian. glyph id is an
-    // index into the FONT table below (0..13)
-    tooltip_glyphs_0: u32,
-    tooltip_glyphs_1: u32,
-    tooltip_glyphs_2: u32,
-    tooltip_glyphs_3: u32,
-    // physical pixels per font-bitmap pixel. CPU scales by the per-output
-    // physical/logical ratio so apparent size is the same across displays
-    tooltip_font_scale: f32,
-    tooltip_count2: u32,
-    // second-line glyphs (4 packed per u32), the "W x H" selection size
-    // whenever a rect is shown. active only when tooltip_count2 > 0
-    tooltip_glyphs2_0: u32,
-    tooltip_glyphs2_1: u32,
-    tooltip_glyphs2_2: u32,
-    tooltip_glyphs2_3: u32,
     // magnifier: nearest-neighbor zoom of a small source-pixel square
     // around the cursor. visible only on the window containing the cursor
     magnifier_visible: u32,
     // side of the source square in source pixels (9 -> 9x9)
     magnifier_viewport_pixels: u32,
+    _pad: u32,
     // box position on screen in window UV (top-left, then size)
     magnifier_origin: vec2<f32>,
     magnifier_size: vec2<f32>,
@@ -50,13 +34,17 @@ struct Uniforms {
     // plain frozen sample so the dim + chrome ease in like a window opening.
     // 1.0 where a compositor already animates the window (wayland)
     fade: f32,
-    _pad1: u32,
-    _pad2: u32,
+    // the selection border and magnifier frame. linear rgb, straight alpha
+    border_color: vec4<f32>,
+    // the shade outside the selection. linear rgb, straight alpha
+    dim_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var t: texture_2d<f32>;
 @group(0) @binding(1) var s: sampler;
 @group(0) @binding(2) var<uniform> u: Uniforms;
+// the tooltip as drawn on the CPU: sRGB, straight alpha
+@group(1) @binding(0) var tooltip: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) pos: vec4<f32>,
@@ -83,65 +71,8 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
     return out;
 }
 
-const DIM_FACTOR: f32 = 0.35;
-
-// 5x7 bitmap font. glyph id -> 7 row values, each the 5 LSBs of a u32.
-// leftmost pixel is bit 4. order: 0..9, 'x', ',', ' ', '-'
-const FONT: array<u32, 98> = array<u32, 98>(
-    // '0'
-    0x0eu, 0x11u, 0x13u, 0x15u, 0x19u, 0x11u, 0x0eu,
-    // '1'
-    0x04u, 0x0cu, 0x04u, 0x04u, 0x04u, 0x04u, 0x0eu,
-    // '2'
-    0x0eu, 0x11u, 0x01u, 0x02u, 0x04u, 0x08u, 0x1fu,
-    // '3'
-    0x1fu, 0x01u, 0x02u, 0x06u, 0x01u, 0x11u, 0x0eu,
-    // '4'
-    0x02u, 0x06u, 0x0au, 0x12u, 0x1fu, 0x02u, 0x02u,
-    // '5'
-    0x1fu, 0x10u, 0x1eu, 0x01u, 0x01u, 0x11u, 0x0eu,
-    // '6'
-    0x06u, 0x08u, 0x10u, 0x1eu, 0x11u, 0x11u, 0x0eu,
-    // '7'
-    0x1fu, 0x01u, 0x02u, 0x04u, 0x08u, 0x08u, 0x08u,
-    // '8'
-    0x0eu, 0x11u, 0x11u, 0x0eu, 0x11u, 0x11u, 0x0eu,
-    // '9'
-    0x0eu, 0x11u, 0x11u, 0x0fu, 0x01u, 0x02u, 0x0cu,
-    // 'x'
-    0x00u, 0x00u, 0x11u, 0x0au, 0x04u, 0x0au, 0x11u,
-    // ','
-    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x04u, 0x08u,
-    // ' '
-    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
-    // '-'
-    0x00u, 0x00u, 0x00u, 0x0eu, 0x00u, 0x00u, 0x00u,
-);
-const GLYPH_COUNT: u32 = 14u;
-
-const TEXT_COLOR: vec4<f32> = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-const TOOLTIP_BG: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 0.85);
-
-fn unpack_glyph(line: u32, idx: u32) -> u32 {
-    let packed_idx = idx / 4u;
-    let byte_pos = (idx % 4u) * 8u;
-    var packed: u32 = 0u;
-    if line == 0u {
-        if packed_idx == 0u { packed = u.tooltip_glyphs_0; }
-        else if packed_idx == 1u { packed = u.tooltip_glyphs_1; }
-        else if packed_idx == 2u { packed = u.tooltip_glyphs_2; }
-        else { packed = u.tooltip_glyphs_3; }
-    } else {
-        if packed_idx == 0u { packed = u.tooltip_glyphs2_0; }
-        else if packed_idx == 1u { packed = u.tooltip_glyphs2_1; }
-        else if packed_idx == 2u { packed = u.tooltip_glyphs2_2; }
-        else { packed = u.tooltip_glyphs2_3; }
-    }
-    return (packed >> byte_pos) & 0xffu;
-}
-
-// returns alpha=0 if the fragment is NOT covered by the tooltip (caller
-// uses base color). otherwise the color to draw
+// returns alpha=0 where the fragment is outside the tooltip, else the
+// tooltip texel
 fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
     if u.tooltip_visible == 0u {
         return vec4<f32>(0.0);
@@ -151,73 +82,9 @@ fn tooltip_color(frag_uv: vec2<f32>) -> vec4<f32> {
         local_uv.x >= u.tooltip_size.x || local_uv.y >= u.tooltip_size.y {
         return vec4<f32>(0.0);
     }
-    // convert UV to window-local physical pixels (pixel_size = 1/window_size)
+    // window-local physical pixels (pixel_size = 1/window_size)
     let local_px = local_uv / u.pixel_size;
-    let size_px = u.tooltip_size / u.pixel_size;
-
-    let font_scale = u.tooltip_font_scale;
-    let glyph_w = 5.0 * font_scale;
-    let glyph_h = 7.0 * font_scale;
-    let glyph_spacing = 1.0 * font_scale;
-    let pad = 4.0 * font_scale;
-    let border = font_scale;
-
-    // 1-font-pixel white border
-    if local_px.x < border || local_px.y < border ||
-        local_px.x >= size_px.x - border ||
-        local_px.y >= size_px.y - border {
-        return TEXT_COLOR;
-    }
-
-    let text_px = local_px - vec2<f32>(pad, pad);
-    let cell_w = glyph_w + glyph_spacing;
-    // vertical line resolution: line 0 is rows [0, glyph_h). the optional
-    // line 1 sits below a 1-font-pixel gap at [glyph_h + font_scale, 2*glyph_h + font_scale)
-    let line_gap = font_scale;
-    var line: u32 = 0u;
-    var row_y: f32 = 0.0;
-    var line_count: u32 = 0u;
-    if text_px.y >= 0.0 && text_px.y < glyph_h {
-        line = 0u;
-        row_y = text_px.y;
-        line_count = u.tooltip_count;
-    } else if u.tooltip_count2 > 0u
-        && text_px.y >= glyph_h + line_gap
-        && text_px.y < 2.0 * glyph_h + line_gap {
-        line = 1u;
-        row_y = text_px.y - glyph_h - line_gap;
-        line_count = u.tooltip_count2;
-    } else {
-        return TOOLTIP_BG;
-    }
-
-    if text_px.x < 0.0 {
-        return TOOLTIP_BG;
-    }
-    let glyph_idx = u32(floor(text_px.x / cell_w));
-    if glyph_idx >= line_count {
-        return TOOLTIP_BG;
-    }
-    let in_cell = text_px.x - f32(glyph_idx) * cell_w;
-    if in_cell >= glyph_w {
-        return TOOLTIP_BG;
-    }
-
-    let glyph_id = unpack_glyph(line, glyph_idx);
-    if glyph_id >= GLYPH_COUNT {
-        return TOOLTIP_BG;
-    }
-    // nearest-neighbor sample. the CPU snaps font_scale and the tooltip
-    // origin to integer physical pixels, so each font pixel covers exactly
-    // N screen pixels and edges land cleanly without AA
-    let col = u32(floor(in_cell / font_scale));
-    let row = u32(floor(row_y / font_scale));
-    if col >= 5u || row >= 7u {
-        return TOOLTIP_BG;
-    }
-    let row_bits = FONT[glyph_id * 7u + row];
-    let on = ((row_bits >> (4u - col)) & 1u) != 0u;
-    return select(TOOLTIP_BG, TEXT_COLOR, on);
+    return textureLoad(tooltip, vec2<i32>(floor(local_px)), 0);
 }
 
 // alpha=0 if the fragment isn't covered by the magnifier, else the
@@ -239,7 +106,7 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     // 1-physical-pixel white border around the magnifier box
     if local_px.x < 1.0 || local_px.y < 1.0 ||
         local_px.x >= size_px.x - 1.0 || local_px.y >= size_px.y - 1.0 {
-        return TEXT_COLOR;
+        return vec4<f32>(u.border_color.rgb, 1.0);
     }
 
     let n = f32(u.magnifier_viewport_pixels);
@@ -261,17 +128,19 @@ fn magnifier_color(frag_uv: vec2<f32>) -> vec4<f32> {
     } else {
         color = textureLoad(t, vec2<i32>(sample_texel), 0);
         // live path: the screencopy region was captured through our own
-        // dim overlay, a known multiply. divide it back out to recover the
-        // true pixel, except inside the selection where the overlay is
-        // clear. the division scales the capture's rounding error by
-        // 1/DIM_FACTOR. a texel on the 1px selection border shows the
-        // blown-out line color, the chrome really on screen there
+        // dim overlay, a known blend. undo it to recover the true pixel,
+        // except inside the selection where the overlay is clear. the
+        // division scales the capture's rounding error by 1/(1 - dim alpha).
+        // a texel on the 1px selection border shows the blown-out line
+        // color, the chrome really on screen there
         if u.freeze == 0u {
             let tex_uv = (sample_texel + vec2<f32>(0.5, 0.5)) / tex_dims;
             let inside = u.has_selection == 1u &&
                 all(tex_uv >= u.selection_min) && all(tex_uv <= u.selection_max);
             if !inside {
-                color = vec4<f32>(min(color.rgb / DIM_FACTOR, vec3<f32>(1.0)), 1.0);
+                let d = u.dim_color;
+                let undimmed = (color.rgb - d.rgb * d.a) / (1.0 - d.a);
+                color = vec4<f32>(clamp(undimmed, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
             }
         }
     }
@@ -326,10 +195,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // picker binds a 1x1 dummy texture
     let frozen = u.freeze == 1u;
     let color = select(vec4<f32>(0.0), sampled, frozen);
+    let d = u.dim_color;
     let dim = select(
         // premultiplied: rgb rides the alpha
-        vec4<f32>(0.0, 0.0, 0.0, 1.0 - DIM_FACTOR),
-        vec4<f32>(sampled.rgb * DIM_FACTOR, 1.0),
+        vec4<f32>(d.rgb * d.a, d.a),
+        vec4<f32>(mix(sampled.rgb, d.rgb, d.a), 1.0),
         frozen,
     );
     var base: vec4<f32>;
@@ -359,7 +229,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             (((u.edges & 4u) != 0u) && near_top && in_x_strip) ||
             (((u.edges & 8u) != 0u) && near_bottom && in_x_strip);
         if on_edge {
-            base = TEXT_COLOR;
+            base = vec4<f32>(u.border_color.rgb, 1.0);
         } else if inside {
             base = color;
         } else {
@@ -370,11 +240,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // tooltip first, then magnifier on top (live source pixels beat the
     // duplicate cursor-coord readout where they overlap)
     let tt = tooltip_color(in.uv);
-    var over = base;
-    if tt.a != 0.0 {
-        // straight over composite (TEXT_COLOR is opaque, TOOLTIP_BG is 0.85)
-        over = vec4<f32>(mix(base.rgb, tt.rgb, tt.a), 1.0);
-    }
+    // premultiplied over. base is premultiplied, translucent on the live
+    // desktop, and the tooltip's rounded corners let it show through
+    let over = vec4<f32>(tt.rgb * tt.a, tt.a) + base * (1.0 - tt.a);
     let mag = magnifier_color(in.uv);
     var result: vec4<f32>;
     if mag.a == 0.0 {

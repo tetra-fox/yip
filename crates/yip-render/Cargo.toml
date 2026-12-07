@@ -28,6 +28,8 @@ mtpng.workspace = true
 raw-window-handle.workspace = true
 # the pipeline cache dir, and on linux hyprland's socket dir
 dirs.workspace = true
+ab_glyph.workspace = true
+tiny-skia.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # hyprctl's JSON, for the picker's window list on hyprland

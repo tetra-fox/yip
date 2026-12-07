@@ -321,16 +321,23 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
       } else {
         0.0
       };
-      fill_tooltip(
-        &mut uniforms,
+      if let Some(lines) = tooltip_lines(
         cv,
         corners,
         placement,
-        pixel_size,
         &state.placements,
         state.tooltip_space,
-        chrome_clear,
-      );
+      ) {
+        let scale = placement.physical_per_logical().0 as f32;
+        let size = win.tooltip.update(
+          &state.device,
+          &state.queue,
+          &state.tooltip_layout,
+          &lines,
+          scale,
+        );
+        place_tooltip(&mut uniforms, size, cv, placement, pixel_size, chrome_clear);
+      }
       if state.freeze || state.live_mag {
         fill_magnifier(
           &mut uniforms,
@@ -355,26 +362,21 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
   }
 }
 
-/// fills the tooltip fields on `uniforms`
+/// returns the tooltip's text lines, `None` when the cursor is elsewhere
 ///
-/// shown on the monitor whose logical_rect contains the cursor, hidden
-/// elsewhere (tooltip_visible 0)
-#[allow(clippy::too_many_arguments)]
-fn fill_tooltip(
-  uniforms: &mut Uniforms,
+/// the tooltip shows on the monitor whose logical_rect contains the cursor
+fn tooltip_lines(
   cursor_vd: (f64, f64),
   corners: Option<((f64, f64), (f64, f64))>,
   placement: &OutputCapture,
-  pixel_size: [f32; 2],
   all_placements: &[OutputCapture],
   tooltip_space: yip_capture::CoordinateSpace,
-  chrome_clear_px: f32,
-) {
+) -> Option<Vec<String>> {
   let (lo_x, lo_y, lw, lh) = placement.logical_rect();
   let rel_x = cursor_vd.0 - lo_x;
   let rel_y = cursor_vd.1 - lo_y;
   if rel_x < 0.0 || rel_y < 0.0 || rel_x >= lw || rel_y >= lh {
-    return;
+    return None;
   }
 
   // the readout is in `tooltip_space`. internal math stays logical, and
@@ -386,12 +388,12 @@ fn fill_tooltip(
     yip_capture::CoordinateSpace::Logical => 1.0,
     yip_capture::CoordinateSpace::Physical => global_scale,
   };
-  let line1 = format!(
+  let mut lines = vec![format!(
     "{}, {}",
     (cursor_vd.0 * coord_scale).round() as i64,
     (cursor_vd.1 * coord_scale).round() as i64,
-  );
-  let line2 = corners.map(|(a, b)| {
+  )];
+  lines.extend(corners.map(|(a, b)| {
     let min_x = a.0.min(b.0);
     let min_y = a.1.min(b.1);
     let max_x = a.0.max(b.0);
@@ -407,43 +409,34 @@ fn fill_tooltip(
     let w = ((max_x - min_x) * size_scale).round() as i64;
     let h = ((max_y - min_y) * size_scale).round() as i64;
     format!("{w} x {h}")
-  });
-  let (glyphs, count) = encode_text(&line1);
-  let (glyphs2, count2) = match &line2 {
-    Some(t) => encode_text(t),
-    None => ([0u32; 4], 0),
-  };
+  }));
+  Some(lines)
+}
 
-  // font scale = integer physical pixels per font-bitmap pixel. snapping
-  // to integer makes each font pixel cover exactly N screen pixels, so
-  // the shader's nearest-neighbor sampling gives pixel-aligned edges. the
-  // raw value scales by the display's physical/logical ratio (then
-  // rounds) so apparent size holds across HiDPI panels
-  const BASE_LOGICAL: f32 = 1.5;
-  let display_scale = placement.physical_per_logical().0 as f32;
-  let font_scale = (BASE_LOGICAL * display_scale).round().max(1.0);
-  let glyph_w = 5.0 * font_scale;
-  let glyph_h = 7.0 * font_scale;
-  let spacing = 1.0 * font_scale;
-  let pad = 4.0 * font_scale;
-  let line_gap = font_scale; // matches shader's `line_gap = font_scale`
-  let widest = count.max(count2);
-  let tw_px = 2.0 * pad + (widest as f32) * (glyph_w + spacing) - spacing;
-  let th_px = if count2 > 0 {
-    2.0 * pad + 2.0 * glyph_h + line_gap
-  } else {
-    2.0 * pad + glyph_h
-  };
+/// places a tooltip of `size` physical px beside the cursor
+///
+/// the cursor is over `placement`
+fn place_tooltip(
+  uniforms: &mut Uniforms,
+  size: (u32, u32),
+  cursor_vd: (f64, f64),
+  placement: &OutputCapture,
+  pixel_size: [f32; 2],
+  chrome_clear_px: f32,
+) {
+  let (lo_x, lo_y, lw, lh) = placement.logical_rect();
+  let rel_x = cursor_vd.0 - lo_x;
+  let rel_y = cursor_vd.1 - lo_y;
+  let (tw_px, th_px) = (size.0 as f32, size.1 as f32);
 
   let win_w_px = 1.0 / pixel_size[0];
   let win_h_px = 1.0 / pixel_size[1];
   let cursor_px_x = (rel_x / lw) as f32 * win_w_px;
   let cursor_px_y = (rel_y / lh) as f32 * win_h_px;
 
+  let display_scale = placement.physical_per_logical().0 as f32;
   let offset = (8.0 * display_scale).max(chrome_clear_px);
-  // snap origin to integer physical pixels so font cells align to the
-  // screen grid. a fractional origin puts glyph edges mid-pixel and
-  // reads as soft
+  // a whole-pixel origin puts each tooltip texel on one screen pixel
   let origin_x = (cursor_px_x + offset)
     .clamp(0.0, (win_w_px - tw_px).max(0.0))
     .round();
@@ -453,12 +446,7 @@ fn fill_tooltip(
 
   uniforms.tooltip_origin = [origin_x / win_w_px, origin_y / win_h_px];
   uniforms.tooltip_size = [tw_px / win_w_px, th_px / win_h_px];
-  uniforms.tooltip_count = count;
   uniforms.tooltip_visible = 1;
-  uniforms.tooltip_glyphs = glyphs;
-  uniforms.tooltip_font_scale = font_scale;
-  uniforms.tooltip_count2 = count2;
-  uniforms.tooltip_glyphs2 = glyphs2;
 }
 
 /// fills the magnifier fields on `uniforms`
@@ -520,33 +508,6 @@ fn fill_magnifier(
   uniforms.magnifier_origin = [origin_x / win_w_px, origin_y / win_h_px];
   uniforms.magnifier_size = [mag_size_px / win_w_px, mag_size_px / win_h_px];
   uniforms.magnifier_cursor_px = [cursor_phys_x, cursor_phys_y];
-}
-
-/// packs up to 16 glyph ids of `text`, 8 bits each and 4 per u32
-///
-/// returns the words and the count. characters past 16 are dropped. unknown
-/// ones become 0xff, which the shader draws as background
-fn encode_text(text: &str) -> ([u32; 4], u32) {
-  let mut glyphs = [0u32; 4];
-  let mut count: u32 = 0;
-  for c in text.chars() {
-    if count >= 16 {
-      break;
-    }
-    let id: u32 = match c {
-      '0'..='9' => (c as u32) - ('0' as u32),
-      'x' | 'X' => 10,
-      ',' => 11,
-      ' ' => 12,
-      '-' => 13,
-      _ => 0xff,
-    };
-    let slot = (count / 4) as usize;
-    let shift = (count % 4) * 8;
-    glyphs[slot] |= id << shift;
-    count += 1;
-  }
-  (glyphs, count)
 }
 
 fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {

@@ -100,6 +100,8 @@ pub(crate) struct PickerState {
   ///
   /// logical, or physical at the max scale
   pub(super) tooltip_space: yip_capture::CoordinateSpace,
+  /// bind group layout of each window's tooltip texture
+  pub(super) tooltip_layout: wgpu::BindGroupLayout,
   /// one cached view per placement, parallel to `placements`
   ///
   /// cached so the stitch loop doesn't recreate views per tile per monitor
@@ -380,6 +382,106 @@ pub(crate) struct WindowState {
   pub(super) uniform_buffer: wgpu::Buffer,
   pub(super) placement_index: usize,
   pub(super) last_uniforms: Option<Uniforms>,
+  pub(super) tooltip: TooltipTexture,
+}
+
+/// the tooltip as drawn on the CPU, uploaded for the shader to blend
+///
+/// redrawn and uploaded only when its text or scale changes. the texture
+/// only grows. the drawn part sits in its top-left corner
+pub(super) struct TooltipTexture {
+  texture: wgpu::Texture,
+  pub(super) bind_group: wgpu::BindGroup,
+  /// the lines and scale of the drawn tooltip
+  drawn: Option<(Vec<String>, f32)>,
+  /// the drawn part's size in physical px
+  pub(super) size: (u32, u32),
+}
+
+impl TooltipTexture {
+  fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: (u32, u32)) -> Self {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+      label: Some("tooltip"),
+      size: wgpu::Extent3d {
+        width: size.0,
+        height: size.1,
+        depth_or_array_layers: 1,
+      },
+      mip_level_count: 1,
+      sample_count: 1,
+      dimension: wgpu::TextureDimension::D2,
+      format: wgpu::TextureFormat::Rgba8UnormSrgb,
+      usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+      view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+      label: Some("tooltip"),
+      layout,
+      entries: &[wgpu::BindGroupEntry {
+        binding: 0,
+        resource: wgpu::BindingResource::TextureView(&view),
+      }],
+    });
+    Self {
+      texture,
+      bind_group,
+      drawn: None,
+      size: (0, 0),
+    }
+  }
+
+  /// draws `lines` at `scale` and uploads them, unless they're already up
+  ///
+  /// returns the tooltip's size in physical px
+  pub(super) fn update(
+    &mut self,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    lines: &[String],
+    scale: f32,
+  ) -> (u32, u32) {
+    if self
+      .drawn
+      .as_ref()
+      .is_some_and(|(l, s)| l.as_slice() == lines && *s == scale)
+    {
+      return self.size;
+    }
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let tip = crate::ui::tooltip(&refs, scale);
+    let have = self.texture.size();
+    if tip.width > have.width || tip.height > have.height {
+      *self = Self::new(
+        device,
+        layout,
+        (tip.width.max(have.width), tip.height.max(have.height)),
+      );
+    }
+    queue.write_texture(
+      wgpu::TexelCopyTextureInfo {
+        texture: &self.texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d::ZERO,
+        aspect: wgpu::TextureAspect::All,
+      },
+      &tip.rgba,
+      wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(tip.width * 4),
+        rows_per_image: None,
+      },
+      wgpu::Extent3d {
+        width: tip.width,
+        height: tip.height,
+        depth_or_array_layers: 1,
+      },
+    );
+    self.drawn = Some((lines.to_vec(), scale));
+    self.size = (tip.width, tip.height);
+    self.size
+  }
 }
 
 /// 1.0 / the surface's physical size, the `pixel_size` uniform
@@ -402,29 +504,19 @@ pub(super) struct Uniforms {
   // 1.0 / window physical size, for a true 1-pixel border and for
   // converting tooltip dims between window-pixel and UV in the shader
   pub(super) pixel_size: [f32; 2],
-  // tooltip overlay near the cursor. line 1 is the cursor in the tooltip
-  // space. origin + size in UV (0..1). count is the active glyph count
-  // (0..16). visible=0 skips it
+  // the tooltip texture's drawn part near the cursor, origin + size in UV
+  // (0..1). visible=0 skips it
   pub(super) tooltip_origin: [f32; 2],
   pub(super) tooltip_size: [f32; 2],
-  pub(super) tooltip_count: u32,
   pub(super) tooltip_visible: u32,
-  // 4 glyph ids per u32 (8 bits each, little-endian). glyph id indexes
-  // the shader's FONT table. see `encode_text`
-  pub(super) tooltip_glyphs: [u32; 4],
-  // physical pixels per font-bitmap pixel, a whole number. fill_tooltip
-  // derives it
-  pub(super) tooltip_font_scale: f32,
-  // optional second line, the selection size "W x H" whenever a rect is
-  // shown. 0 contracts the tooltip to one row
-  pub(super) tooltip_count2: u32,
-  pub(super) tooltip_glyphs2: [u32; 4],
   // magnifier: nearest-neighbor zoom around the cursor. 1 only on the
   // window under the cursor, else 0 and the shader skips it
   pub(super) magnifier_visible: u32,
   // source square side in source pixels (9 -> 9x9). scroll-wheel adjusts
   // it. the CPU clamps the range
   pub(super) magnifier_viewport_pixels: u32,
+  // magnifier_origin is a vec2, 8-byte aligned in WGSL
+  pub(super) _pad: u32,
   // box position on screen in window UV (top-left, then size)
   pub(super) magnifier_origin: [f32; 2],
   pub(super) magnifier_size: [f32; 2],
@@ -435,11 +527,16 @@ pub(super) struct Uniforms {
   pub(super) freeze: u32,
   // whole-overlay fade-in 0..1 on Windows, 1.0 elsewhere
   pub(super) fade: f32,
-  pub(super) _pad: [u32; 2],
+  // palette colors as linear rgb + straight alpha. vec4s, which the fields
+  // above leave 16-byte aligned
+  pub(super) border_color: [f32; 4],
+  pub(super) dim_color: [f32; 4],
 }
 
 impl Uniforms {
-  pub(super) const fn empty(pixel_size: [f32; 2], freeze: bool) -> Self {
+  pub(super) fn empty(pixel_size: [f32; 2], freeze: bool) -> Self {
+    let border_color = crate::ui::palette::WHITE.to_linear();
+    let dim_color = crate::ui::palette::DIM.to_linear();
     Self {
       selection_min: [0.0; 2],
       selection_max: [0.0; 2],
@@ -448,14 +545,10 @@ impl Uniforms {
       pixel_size,
       tooltip_origin: [0.0; 2],
       tooltip_size: [0.0; 2],
-      tooltip_count: 0,
       tooltip_visible: 0,
-      tooltip_glyphs: [0; 4],
-      tooltip_font_scale: 0.0,
-      tooltip_count2: 0,
-      tooltip_glyphs2: [0; 4],
       magnifier_visible: 0,
       magnifier_viewport_pixels: 0,
+      _pad: 0,
       magnifier_origin: [0.0; 2],
       magnifier_size: [0.0; 2],
       magnifier_cursor_px: [0.0; 2],
@@ -463,7 +556,8 @@ impl Uniforms {
       // default fully faded-in. the windows backend ramps it during the
       // opening animation, every other path leaves it at 1.0
       fade: 1.0,
-      _pad: [0; 2],
+      border_color,
+      dim_color,
     }
   }
 }
@@ -485,29 +579,59 @@ pub(super) const PREWARMED_SURFACE_FORMAT: wgpu::TextureFormat =
 #[derive(Clone)]
 pub(crate) struct PickerResources {
   pub(crate) shader: wgpu::ShaderModule,
+  /// the stitch bind group, then the tooltip texture's
+  pub(crate) pipeline_layout: wgpu::PipelineLayout,
+  /// group 1, the tooltip texture
+  pub(crate) tooltip_layout: wgpu::BindGroupLayout,
   /// pipeline pre-built for `PREWARMED_SURFACE_FORMAT`
   ///
   /// exotic formats fall back to a fresh pipeline built from `shader`
   pub(crate) pipeline: wgpu::RenderPipeline,
 }
 
+/// builds the picker shader, layouts and prewarmed pipeline
+///
+/// `stitch_layout` is group 0, shared with the stitch pipeline
 pub(crate) fn build_picker_resources(
   device: &wgpu::Device,
-  pipeline_layout: &wgpu::PipelineLayout,
+  stitch_layout: &wgpu::BindGroupLayout,
   cache: Option<&wgpu::PipelineCache>,
 ) -> PickerResources {
+  let tooltip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    label: Some("tooltip"),
+    entries: &[wgpu::BindGroupLayoutEntry {
+      binding: 0,
+      visibility: wgpu::ShaderStages::FRAGMENT,
+      ty: wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+      },
+      count: None,
+    }],
+  });
+  let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    label: Some("picker"),
+    bind_group_layouts: &[Some(stitch_layout), Some(&tooltip_layout)],
+    immediate_size: 0,
+  });
   let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
     label: Some("picker"),
     source: wgpu::ShaderSource::Wgsl(PICKER_SHADER.into()),
   });
   let pipeline = build_picker_pipeline(
     device,
-    pipeline_layout,
+    &pipeline_layout,
     &shader,
     PREWARMED_SURFACE_FORMAT,
     cache,
   );
-  PickerResources { shader, pipeline }
+  PickerResources {
+    shader,
+    pipeline_layout,
+    tooltip_layout,
+    pipeline,
+  }
 }
 
 fn build_picker_pipeline(
@@ -587,18 +711,20 @@ pub(crate) fn create_picker_state(
   });
   let StitchResources {
     bind_group_layout,
-    pipeline_layout,
     stitch_pipeline,
     stitch_sampler,
+    ..
   } = warmed.stitch_resources.clone();
   // prewarm pre-builds the picker pipeline when the plan is a picker (and
   // always for the daemon). build it here if it didn't, so this stays
   // correct if a picker ever runs off a prewarm that skipped it
   let PickerResources {
     shader: picker_shader,
+    pipeline_layout,
+    tooltip_layout,
     pipeline: prewarmed_pipeline,
   } = warmed.picker_resources.clone().unwrap_or_else(|| {
-    build_picker_resources(&device, &pipeline_layout, warmed.pipeline_cache.as_ref())
+    build_picker_resources(&device, &bind_group_layout, warmed.pipeline_cache.as_ref())
   });
 
   tracing::debug!(count = captures.len(), "captures to place");
@@ -784,6 +910,8 @@ pub(crate) fn create_picker_state(
       uniform_buffer,
       placement_index,
       last_uniforms: Some(uniforms),
+      // grows on the first tooltip drawn on this window
+      tooltip: TooltipTexture::new(&device, &tooltip_layout, (1, 1)),
     });
   }
 
@@ -797,6 +925,7 @@ pub(crate) fn create_picker_state(
     windows,
     placements,
     tooltip_space,
+    tooltip_layout,
     screenshot_views,
     live_textures,
     live_mag,
@@ -917,10 +1046,69 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
     });
     rpass.set_pipeline(&state.pipeline);
     rpass.set_bind_group(0, &win.bind_group, &[]);
+    rpass.set_bind_group(1, &win.tooltip.bind_group, &[]);
     rpass.draw(0..4, 0..1);
   }
 
   state.queue.submit(std::iter::once(encoder.finish()));
   state.queue.present(surface_texture);
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use wgpu::naga;
+
+  #[test]
+  fn uniforms_match_the_shader_struct() {
+    let module = naga::front::wgsl::parse_str(PICKER_SHADER).expect("the picker shader parses");
+    naga::valid::Validator::new(
+      naga::valid::ValidationFlags::all(),
+      naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("the picker shader validates");
+    let (members, span) = module
+      .types
+      .iter()
+      .find_map(|(_, ty)| match &ty.inner {
+        naga::TypeInner::Struct { members, span } if ty.name.as_deref() == Some("Uniforms") => {
+          Some((members.clone(), *span))
+        }
+        _ => None,
+      })
+      .expect("the shader declares Uniforms");
+    macro_rules! offsets {
+      ($($field:ident),* $(,)?) => {
+        [$((stringify!($field), std::mem::offset_of!(Uniforms, $field))),*]
+      };
+    }
+    let rust = offsets!(
+      selection_min,
+      selection_max,
+      has_selection,
+      edges,
+      pixel_size,
+      tooltip_origin,
+      tooltip_size,
+      tooltip_visible,
+      magnifier_visible,
+      magnifier_viewport_pixels,
+      _pad,
+      magnifier_origin,
+      magnifier_size,
+      magnifier_cursor_px,
+      freeze,
+      fade,
+      border_color,
+      dim_color,
+    );
+    let wgsl: Vec<_> = members
+      .iter()
+      .map(|m| (m.name.as_deref().unwrap_or_default(), m.offset as usize))
+      .collect();
+    assert_eq!(wgsl, rust);
+    assert_eq!(span as usize, size_of::<Uniforms>());
+  }
 }

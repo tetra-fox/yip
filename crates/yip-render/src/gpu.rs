@@ -166,7 +166,7 @@ pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
     let picker_resources = needs_picker.then(|| {
       build_picker_resources(
         &device,
-        &stitch_resources.pipeline_layout,
+        &stitch_resources.bind_group_layout,
         pipeline_cache.as_ref(),
       )
     });
