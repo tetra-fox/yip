@@ -98,6 +98,11 @@ struct Font {
 }
 
 impl Font {
+  /// returns the ppem that sets digits `height` px tall
+  fn ppem(&self, height: f32) -> f32 {
+    height * self.em_per_digit
+  }
+
   fn glyph(&self, c: char) -> GlyphId {
     let id = self.face.charmap().map(c);
     debug_assert!(
@@ -128,12 +133,12 @@ static FONT: LazyLock<Font> = LazyLock::new(|| {
   }
 });
 
-/// returns the width of `text` set with digits `height` px tall
+/// returns the width in buffer px of `text` set with digits `height` buffer px tall
 ///
 /// in whole pixels, from the hinted advances
-pub fn text_width(text: &str, height: f32) -> f32 {
+fn buffer_text_width(text: &str, height: f32) -> f32 {
   let font = &*FONT;
-  let ppem = height * font.em_per_digit;
+  let ppem = font.ppem(height);
   let mut cache = glyph_cache();
   let width = text
     .chars()
@@ -294,6 +299,15 @@ impl<'a> Canvas<'a> {
       .stroke_path(&path, &paint, &stroke, transform, None);
   }
 
+  /// returns the width `text` draws at with digits `height` tall
+  ///
+  /// in canvas units, from the hinted advances at this canvas's scale, the
+  /// same ones [`Canvas::text`] lays the glyphs out by
+  pub fn text_width(&self, text: &str, height: f32) -> f32 {
+    let s = self.scale as f32;
+    buffer_text_width(text, height * s) / s
+  }
+
   /// draws `text` from `x`, its digits `height` px tall with their tops at `top`
   ///
   /// each glyph starts on a whole pixel, where its hinting snaps to the grid
@@ -301,7 +315,7 @@ impl<'a> Canvas<'a> {
     let font = &*FONT;
     let s = self.scale as f32;
     // everything from here is in buffer px
-    let ppem = height * s * font.em_per_digit;
+    let ppem = font.ppem(height * s);
     let baseline = ((top + height) * s).round() as i32;
     let rgba = self.paint_rgba(color);
     let mut pen = x * s;
@@ -586,7 +600,8 @@ pub(crate) fn tooltip(lines: &[&str], scale: f32) -> Tooltip {
   let gap = (TOOLTIP_LINE_GAP * scale).round();
   let widest = lines
     .iter()
-    .map(|l| text_width(l, digit))
+    // the canvas below is unscaled, so buffer px are its units
+    .map(|l| buffer_text_width(l, digit))
     .fold(0.0, f32::max);
   let n = lines.len() as f32;
   let width = (2.0 * pad + widest).ceil() as u32;
@@ -660,6 +675,25 @@ mod tests {
   }
 
   #[test]
+  fn text_width_measures_at_the_canvas_scale() {
+    // the rec chrome centers by this width on a canvas scaled by the
+    // viewporter-less ratio, so it has to match the glyphs drawn in buffer px
+    let mut data = vec![0; 4];
+    for scale in [1.0, 1.142_7, 1.6, 2.0] {
+      let c = Canvas::new(&mut data, 1, 1, PixelOrder::Rgba, scale).expect("1x1 fits its data");
+      for (text, height) in [("CTRL-C TO STOP", 25.0), ("1:23.4", 18.0)] {
+        let s = scale as f32;
+        let measured = c.text_width(text, height) * s;
+        let drawn = buffer_text_width(text, height * s);
+        assert!(
+          (measured - drawn).abs() < 1e-3,
+          "{text:?} at {height} px, scale {scale}: measured {measured}, drawn {drawn}"
+        );
+      }
+    }
+  }
+
+  #[test]
   fn digits_share_one_width() {
     // the recording timer and the picker readout tick in place only while
     // every figure has the same hinted advance. the sizes are the digit
@@ -668,10 +702,10 @@ mod tests {
     for logical in [TOOLTIP_DIGIT, 14.0, 21.0, 56.0] {
       for scale in [1.0, 1.25, 1.5, 2.0] {
         let height = (logical * scale).round();
-        let w = text_width("0", height);
+        let w = buffer_text_width("0", height);
         for d in '1'..='9' {
           assert_eq!(
-            text_width(&d.to_string(), height),
+            buffer_text_width(&d.to_string(), height),
             w,
             "digit {d} at {height} px"
           );

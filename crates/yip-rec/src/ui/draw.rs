@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::protocol::wl_shm;
 
-use yip_render::ui::{Area, Canvas, PixelOrder, palette, text_width};
+use yip_render::ui::{Area, Canvas, PixelOrder, palette};
 
 use super::geom::{COUNTDOWN_DIGIT, OVERLAY_DIGIT, OVERLAY_HINT, Rect, TEXT_AREA_W, TIMER_DIGIT};
 use super::{TICK, UiMode, UiState, drop_surface};
@@ -128,7 +128,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
           // the digit alone, larger: it's the whole message
           let height = px(COUNTDOWN_DIGIT);
           let text = digit.to_string();
-          let tx = panel.x as f32 + (text_w - text_width(&text, height)).max(0.0) / 2.0;
+          let tx = panel.x as f32 + (text_w - c.text_width(&text, height)).max(0.0) / 2.0;
           let ty = top + (h - height) / 2.0;
           c.text(&text, tx.round(), ty.round(), height, palette::TEXT);
         } else {
@@ -150,7 +150,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
           // at 1 Hz, sampled at the 10 Hz redraw tick
           let dot_r = px(3.0);
           let dot_gap = px(4.0);
-          let total_w = 2.0 * dot_r + dot_gap + text_width(&text, height);
+          let total_w = 2.0 * dot_r + dot_gap + c.text_width(&text, height);
           let x0 = (panel.x as f32 + (text_w - total_w).max(0.0) / 2.0).round();
           let pulse = (elapsed.as_secs_f32() * std::f32::consts::TAU).sin() * 0.5 + 0.5;
           c.circle(
@@ -203,11 +203,11 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
       let hint_h = px(OVERLAY_HINT);
       let pad = px(8.0);
       let (x, w) = (ov.x as f32, ov.w as f32);
-      let dx = x + (w - text_width(&text, digit_h)).max(0.0) / 2.0;
+      let dx = x + (w - c.text_width(&text, digit_h)).max(0.0) / 2.0;
       let top = ov.y as f32 + pad;
       c.text(&text, dx.round(), top, digit_h, palette::TEXT);
       let hint = "CTRL-C TO STOP";
-      let hx = x + (w - text_width(hint, hint_h)).max(0.0) / 2.0;
+      let hx = x + (w - c.text_width(hint, hint_h)).max(0.0) / 2.0;
       c.text(hint, hx.round(), top + digit_h + pad, hint_h, palette::GRAY);
       damage.push(*ov);
     }
