@@ -26,7 +26,6 @@ libc.workspace = true
 wayland-client.workspace = true
 # output tracking, the toplevel list and shm pools
 smithay-client-toolkit.workspace = true
-wayland-backend.workspace = true
 wayland-protocols.workspace = true
 wayland-protocols-hyprland.workspace = true
 # kwin's zkde_screencast_unstable_v1, which hands recording a pipewire node on

@@ -3154,7 +3154,6 @@ dependencies = [
  "serde",
  "smithay-client-toolkit",
  "tracing",
- "wayland-backend",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-hyprland",
