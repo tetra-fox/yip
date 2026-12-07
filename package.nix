@@ -60,9 +60,9 @@ in
 
     postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
       installShellCompletion --cmd yip \
-        --bash <($out/bin/yip --completions bash) \
-        --zsh <($out/bin/yip --completions zsh) \
-        --fish <($out/bin/yip --completions fish)
+        --bash <($out/bin/yip completions bash) \
+        --zsh <($out/bin/yip completions zsh) \
+        --fish <($out/bin/yip completions fish)
     '';
 
     # point the binary at the distro loader and drop the nix RUNPATH. ffmpeg
