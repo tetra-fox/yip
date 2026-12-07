@@ -1,9 +1,10 @@
-//! system clipboard handoff, one entry point per platform behavior. on
-//! linux, wayland selections die with their owner, so [`copy`] spawns a
-//! detached `yip clipboard-serve` helper that owns the clipboard until
+//! system clipboard handoff, one entry point per platform behavior
+//!
+//! on linux, wayland selections die with their owner, so [`copy`] spawns
+//! a detached `yip clipboard-serve` helper that owns the clipboard until
 //! the next copy replaces it, the same lifecycle as wl-copy's forked
-//! server. elsewhere the OS stores clipboard contents and arboard's
-//! plain set suffices
+//! server. elsewhere the OS stores clipboard contents and arboard's plain
+//! set suffices
 
 use anyhow::Result;
 #[cfg(target_os = "linux")]
@@ -11,9 +12,11 @@ use anyhow::{Context, anyhow};
 
 use yip_capture::Picture;
 
-/// hand `picture` to the system clipboard. on linux this returns once
-/// the serve helper has taken the selection, so a success message
-/// printed after this is true by the time the user can paste
+/// hands `picture` to the system clipboard
+///
+/// on linux this returns once the serve helper has taken the selection,
+/// so a success message printed after this is true by the time the user
+/// can paste
 pub(crate) fn copy(picture: &Picture) -> Result<()> {
   #[cfg(target_os = "linux")]
   {
@@ -34,9 +37,11 @@ pub(crate) fn copy(picture: &Picture) -> Result<()> {
   }
 }
 
-/// clipboard-serve stdin payload: width and height as LE u32, then
-/// width*height*4 rgba bytes. private to the parent/helper pair. both
-/// ends are always the same binary
+/// writes the clipboard-serve stdin payload for `picture`
+///
+/// the payload is width and height as LE u32, then width*height*4 rgba
+/// bytes. private to the parent/helper pair. both ends are always the
+/// same binary
 #[cfg(target_os = "linux")]
 fn write_payload<W: std::io::Write>(writer: &mut W, picture: &Picture) -> Result<()> {
   writer.write_all(&picture.width.to_le_bytes())?;
@@ -66,11 +71,13 @@ fn read_payload<R: std::io::Read>(reader: &mut R) -> Result<Picture> {
   })
 }
 
-/// spawn the detached `yip clipboard-serve` helper and pipe `picture` to
-/// it, then block until the helper's readiness byte says the clipboard
-/// selection is being served. reporting success any earlier would lie:
-/// the helper PNG-encodes before it can take the selection, and for big
-/// captures that gap is long enough for the user to paste stale content
+/// spawns the clipboard-serve helper and waits until it serves
+///
+/// pipes `picture` to the detached `yip clipboard-serve` helper, then
+/// blocks until the helper's readiness byte says the clipboard selection
+/// is being served. reporting success any earlier would lie: the helper
+/// PNG-encodes before it can take the selection, and for big captures
+/// that gap is long enough for the user to paste stale content
 #[cfg(target_os = "linux")]
 fn spawn_server(picture: &Picture) -> Result<()> {
   use std::process::{Command, Stdio};
@@ -106,10 +113,12 @@ fn spawn_server(picture: &Picture) -> Result<()> {
   Ok(())
 }
 
-/// body of the hidden `yip clipboard-serve` subcommand: read the payload
-/// from stdin, PNG-encode it, take the clipboard selection, signal
-/// readiness on stdout, then serve paste requests until another process
-/// replaces the selection. same shape as wl-copy's default forked mode
+/// runs the hidden `yip clipboard-serve` subcommand
+///
+/// reads the payload from stdin, PNG-encodes it, takes the clipboard
+/// selection, signals readiness on stdout, then serves paste requests
+/// until another process replaces the selection. same shape as wl-copy's
+/// default forked mode
 #[cfg(target_os = "linux")]
 pub(crate) fn serve() -> Result<()> {
   use std::io::Write;
