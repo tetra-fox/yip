@@ -1,7 +1,9 @@
 //! what the layer-shell overlays need to know about the compositor
 //!
 //! the overlays are the picker and the recording chrome. both read it from the
-//! registry of the connection that creates their surfaces
+//! registry of the connection that creates their surfaces. the module also
+//! turns the overlays' wayland connection errors into ones that print each
+//! cause once
 
 use smithay_client_toolkit::reexports::calloop;
 use wayland_client::globals::{GlobalError, GlobalList};

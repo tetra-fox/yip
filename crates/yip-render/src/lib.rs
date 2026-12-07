@@ -12,7 +12,7 @@
 )]
 #![cfg_attr(
   target_os = "linux",
-  doc = "- [`overlay`]: what the layer-shell overlays need from the compositor"
+  doc = "- [`overlay`]: what the layer-shell overlays need from the compositor, and their wayland errors"
 )]
 
 #[cfg(target_os = "linux")]
