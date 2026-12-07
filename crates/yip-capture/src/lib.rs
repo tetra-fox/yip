@@ -85,7 +85,7 @@ impl OutputInfo {
   }
 }
 
-/// render `outputs` as a table to `writer`, for `yip --list-displays`.
+/// render `outputs` as a table to `writer`, for `yip displays`.
 /// columns: index, name, logical position, logical size, scale
 /// (physical/logical).
 ///
