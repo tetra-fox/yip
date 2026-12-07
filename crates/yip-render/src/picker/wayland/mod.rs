@@ -638,15 +638,15 @@ enum WaylandWarp {
 }
 
 impl OsCursorWarp for WaylandWarp {
-  fn warp_relative(&self, dx_logical: f64, dy_logical: f64) {
+  fn warp_relative(&self, dx: f64, dy: f64) {
     match self {
       Self::VirtualPointer(vp) => {
         // the time field is monotonic-ms per protocol, but sway/Hyprland
         // ignore it for relative motion, so 0 is fine
-        vp.motion(0, dx_logical, dy_logical);
+        vp.motion(0, dx, dy);
         vp.frame();
       }
-      Self::FakeInput(fi) => fi.pointer_motion(dx_logical, dy_logical),
+      Self::FakeInput(fi) => fi.pointer_motion(dx, dy),
     }
   }
 }

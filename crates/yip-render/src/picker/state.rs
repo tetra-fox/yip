@@ -58,10 +58,12 @@ impl Tween {
 /// `None` without one: cursor_vd still updates and the rect and magnifier
 /// respond, but the OS crosshair doesn't follow arrow keys
 pub(crate) trait OsCursorWarp {
-  /// moves the OS pointer by `(dx, dy)` in compositor logical pixels
+  /// moves the OS pointer by `(dx, dy)` in VD pixels
   ///
-  /// sub-pixel precision preserved
-  fn warp_relative(&self, dx_logical: f64, dy_logical: f64);
+  /// VD pixels are compositor logical pixels on wayland, which passes
+  /// fractions through as wl_fixed, and desktop pixels on Windows, which
+  /// rounds each delta to whole pixels
+  fn warp_relative(&self, dx: f64, dy: f64);
 }
 
 pub(crate) struct PickerState {

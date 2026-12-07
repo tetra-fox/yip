@@ -54,16 +54,16 @@ use yip_capture::{OutputCapture, ToplevelInfo};
 struct WindowsCursorWarp;
 
 impl OsCursorWarp for WindowsCursorWarp {
-  fn warp_relative(&self, dx_logical: f64, dy_logical: f64) {
-    // VD coords == physical desktop pixels on windows, so the logical
-    // delta is already a physical-pixel delta. SetCursorPos is absolute
+  fn warp_relative(&self, dx: f64, dy: f64) {
+    // VD coords == physical desktop pixels on windows, so the delta is
+    // already a physical-pixel delta. SetCursorPos is absolute
     // and, unlike a relative SendInput, bypasses pointer acceleration, so
     // the pointer lands exactly where the picker predicted cursor_vd
     let mut pt = POINT::default();
     // SAFETY: pt is a valid out-param
     if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-      let x = pt.x + dx_logical.round() as i32;
-      let y = pt.y + dy_logical.round() as i32;
+      let x = pt.x + dx.round() as i32;
+      let y = pt.y + dy.round() as i32;
       // SAFETY: no preconditions. a bad coord just clamps to the desktop
       if let Err(e) = unsafe { SetCursorPos(x, y) } {
         // the pointer stays put and the next real motion resyncs cursor_vd
