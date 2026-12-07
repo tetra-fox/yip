@@ -2,13 +2,13 @@
 # benchmark sweep for yip and the comparable wayland screenshot tools
 # (grim, wayshot). prints per-row wall-clock for every available tool,
 # plus an internal `[prof]` breakdown for yip when the binary has the
-# instrumentation compiled in (the `release-debug` profile -- see
-# build.rs). prints a markdown summary table at the end.
+# instrumentation compiled in (the `release-debug` profile, see
+# crates/yip/build.rs). prints a markdown summary table at the end
 #
 # defaults assume the project author's hardware: three horizontally
 # arranged dell p2415q at 3840x2160 each, scale 1.67. monitors lay out
 # logical x [-2304, 4608], so logical and physical-pixel coords differ
-# substantially -- override the rect env vars for your own layout.
+# substantially -- override the rect env vars for your own layout
 #
 # usage:
 #   nix develop --command bash bench.sh         # in-tree, with dev shell
@@ -42,7 +42,7 @@ DAEMON_LOG=/tmp/yip-bench-daemon.log
 WAYSHOT_HARNESS=/tmp/yip-bench-wayshot.sh
 
 if [[ ! -x $BIN ]]; then
-    echo "binary $BIN not built; run \`cargo build --profile release-debug\` first" >&2
+    echo "bench.sh: $BIN not built (just profile-build builds the default)" >&2
     exit 1
 fi
 
@@ -59,9 +59,9 @@ HAS_WAYSHOT=0
 # driver (it blocks on a wgpu device teardown that the driver fails to
 # wake). this harness launches wayshot, polls the output file size,
 # and kills wayshot once the file has been stable for ~15 ms. on
-# systems without the hang it's a no-op that adds ~15 ms of polling
-# at the tail; on nvidia it's what makes the number reflect wayshot's
-# actual capture+encode work rather than the hang
+# systems without the hang it adds ~15 ms of polling at the tail. on
+# nvidia it makes the number reflect wayshot's actual capture+encode
+# work rather than the hang
 cat > "$WAYSHOT_HARNESS" <<'EOF'
 #!/usr/bin/env bash
 out=$1; shift
@@ -89,7 +89,7 @@ EOF
 chmod +x "$WAYSHOT_HARNESS"
 
 # averages each numeric `key=val` pair on `[prof]` lines, ignoring
-# non-numeric values (e.g. `path=oneshot/stream`). prints fields in a
+# non-numeric values (e.g. `path=daemon`). prints fields in a
 # stable order so the output diffs cleanly between runs
 avg_prof() {
     local log=$1
