@@ -165,6 +165,14 @@ fn main() -> Result<()> {
   }
 }
 
+/// what the one-shot holds once the capture is done
+enum Finished {
+  /// the PNG sink already wrote the image
+  Encoded { width: u32, height: u32 },
+  /// rgba still to encode and hand to the clipboard
+  Buffered(yip_capture::Picture),
+}
+
 fn screenshot(mut cli: Cli) -> Result<()> {
   log::init(cli.verbose);
   // require an explicit destination. a pipe/redirect on stdout counts,
@@ -255,7 +263,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   // clipboard: mtpng encodes one tile-row strip at a time off the gpu,
   // skipping the full-rgba allocation. the clipboard needs raw rgba,
   // so -c takes the buffering sink and encodes afterward
-  let dims = match dest.as_ref() {
+  let finished = match dest.as_ref() {
     Some(dest) if !cli.clipboard => pipeline::produce(
       &cli,
       capturer.as_mut(),
@@ -266,7 +274,8 @@ fn screenshot(mut cli: Cli) -> Result<()> {
         dest,
         compression: cli.compression,
       },
-    )?,
+    )?
+    .map(|(width, height)| Finished::Encoded { width, height }),
     _ => pipeline::produce(
       &cli,
       capturer.as_mut(),
@@ -275,7 +284,18 @@ fn screenshot(mut cli: Cli) -> Result<()> {
       plan,
       pipeline::BufferSink,
     )?
-    .map(|picture| -> Result<(u32, u32)> {
+    .map(Finished::Buffered),
+  };
+  // picker cancellation: exit 1, matching the daemon path
+  let Some(finished) = finished else {
+    std::process::exit(1);
+  };
+  #[cfg(yip_prof)]
+  let t_capture = std::time::Instant::now();
+
+  let (width, height) = match finished {
+    Finished::Encoded { width, height } => (width, height),
+    Finished::Buffered(picture) => {
       write_outputs(
         &picture,
         dest.as_ref(),
@@ -285,16 +305,9 @@ fn screenshot(mut cli: Cli) -> Result<()> {
       if cli.clipboard {
         clipboard::copy(&picture)?;
       }
-      Ok((picture.width, picture.height))
-    })
-    .transpose()?,
+      (picture.width, picture.height)
+    }
   };
-  // picker cancellation: exit 1, matching the daemon path
-  let Some((width, height)) = dims else {
-    std::process::exit(1);
-  };
-  #[cfg(yip_prof)]
-  let t_capture = std::time::Instant::now();
   #[cfg(yip_prof)]
   {
     let t_end = std::time::Instant::now();
