@@ -120,12 +120,13 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
             update_uniforms_and_redraw(state);
             return PickerOutcome::Continue;
           }
-          // encoder minimum: treat a sub-16px-physical drag
-          // like a misclick, keeping the picker open
+          // encoder minimum: treat a drag below it like a misclick,
+          // keeping the picker open
           if let Some(c) = state.drag_clamp {
             let w = ((b.0 - a.0).abs() * c.rx).round();
             let h = ((b.1 - a.1).abs() * c.ry).round();
-            if w < 16.0 || h < 16.0 {
+            let min = f64::from(super::MIN_RECORD_SIDE_PX);
+            if w < min || h < min {
               state.drag_start = None;
               update_uniforms_and_redraw(state);
               return PickerOutcome::Continue;

@@ -13,6 +13,7 @@ use yip_capture::stream::WaylandCapturer;
 use yip_capture::stream::{Feed, OutputStream};
 use yip_capture::{Capturer, OutputCapture, OutputInfo, WindowHandle};
 use yip_render::gpu;
+use yip_render::picker::MIN_RECORD_SIDE_PX;
 
 use super::source::{FrameSource, PipewireFrameSource, WaylandFrameSource};
 use super::{RecCli, RecTarget, audio, encoder, session, ui};
@@ -122,7 +123,7 @@ fn region_error(r: &yip_capture::Region) -> String {
 }
 
 /// project the resolved area into the output's buffer pixels, forcing
-/// even dimensions (H.265 4:2:0) and the 16px encoder minimum. dims
+/// even dimensions (H.265 4:2:0) and the encoder minimum side. dims
 /// round down so the recording never includes pixels outside what was
 /// asked for. the logical case scales by buffer/logical; the physical
 /// case is already in pixel units and only needs re-basing onto this
@@ -165,8 +166,11 @@ fn area_crop(
   let y = fy.round() as u32;
   let w = (fw.floor() as u32).min(buf_w.saturating_sub(x)) & !1;
   let h = (fh.floor() as u32).min(buf_h.saturating_sub(y)) & !1;
-  if w < 16 || h < 16 {
-    bail!("region is {w}x{h} physical pixels; the encoder needs at least 16x16");
+  if w < MIN_RECORD_SIDE_PX || h < MIN_RECORD_SIDE_PX {
+    bail!(
+      "region is {w}x{h} physical pixels; the encoder needs at least \
+       {MIN_RECORD_SIDE_PX}x{MIN_RECORD_SIDE_PX}"
+    );
   }
   Ok(Some(Crop { x, y, w, h }))
 }

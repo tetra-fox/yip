@@ -30,6 +30,11 @@ pub(crate) mod wayland;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
+/// smallest recording width or height in physical pixels the encoder takes.
+/// lives here so the recording picker can turn a smaller drag down before
+/// the overlay closes
+pub const MIN_RECORD_SIDE_PX: u32 = 16;
+
 /// what the picker hands back to the pipeline on a successful selection.
 /// `stitch` is the assembled desktop capture; `corner_a`/`corner_b` are
 /// the selection rect in logical coords. with a `handle`, the pipeline
