@@ -127,7 +127,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   Ok(())
 }
 
-/// what one draw shows, sampled from the session's clocks
+/// what one draw shows: the session phase, its timers and the hover point
 struct Frame {
   phase: u8,
   countdown_left: Duration,
@@ -161,7 +161,7 @@ fn paint(c: &mut Canvas, spec: &UiSpec, geom: &Geom, frame: &Frame) -> Vec<Rect>
         damage.push(*r);
       }
       if let Some(panel) = &geom.panel {
-        // the antialiased corners blend, so they need clear pixels under them
+        // the antialiased edges blend, so they need clear pixels under them
         // or each in-place redraw darkens the fringe
         c.clear_under(panel.area());
         let corner = px(5.0);
@@ -241,7 +241,7 @@ fn paint(c: &mut Canvas, spec: &UiSpec, geom: &Geom, frame: &Frame) -> Vec<Rect>
     }
     UiMode::Fullscreen => {
       let ov = &geom.overlay;
-      // the antialiased corners blend, as on the panel
+      // the antialiased edges blend, as on the panel
       c.clear_under(ov.area());
       let corner = px(8.0);
       c.rounded_rect(ov.area(), corner, palette::PANEL_OUTLINE);
@@ -306,7 +306,7 @@ mod tests {
       ("region", spec(UiMode::Region { crop })),
       ("fullscreen", spec(UiMode::Fullscreen)),
     ] {
-      // 1.5x without a viewport, so the corners are fractional and blend
+      // 1.5x without a viewport, so the edges are fractional and blend
       let geom = build_geom(&spec, 0, (400, 300), false);
       let (w, h) = geom.buffer_size;
       let paint_n = |n: usize| {
