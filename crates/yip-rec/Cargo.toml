@@ -14,7 +14,8 @@ workspace = true
 yip-capture.workspace = true
 yip-render.workspace = true
 anyhow.workspace = true
-# EAGAIN for the encoder drain (all platforms) + poll on the panel's wayland fd
+# EAGAIN for the encoder drain (all platforms), and on linux the stop signals
+# and poll on the panel's wayland fd and dmabuf fences
 libc.workspace = true
 clap.workspace = true
 ffmpeg-the-third.workspace = true

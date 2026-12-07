@@ -15,7 +15,7 @@ yip-capture.workspace = true
 yip-render.workspace = true
 yip-rec = { workspace = true, optional = true }
 anyhow.workspace = true
-# the daemon's signal and syscall glue on unix
+# signal and syscall glue on unix, for the daemon and the clipboard-serve helper
 libc.workspace = true
 clap.workspace = true
 clap_complete.workspace = true

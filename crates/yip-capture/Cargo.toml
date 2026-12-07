@@ -43,8 +43,8 @@ windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
-    # DXGI desktop duplication + d3d11 readback for the screenshot path. draws
-    # no on-screen capture border, unlike Windows.Graphics.Capture
+    # DXGI desktop duplication + d3d11 readback, for screenshots and recording.
+    # draws no on-screen capture border, unlike Windows.Graphics.Capture
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
