@@ -20,10 +20,14 @@ lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
 
+windows_target := "--target x86_64-pc-windows-gnu --no-default-features --all-targets"
+
 # the windows port as it builds for windows, without recording: bindgen makes the ffmpeg bindings
-# from the linux headers, whose layouts don't match the windows target
+# from the linux headers, whose layouts don't match the windows target. the capture backends are
+# held to the lint set too, since the linux lint run never compiles them
 check-windows:
-    cargo check --workspace --exclude yip-rec --target x86_64-pc-windows-gnu --no-default-features --all-targets
+    cargo check --workspace --exclude yip-rec {{ windows_target }}
+    cargo clippy -p yip-capture {{ windows_target }} -- -D warnings
 
 # the gate for every push; ci.yml runs it
 ci: lint test check-windows
