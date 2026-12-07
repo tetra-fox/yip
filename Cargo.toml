@@ -16,7 +16,7 @@ clap_complete = "4"
 clap_complete_nushell = "4"
 # dynamically linked against the system ffmpeg, which carries the user's
 # vaapi drivers / nvenc support
-ffmpeg-the-third = { version = "5", optional = true }
+ffmpeg-the-third = { version = "6", optional = true }
 wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
