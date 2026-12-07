@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::cli::Cli;
 
 use super::transport;
-use super::{ClientMessage, read_response, write_msg};
+use super::{ClientMessage, read_response, write_request};
 
 /// try to dispatch through a running daemon. `Ok(Some(exit_code))` if the
 /// daemon handled it, `Ok(None)` if no daemon is reachable (caller falls
@@ -16,7 +16,7 @@ pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
     return Ok(None);
   };
 
-  write_msg(&mut stream, &ClientMessage::Screenshot(cli.clone()))?;
+  write_request(&mut stream, &ClientMessage::Screenshot(cli.clone()))?;
 
   // stream the response straight to stdout so the daemon's large PNG
   // payload (`-o -`) never sits in client memory
@@ -37,7 +37,7 @@ pub(crate) fn stop() -> Result<()> {
     eprintln!("{}: no daemon running", yip_capture::NAME);
     return Ok(());
   };
-  write_msg(&mut stream, &ClientMessage::Shutdown)?;
+  write_request(&mut stream, &ClientMessage::Shutdown)?;
   let stdout = std::io::stdout();
   let resp = read_response(&mut stream, &mut stdout.lock())?;
   if !resp.stderr.is_empty() {

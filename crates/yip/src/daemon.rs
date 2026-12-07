@@ -39,12 +39,27 @@ pub(crate) fn start(verbose: u8) -> Result<()> {
   }
 }
 
-/// what a client sends over the transport. a screenshot carries the parsed
-/// Cli; Shutdown asks the daemon to exit (`yip daemon stop`)
+/// what a client sends over the transport, after the [`VERSION`] header. a
+/// screenshot carries the parsed Cli. Shutdown asks the daemon to exit
+/// (`yip daemon stop`). variant order is wire format: Shutdown encodes as
+/// the single byte 1 in every version, so any build can stop any daemon
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) enum ClientMessage {
   Screenshot(Cli),
   Shutdown,
+}
+
+/// leads every request frame. postcard is positional, so a daemon from
+/// another release would misread a [`Cli`] whose fields changed, or fail
+/// to decode it at all. the daemon refuses any version but its own
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// what the daemon reads from a request frame
+#[derive(Debug)]
+pub(crate) enum Incoming {
+  Message(ClientMessage),
+  /// a client of another version sent a request this daemon won't decode
+  OtherVersion(String),
 }
 
 /// `stdout` is `Vec<u8>` so the daemon can ship raw PNG bytes back for a
@@ -66,7 +81,35 @@ impl Response {
   }
 }
 
-pub(crate) fn write_msg<W: Write, T: Serialize>(stream: &mut W, value: &T) -> Result<()> {
+/// send `msg` behind the [`VERSION`] header
+pub(crate) fn write_request<W: Write>(stream: &mut W, msg: &ClientMessage) -> Result<()> {
+  write_msg(stream, &(VERSION, msg))
+}
+
+/// read a frame from [`write_request`]. a Shutdown is accepted from any
+/// version, everything else only from this one
+pub(crate) fn read_request<R: Read>(stream: &mut R) -> Result<Incoming> {
+  let frame = read_frame(stream)?;
+  let (version, body): (&str, &[u8]) =
+    postcard::take_from_bytes(&frame).map_err(|e| anyhow!("decode version: {e}"))?;
+  let msg = postcard::from_bytes::<ClientMessage>(body);
+  if version != VERSION && !matches!(msg, Ok(ClientMessage::Shutdown)) {
+    return Ok(Incoming::OtherVersion(version.to_owned()));
+  }
+  msg
+    .map(Incoming::Message)
+    .map_err(|e| anyhow!("decode: {e}"))
+}
+
+/// the reply to a request from [`Incoming::OtherVersion`]
+pub(crate) fn other_version_message(client_version: &str) -> String {
+  format!(
+    "the running daemon is {NAME} {VERSION} and this client is {client_version}. \
+     restart it with `{NAME} daemon stop`, then `{NAME} daemon start`"
+  )
+}
+
+fn write_msg<W: Write, T: Serialize>(stream: &mut W, value: &T) -> Result<()> {
   let bytes = postcard::to_allocvec(value).map_err(|e| anyhow!("encode: {e}"))?;
   let len = u32::try_from(bytes.len()).context("message too large for u32 length prefix")?;
   stream.write_all(&len.to_le_bytes())?;
@@ -75,7 +118,7 @@ pub(crate) fn write_msg<W: Write, T: Serialize>(stream: &mut W, value: &T) -> Re
   Ok(())
 }
 
-pub(crate) fn read_msg<R: Read, T: for<'de> Deserialize<'de>>(stream: &mut R) -> Result<T> {
+fn read_frame<R: Read>(stream: &mut R) -> Result<Vec<u8>> {
   let mut len_buf = [0u8; 4];
   stream.read_exact(&mut len_buf)?;
   let len = u32::from_le_bytes(len_buf) as usize;
@@ -86,7 +129,7 @@ pub(crate) fn read_msg<R: Read, T: for<'de> Deserialize<'de>>(stream: &mut R) ->
   }
   let mut buf = vec![0u8; len];
   stream.read_exact(&mut buf)?;
-  postcard::from_bytes(&buf).map_err(|e| anyhow!("decode: {e}"))
+  Ok(buf)
 }
 
 /// streaming response wire format, used instead of `write_msg` to avoid
@@ -167,13 +210,18 @@ mod tests {
     cli
   }
 
+  fn read(buf: Vec<u8>) -> Incoming {
+    read_request(&mut Cursor::new(buf)).unwrap()
+  }
+
   #[test]
   fn write_then_read_screenshot_roundtrip() {
     let msg = ClientMessage::Screenshot(sample_cli());
     let mut buf = Vec::new();
-    write_msg(&mut buf, &msg).unwrap();
-    let mut cursor = Cursor::new(buf);
-    let decoded: ClientMessage = read_msg(&mut cursor).unwrap();
+    write_request(&mut buf, &msg).unwrap();
+    let Incoming::Message(decoded) = read(buf) else {
+      panic!("same-version request refused");
+    };
     // ClientMessage has no PartialEq. postcard is deterministic, so compare
     // re-encoded bytes
     let orig_bytes = postcard::to_allocvec(&msg).unwrap();
@@ -182,11 +230,32 @@ mod tests {
   }
 
   #[test]
-  fn write_then_read_shutdown_roundtrip() {
+  fn other_version_screenshot_is_refused() {
     let mut buf = Vec::new();
-    write_msg(&mut buf, &ClientMessage::Shutdown).unwrap();
-    let decoded: ClientMessage = read_msg(&mut Cursor::new(buf)).unwrap();
-    assert!(matches!(decoded, ClientMessage::Shutdown));
+    write_msg(
+      &mut buf,
+      &("0.0.0-other", ClientMessage::Screenshot(sample_cli())),
+    )
+    .unwrap();
+    assert!(matches!(read(buf), Incoming::OtherVersion(v) if v == "0.0.0-other"));
+  }
+
+  #[test]
+  fn other_version_garbage_is_refused_not_misread() {
+    // a Cli of another layout may not decode at all
+    let mut buf = Vec::new();
+    write_msg(&mut buf, &("0.0.0-other", 0u8, [0xffu8; 8])).unwrap();
+    assert!(matches!(read(buf), Incoming::OtherVersion(_)));
+  }
+
+  #[test]
+  fn shutdown_from_any_version_is_accepted() {
+    let mut buf = Vec::new();
+    write_msg(&mut buf, &("0.0.0-other", ClientMessage::Shutdown)).unwrap();
+    assert!(matches!(
+      read(buf),
+      Incoming::Message(ClientMessage::Shutdown)
+    ));
   }
 
   #[test]
@@ -214,13 +283,13 @@ mod tests {
   }
 
   #[test]
-  fn read_msg_rejects_oversized_length_prefix() {
+  fn read_request_rejects_oversized_length_prefix() {
     // a 300MB length prefix exceeds the 64KB cap and bails before
     // allocating
     let bad_len: u32 = 300 * 1024 * 1024;
     let buf = bad_len.to_le_bytes().to_vec();
     let mut cursor = Cursor::new(buf);
-    let err = read_msg::<_, ClientMessage>(&mut cursor).unwrap_err();
+    let err = read_request(&mut cursor).unwrap_err();
     assert!(err.to_string().contains("oversized"), "got: {err}");
   }
 }

@@ -186,15 +186,12 @@ pub(crate) struct Cli {
   /// with -v runs in-process even when a daemon is up, so its logs go to
   /// this process's stderr
   #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
-  #[serde(default)]
   pub verbose: u8,
 
   /// coordinate space the user asked for on the picker flag. populated
   /// by `plan::normalize` after outputs are known, so the picker tooltip
-  /// reports numbers in the user's chosen space. not a clap arg;
-  /// `#[serde(default)]` tolerates older daemon clients
+  /// reports numbers in the user's chosen space. not a clap arg
   #[arg(skip)]
-  #[serde(default)]
   pub picker_space: CoordinateSpace,
 }
 
