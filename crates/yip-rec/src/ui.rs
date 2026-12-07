@@ -969,7 +969,10 @@ fn redraw(state: &mut UiState, phase: u8) -> bool {
   state.drawn = (phase, step);
   tracing::trace!(phase, step, "chrome redraw");
   if let Err(e) = draw(state, phase) {
-    tracing::warn!("drawing chrome: {e:#}");
+    // a draw that fails fails every tick after it. the recording goes on
+    // without chrome, as when the compositor closes the surface
+    tracing::warn!("drawing chrome, recording on without it: {e:#}");
+    drop_surface(state);
   }
   true
 }
