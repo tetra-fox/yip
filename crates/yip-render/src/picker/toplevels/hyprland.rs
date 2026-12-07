@@ -31,12 +31,26 @@ struct HyprClient {
   focus_history_id: i64,
 }
 
+impl HyprClient {
+  fn vd_rect(&self) -> (f64, f64, f64, f64) {
+    (
+      self.at[0].into(),
+      self.at[1].into(),
+      self.size[0].into(),
+      self.size[1].into(),
+    )
+  }
+}
+
 struct HyprlandSource {
   socket_path: PathBuf,
 }
 
 impl HyprlandSource {
-  fn new(instance: &str) -> Result<Self> {
+  /// the socket of the hyprland instance this process runs under
+  fn from_env() -> Result<Self> {
+    let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+      .context("HYPRLAND_INSTANCE_SIGNATURE not set")?;
     let xrd = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR not set")?;
     let path = PathBuf::from(xrd)
       .join("hypr")
@@ -58,26 +72,24 @@ impl HyprlandSource {
     stream.read_to_end(&mut buf)?;
     Ok(buf)
   }
+
+  fn clients(&self) -> Result<Vec<HyprClient>> {
+    let raw = self.query("j/clients").context("hyprctl j/clients")?;
+    serde_json::from_slice(&raw).context("parse hyprland clients JSON")
+  }
 }
 
 impl WindowSource for HyprlandSource {
   fn list(self: Box<Self>) -> Result<Vec<WindowRect>> {
-    let raw = self.query("j/clients").context("hyprctl j/clients")?;
-    let clients: Vec<HyprClient> =
-      serde_json::from_slice(&raw).context("parse hyprland clients JSON")?;
-    let mut paired: Vec<(i64, WindowRect)> = clients
+    let mut paired: Vec<(i64, WindowRect)> = self
+      .clients()?
       .into_iter()
       .filter(|c| c.visible && c.mapped && !c.hidden && c.size[0] > 0 && c.size[1] > 0)
       .map(|c| {
         (
           c.focus_history_id,
           WindowRect {
-            vd_rect: (
-              c.at[0] as f64,
-              c.at[1] as f64,
-              c.size[0] as f64,
-              c.size[1] as f64,
-            ),
+            vd_rect: c.vd_rect(),
             app_id: c.class,
             title: c.title,
             handle: Some(WindowHandle::Hyprland {
@@ -100,21 +112,11 @@ impl WindowSource for HyprlandSource {
 /// no portable protocol reports toplevel geometry, so non-hyprland
 /// compositors keep a stationary panel
 pub fn client_rect(address: &str) -> Result<(f64, f64, f64, f64)> {
-  #[derive(Deserialize)]
-  struct Client {
-    address: String,
-    at: (f64, f64),
-    size: (f64, f64),
-  }
-  let instance =
-    std::env::var("HYPRLAND_INSTANCE_SIGNATURE").context("HYPRLAND_INSTANCE_SIGNATURE not set")?;
-  let src = HyprlandSource::new(&instance)?;
-  let raw = src.query("j/clients").context("hyprctl j/clients")?;
-  let clients: Vec<Client> = serde_json::from_slice(&raw).context("parse clients JSON")?;
-  clients
+  HyprlandSource::from_env()?
+    .clients()?
     .iter()
     .find(|c| c.address == address)
-    .map(|c| (c.at.0, c.at.1, c.size.0, c.size.1))
+    .map(HyprClient::vd_rect)
     .ok_or_else(|| anyhow::anyhow!("window {address} is gone"))
 }
 
@@ -127,17 +129,15 @@ pub fn cursor_pos() -> Result<(f64, f64)> {
     x: f64,
     y: f64,
   }
-  let instance =
-    std::env::var("HYPRLAND_INSTANCE_SIGNATURE").context("HYPRLAND_INSTANCE_SIGNATURE not set")?;
-  let src = HyprlandSource::new(&instance)?;
-  let raw = src.query("j/cursorpos").context("hyprctl j/cursorpos")?;
+  let raw = HyprlandSource::from_env()?
+    .query("j/cursorpos")
+    .context("hyprctl j/cursorpos")?;
   let pos: Pos = serde_json::from_slice(&raw).context("parse cursorpos JSON")?;
   Ok((pos.x, pos.y))
 }
 
 pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
-  let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-  HyprlandSource::new(&instance)
+  HyprlandSource::from_env()
     .ok()
     .map(|s| Box::new(s) as Box<dyn WindowSource>)
 }
