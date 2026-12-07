@@ -209,17 +209,7 @@ pub(crate) fn run(
   // moves into the closure so hyprland rects come back with their ext
   // identifiers bound
   let toplevels_handle = std::thread::spawn(move || {
-    let rects = crate::picker::toplevels::detect()
-      .and_then(|src| match src.list() {
-        Ok(t) => Some(t),
-        Err(e) => {
-          tracing::warn!("listing windows: {e:#}");
-          None
-        }
-      })
-      // no window source on this compositor: window mode falls back to
-      // per-monitor
-      .unwrap_or_default();
+    let rects = crate::picker::toplevels::list();
     crate::picker::toplevels::merge_identifiers(rects, capturer_toplevels)
   });
 

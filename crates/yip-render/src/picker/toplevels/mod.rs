@@ -45,9 +45,23 @@ pub(crate) struct WindowRect {
 /// source of the visible toplevels, topmost first
 ///
 /// backends return them in z-order. hit-tests pick the first match
-pub(crate) trait WindowSource {
+trait WindowSource {
   /// lists the windows once, at picker entry
   fn list(self: Box<Self>) -> Result<Vec<WindowRect>>;
+}
+
+/// lists the visible toplevels of the running compositor or host
+///
+/// empty when no backend matches or the listing fails, which leaves window
+/// mode on the per-monitor fallback. a failure is logged with its cause
+pub(crate) fn list() -> Vec<WindowRect> {
+  let Some(source) = detect() else {
+    return Vec::new();
+  };
+  source.list().unwrap_or_else(|e| {
+    tracing::warn!("listing windows: {e:#}");
+    Vec::new()
+  })
 }
 
 /// picks the window source for the running compositor or host
@@ -63,7 +77,7 @@ pub(crate) trait WindowSource {
     reason = "the linux backends can find no compositor"
   )
 )]
-pub(crate) fn detect() -> Option<Box<dyn WindowSource>> {
+fn detect() -> Option<Box<dyn WindowSource>> {
   #[cfg(target_os = "linux")]
   {
     hyprland::detect().or_else(kwin::detect)

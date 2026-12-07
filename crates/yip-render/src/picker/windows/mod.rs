@@ -175,13 +175,7 @@ pub(crate) fn run(
   };
   // enumerate toplevels for window mode. each rect carries its bounds so the
   // picker can highlight the hovered window and crop it from the desktop
-  let toplevels = match crate::picker::toplevels::detect() {
-    Some(src) => src.list().unwrap_or_else(|e| {
-      tracing::warn!("window enumeration failed: {e}");
-      Vec::new()
-    }),
-    None => Vec::new(),
-  };
+  let toplevels = crate::picker::toplevels::list();
   tracing::debug!(count = toplevels.len(), "enumerated toplevels");
   let mut picker = create_picker_state(
     captures,
