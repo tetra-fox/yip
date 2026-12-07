@@ -14,7 +14,7 @@
   patchelf,
 }: let
   # the binary runs off a normal distro, not the nix store, so its ELF
-  # interpreter is reset to the distro-standard loader for the arch.
+  # interpreter is reset to the distro-standard loader for the arch
   sysInterpreter =
     if stdenv.hostPlatform.isAarch64
     then "/lib/ld-linux-aarch64.so.1"
@@ -57,7 +57,7 @@ in
     ];
 
     # link ffmpeg statically (via ffmpeg-the-third/static) so the binary
-    # carries it instead of asking users to install one.
+    # carries it instead of asking users to install one
     buildFeatures = ["ffmpeg-static"];
     # the bin's features only exist on the yip package, not the workspace root
     cargoBuildFlags = ["-p" "yip"];
@@ -71,8 +71,8 @@ in
 
     # point the binary at the distro loader and drop the nix RUNPATH. ffmpeg
     # and x265 are static so they aren't NEEDED. the remaining NEEDED libs
-    # (glibc, libstdc++, pipewire, xkbcommon, gbm) resolve from the system on
-    # any modern wayland desktop. runs after postInstall's completion probe,
+    # (glibc, libstdc++, libgcc_s, pipewire, xkbcommon, gbm) resolve from the
+    # system on any modern wayland desktop. runs after postInstall's completion probe,
     # which still needs the un-patched binary to execute in the build sandbox
     postFixup = ''
       patchelf --set-interpreter ${sysInterpreter} --remove-rpath $out/bin/yip
