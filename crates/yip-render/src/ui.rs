@@ -694,20 +694,17 @@ mod tests {
   #[test]
   fn digits_share_one_width() {
     // the recording timer and the picker readout tick in place only while
-    // every figure has the same hinted advance. the sizes are the digit
-    // heights the tooltip, timer, countdown and overlay draw at, on 1x,
-    // 1.25x, 1.5x and 2x displays
-    for logical in [TOOLTIP_DIGIT, 14.0, 21.0, 56.0] {
-      for scale in [1.0, 1.25, 1.5, 2.0] {
-        let height = (logical * scale).round();
-        let w = buffer_text_width("0", height);
-        for d in '1'..='9' {
-          assert_eq!(
-            buffer_text_width(&d.to_string(), height),
-            w,
-            "digit {d} at {height} px"
-          );
-        }
+    // every figure has the same hinted advance. the sweep covers every digit
+    // height to 200 px in 1/8 px steps, past the largest the chrome draws
+    for eighths in 4 * 8..=200 * 8 {
+      let height = eighths as f32 / 8.0;
+      let w = buffer_text_width("0", height);
+      for d in '1'..='9' {
+        assert_eq!(
+          buffer_text_width(&d.to_string(), height),
+          w,
+          "digit {d} at {height} px"
+        );
       }
     }
   }
