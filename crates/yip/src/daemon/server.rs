@@ -170,8 +170,8 @@ extern "C" fn shutdown_signal_handler(_: libc::c_int) {
 /// install SIGINT/SIGTERM handlers routed through a self-pipe so the main
 /// loop wakes via a `Shutdown` message and `DaemonApp` drops in order.
 /// the default `Term` disposition would skip rust drops and run the gpu
-/// driver's atexit cleanup, which deadlocks on NVIDIA. see
-/// [[nvidia-prewarm-hang]]
+/// driver's atexit cleanup, which deadlocks on NVIDIA unless the wgpu
+/// device and instance were dropped first
 #[cfg(unix)]
 fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   use anyhow::anyhow;
@@ -231,7 +231,7 @@ static SHUTDOWN_TX: std::sync::Mutex<Option<Sender<DaemonMsg>>> = std::sync::Mut
 /// drops in order before exit; returning TRUE tells windows we handled it,
 /// so it doesn't terminate us mid-drop. the ordered drop keeps the gpu
 /// driver's atexit cleanup from running against a live device, which
-/// deadlocks on NVIDIA. see [[nvidia-prewarm-hang]]
+/// deadlocks on NVIDIA
 #[cfg(windows)]
 unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core::BOOL {
   if let Ok(guard) = SHUTDOWN_TX.lock()
@@ -328,8 +328,8 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
   // main loop: serialize all capture/wgpu work on this thread (socket
   // workers send requests via mpsc; the picker runs to completion before
   // the next request). Shutdown breaks out so `app` drops in order
-  // before exit, keeping the gpu driver's atexit cleanup from
-  // deadlocking. see [[nvidia-prewarm-hang]]
+  // before exit. NVIDIA's driver atexit cleanup deadlocks unless the wgpu
+  // device and instance drop first
   while let Ok(msg) = rx.recv() {
     match msg {
       DaemonMsg::Request { req, respond } => {

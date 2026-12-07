@@ -230,7 +230,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   // connect) and drop the handle on the fast path: the prewarm thread
   // initializes the gpu driver, and on NVIDIA the driver's process-exit
   // cleanup blocks waiting for an in-flight init thread to finish,
-  // hanging the process indefinitely. see [[nvidia-prewarm-hang]]
+  // hanging the process indefinitely
   let prewarm = plan
     .needs_wgpu()
     .then(|| yip_render::gpu::start_prewarm(plan.needs_picker()));
