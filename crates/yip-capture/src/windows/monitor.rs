@@ -12,7 +12,7 @@
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
   DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC,
-  HMONITOR, MONITORINFOEXW,
+  HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::core::{BOOL, PCWSTR};
@@ -90,11 +90,11 @@ unsafe extern "system" fn monitor_enum_proc(
 
   let mut mi = MONITORINFOEXW::default();
   mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-  // SAFETY: hmon is the live handle the enum passed in, and mi is a
-  // MONITORINFOEXW with cbSize set to its full size. GetMonitorInfoW fills
-  // the trailing szDevice when cbSize covers the EXW struct, though the api
-  // types the out-param as the base MONITORINFO
-  let got = unsafe { GetMonitorInfoW(hmon, std::ptr::from_mut(&mut mi.monitorInfo)) };
+  // SAFETY: hmon is the live handle the enum passed in. the pointer covers
+  // the whole MONITORINFOEXW and cbSize says so, so GetMonitorInfoW may fill
+  // the trailing szDevice even though the api types the out-param as the
+  // base MONITORINFO
+  let got = unsafe { GetMonitorInfoW(hmon, std::ptr::from_mut(&mut mi).cast::<MONITORINFO>()) };
   if !got.as_bool() {
     // skip this monitor, keep enumerating the rest
     return BOOL(1);
