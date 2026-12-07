@@ -133,10 +133,10 @@ impl DuplicationStream {
   /// waits up to `deadline` for the next present and converts it to rgba
   ///
   /// returns true on a new frame, and false if the deadline passed without
-  /// one, including while the output can't be duplicated (secure desktop,
-  /// another duplication holding it). the capture producer calls this in a
-  /// loop, so it returns on the first real present rather than draining every
-  /// queued frame to the deadline. a display mode change to another size is
+  /// one, including while the output can't be duplicated (secure desktop, or
+  /// four other processes already duplicating). the capture producer calls
+  /// this in a loop, so it returns on the first real present rather than
+  /// draining every queued frame to the deadline. a display mode change to another size is
   /// an error, since the encoder can't follow it
   pub fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
     loop {
@@ -209,7 +209,7 @@ impl DuplicationStream {
   /// duplicates the output again after an access loss
   ///
   /// `None` while the secure desktop (UAC prompt, ctrl+alt+del, lock screen)
-  /// or another duplication holds it
+  /// is up, or while four other processes already duplicate outputs
   fn duplicate(&mut self) -> Result<Option<IDXGIOutputDuplication>> {
     // SAFETY: output and device are live
     match unsafe { self.output.DuplicateOutput(&self.device) } {
