@@ -307,7 +307,7 @@ pub(crate) fn listen() -> Result<Listener> {
   })
 }
 
-/// no-op: a named pipe has no filesystem entry to remove
+/// does nothing, since a named pipe has no filesystem entry to remove
 pub(crate) const fn cleanup() {}
 
 /// returns a human-readable endpoint for log lines
