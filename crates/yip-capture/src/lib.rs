@@ -43,8 +43,9 @@ pub mod kwin {
   pub use crate::wayland::kwin::{field, session_bus_with};
 }
 
-/// the program's name, for anything named after it at runtime: the daemon
-/// socket, memfds, the pipeline cache dir
+/// the program's name, for anything named after it at runtime
+///
+/// that covers the daemon socket, memfds and the pipeline cache dir
 pub const NAME: &str = "yip";
 
 /// a captured image, tightly packed RGBA8
@@ -251,20 +252,23 @@ pub struct ToplevelInfo {
 /// a handle reaches only the protocol it belongs to
 #[derive(Clone, Debug)]
 pub enum WindowHandle {
-  /// a hyprctl client. `address` is hyprctl's hex `address` field (e.g.
-  /// `"0x55cba2a0c0a0"`), which `hyprland-toplevel-export-v1` takes
-  /// directly. `identifier` is the ext-foreign-toplevel-list-v1 identifier,
-  /// set only when the picker paired this window 1-to-1 by `(app_id,
-  /// title)`. stills fall back to it when the hyprland protocol is missing,
-  /// and recording needs it for the ext toplevel stream
+  /// a hyprctl client, by its hex address
+  ///
+  /// `address` is hyprctl's hex `address` field (e.g. `"0x55cba2a0c0a0"`),
+  /// which `hyprland-toplevel-export-v1` takes directly. `identifier` is the
+  /// ext-foreign-toplevel-list-v1 identifier, set only when the picker paired
+  /// this window 1-to-1 by `(app_id, title)`. stills fall back to it when the
+  /// hyprland protocol is missing, and recording needs it for the ext
+  /// toplevel stream
   #[cfg(target_os = "linux")]
   Hyprland {
     address: String,
     identifier: Option<String>,
   },
-  /// a KWin window by its internal uuid, braced (`{...}`) as KWin sends
-  /// it. the key KWin's window management, ScreenShot2 and screencast
-  /// interfaces share
+  /// a KWin window by its braced internal uuid
+  ///
+  /// KWin sends it braced (`{...}`). it's the key KWin's window management,
+  /// ScreenShot2 and screencast interfaces share
   #[cfg(target_os = "linux")]
   Kwin { uuid: String },
   /// a win32 HWND as an isize address, grabbed with PrintWindow
