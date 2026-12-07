@@ -96,13 +96,13 @@ impl Allocator {
   /// the dev_t, since linux's dev_t encoding isn't a simple shift
   pub(crate) fn from_dev_t(dev: u64) -> Result<Self> {
     let path = render_node_for_dev(dev)
-      .with_context(|| format!("no /dev/dri node matches dev_t {dev:#x}"))?;
+      .with_context(|| format!("finding the DRM node for dev_t {dev:#x}"))?;
     let file = std::fs::OpenOptions::new()
       .read(true)
       .write(true)
       .open(&path)
       .with_context(|| format!("opening DRM node {}", path.display()))?;
-    let gbm = GbmDevice::new(file).context("gbm::Device::new failed")?;
+    let gbm = GbmDevice::new(file).context("creating gbm device")?;
     Ok(Self { gbm })
   }
 
@@ -164,12 +164,7 @@ impl Allocator {
       Ok(bo) => return Ok(bo),
       Err(e) => e,
     };
-    Err(last_err).with_context(|| {
-      format!(
-        "gbm could not allocate {width}x{height} {format:?} with any of {} modifiers",
-        modifiers.len()
-      )
-    })
+    Err(last_err).with_context(|| format!("trying {} modifiers", modifiers.len()))
   }
 }
 
@@ -210,7 +205,7 @@ fn formats_for(fourcc: u32) -> Result<(wgpu::TextureFormat, vk::Format)> {
       wgpu::TextureFormat::Rgba8UnormSrgb,
       vk::Format::R8G8B8A8_SRGB,
     ),
-    other => bail!("dmabuf path only supports 8888 RGBA-style formats; got {other:?}"),
+    other => bail!("unsupported dmabuf format {other:?}: only 8888 RGBA-style formats import"),
   })
 }
 
@@ -373,7 +368,7 @@ pub fn import_to_wgpu(
   // SAFETY: `as_hal` requires the caller not to break wgpu's encapsulation
   // around the hal device. the guard only lives for the import call below
   let hal_dev = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
-    .context("wgpu device is not vulkan-backed; dmabuf import requires the vulkan backend")?;
+    .context("wgpu device is not vulkan-backed: dmabuf import needs vulkan")?;
   // SAFETY: `fd` is a valid dmabuf matching `hal_desc`, and `modifier` /
   // `stride` / `offset` describe its actual layout (all from the gbm
   // allocation the compositor wrote into). fd ownership transfers to
