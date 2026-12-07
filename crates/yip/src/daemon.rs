@@ -1,8 +1,10 @@
-//! ipc daemon. the server holds a long-lived capture backend and warmed
-//! wgpu state across invocations. the client forwards a parsed [`Cli`]
-//! over a [`transport`] stream and prints the daemon's stdout/stderr
-//! verbatim. `yip daemon start` launches it, `yip daemon stop` tells it to
-//! exit. clients fall back to in-process when no daemon is reachable
+//! ipc daemon that keeps the capture backend and gpu warm
+//!
+//! the server holds a long-lived capture backend and warmed wgpu state
+//! across invocations. the client forwards a parsed [`Cli`] over a
+//! [`transport`] stream and prints the daemon's stdout/stderr verbatim.
+//! `yip daemon start` launches it, `yip daemon stop` tells it to exit.
+//! clients fall back to in-process when no daemon is reachable
 
 use std::io::{Read, Write};
 
@@ -20,9 +22,11 @@ pub(crate) mod client;
 pub(crate) mod server;
 pub(crate) mod transport;
 
-/// `yip daemon start`: on windows, launch the server as a hidden background
-/// process and return (symmetric with `stop`). on unix, run it in the
-/// foreground the way an init system or `&` expects
+/// starts the daemon server (`yip daemon start`)
+///
+/// on windows, launches the server as a hidden background process and
+/// returns (symmetric with `stop`). on unix, runs it in the foreground the
+/// way an init system or `&` expects
 pub(crate) fn start(verbose: u8) -> Result<()> {
   #[cfg(windows)]
   {
@@ -41,11 +45,12 @@ pub(crate) fn start(verbose: u8) -> Result<()> {
   }
 }
 
-/// what a client sends over the transport, after the [`VERSION`] and
-/// [`LAYOUT`] header. a screenshot carries the parsed Cli. Shutdown asks
-/// the daemon to exit (`yip daemon stop`). variant order is wire format:
-/// Shutdown encodes as the single byte 1 in every build, so any build can
-/// stop any daemon
+/// request a client sends after the [`VERSION`] and [`LAYOUT`] header
+///
+/// it goes over the transport. a screenshot carries the parsed Cli.
+/// Shutdown asks the daemon to exit (`yip daemon stop`). variant order is
+/// wire format: Shutdown encodes as the single byte 1 in every build, so
+/// any build can stop any daemon
 #[derive(Serialize, Deserialize, Schema, Debug)]
 pub(crate) enum ClientMessage {
   Screenshot(Cli),
@@ -55,22 +60,26 @@ pub(crate) enum ClientMessage {
 /// leads every request frame, so the refusal can name the client's release
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// follows [`VERSION`] in every request frame. a hash of
-/// [`ClientMessage`]'s schema, so it changes whenever its encoding does,
-/// including between two builds of the same release. postcard is
-/// positional, so the daemon refuses any layout but its own rather than
-/// misread a [`Cli`] whose fields changed
+/// hash of [`ClientMessage`]'s schema, sent after [`VERSION`]
+///
+/// it follows [`VERSION`] in every request frame and changes whenever the
+/// schema's encoding does, including between two builds of the same
+/// release. postcard is positional, so the daemon refuses any layout but
+/// its own rather than misread a [`Cli`] whose fields changed
 const LAYOUT: [u8; 8] = Key::for_path::<ClientMessage>(NAME).to_bytes();
 
 /// what the daemon reads from a request frame
 #[derive(Debug)]
 pub(crate) enum Incoming {
   Message(ClientMessage),
-  /// a client of another build sent a request this daemon won't decode.
-  /// carries the client's version
+  /// request from a client of another build, with its version
+  ///
+  /// this daemon won't decode it
   OtherBuild(String),
 }
 
+/// daemon reply: exit code, stderr text and raw stdout bytes
+///
 /// `stdout` is `Vec<u8>` so the daemon can ship raw PNG bytes back for a
 /// pipe. summary text and errors stay in `stderr` as UTF-8
 #[derive(Serialize, Deserialize, Debug)]
@@ -90,14 +99,18 @@ impl Response {
   }
 }
 
-/// send `msg` behind the [`VERSION`] and [`LAYOUT`] header. the header's
-/// shape is fixed across builds so every build can read another's
+/// writes `msg` behind the [`VERSION`] and [`LAYOUT`] header
+///
+/// the header's shape is fixed across builds so every build can read
+/// another's
 pub(crate) fn write_request<W: Write>(stream: &mut W, msg: &ClientMessage) -> Result<()> {
   write_msg(stream, &(VERSION, LAYOUT, msg))
 }
 
-/// read a frame from [`write_request`]. a Shutdown is accepted from any
-/// build, everything else only from one with this [`LAYOUT`]
+/// reads a request frame written by [`write_request`]
+///
+/// a Shutdown is accepted from any build, everything else only from one
+/// with this [`LAYOUT`]
 pub(crate) fn read_request<R: Read>(stream: &mut R) -> Result<Incoming> {
   let frame = read_frame(stream)?;
   let ((version, layout), body): ((&str, [u8; 8]), &[u8]) =
@@ -140,9 +153,11 @@ fn read_frame<R: Read>(stream: &mut R) -> Result<Vec<u8>> {
   Ok(buf)
 }
 
-/// streaming response wire format, used instead of `write_msg` to avoid
-/// two intermediate copies of the stdout PNG payload (postcard buffer +
-/// decoded `Response.stdout` on the client). layout:
+/// writes a [`Response`] in the streaming wire format
+///
+/// used instead of `write_msg` to avoid two intermediate copies of the
+/// stdout PNG payload (postcard buffer + decoded `Response.stdout` on the
+/// client). layout:
 ///
 /// ```text
 ///   i32 exit_code
@@ -162,10 +177,11 @@ pub(crate) fn write_response<W: Write>(stream: &mut W, resp: &Response) -> Resul
   Ok(())
 }
 
-/// streaming reader pair to [`write_response`]. reads the meta into a
-/// [`Response`] then streams the raw stdout bytes straight to `stdout_w`
-/// (typically a locked stdout) without buffering the full PNG payload.
-/// returns the metadata-only Response (empty `stdout`)
+/// reads a [`write_response`] frame, streaming stdout to `stdout_w`
+///
+/// reads the meta into a [`Response`] then streams the raw stdout bytes
+/// straight to `stdout_w` (typically a locked stdout) without buffering the
+/// full PNG payload. returns the metadata-only Response (empty `stdout`)
 pub(crate) fn read_response<R: Read, W: Write>(
   stream: &mut R,
   stdout_w: &mut W,
