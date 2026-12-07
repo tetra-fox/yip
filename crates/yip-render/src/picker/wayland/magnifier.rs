@@ -1,5 +1,10 @@
 //! live magnifier pixels, region captures over wlr-screencopy
 
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+use smithay_client_toolkit::reexports::calloop::LoopHandle;
+use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, protocol::wl_shm};
 use wayland_protocols_wlr::screencopy::v1::client::{
@@ -31,11 +36,30 @@ pub(super) struct MagCapture {
   y_invert: bool,
 }
 
+/// period of the magnifier's poll timer
+const POLL_INTERVAL: Duration = Duration::from_millis(150);
+
+/// starts the timer that keeps the magnifier tracking changing content
+///
+/// frame callbacks give paint-speed updates only when the compositor fires
+/// them for our surface, and small damage elsewhere on the output may not
+/// wake us. unchanged captures are skipped by a byte compare, so an idle
+/// poll costs one small region copy
+pub(super) fn start_poll_timer(handle: &LoopHandle<'static, AppState>) -> Result<()> {
+  handle
+    .insert_source(Timer::from_duration(POLL_INTERVAL), |_, (), state| {
+      request_mag_capture(state);
+      TimeoutAction::ToDuration(POLL_INTERVAL)
+    })
+    .map_err(|e| anyhow!("inserting magnifier timer into calloop: {e}"))?;
+  Ok(())
+}
+
 /// requests the next magnifier region capture
 ///
 /// does nothing while one is in flight, the magnifier is hidden or it is
 /// off on the cursor's output. runs after every dispatch batch, on each
-/// frame callback and on the 150 ms timer. the Ready and Failed handlers
+/// frame callback and on the poll timer. the Ready and Failed handlers
 /// clear the in-flight slot and arm a frame callback for the next capture,
 /// so captures pace themselves at about the compositor's rate. a capture
 /// that can never succeed turns the magnifier off instead
@@ -57,7 +81,7 @@ pub(super) fn request_mag_capture(state: &mut AppState) {
   };
   if state
     .mag_last
-    .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(15))
+    .is_some_and(|t| t.elapsed() < Duration::from_millis(15))
   {
     return;
   }
@@ -134,7 +158,7 @@ fn finish_mag_capture(state: &mut AppState) {
   };
   state.mag_last = Some(std::time::Instant::now());
   cap.frame.destroy();
-  // the next capture waits for the compositor's next paint. the 150 ms
+  // the next capture waits for the compositor's next paint. the poll
   // timer covers paints that fire no frame callback
   arm_mag_frame(state, cap.window_idx);
   let (Some((w, h, stride, format)), Some(buffer), Some(pool), Some(picker)) = (
