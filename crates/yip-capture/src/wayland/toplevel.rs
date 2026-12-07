@@ -58,8 +58,7 @@ impl Bindings {
 impl WaylandCapturer {
   /// captures a window via the ext toplevel source, dmabuf first
   ///
-  /// captures against `ext-foreign-toplevel-image-capture-source-manager-v1`,
-  /// dmabuf first, then a fresh shm session like the output path
+  /// falls back to a fresh shm session like the output path
   pub(super) fn capture_ext_toplevel(
     &mut self,
     identifier: &str,

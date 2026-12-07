@@ -42,8 +42,7 @@ impl Bindings {
 
   /// runs the capture and decode loop on opened sessions
   ///
-  /// takes a list of already-opened sessions, shared by the per-output and
-  /// per-toplevel paths
+  /// shared by the output and window paths
   ///
   /// teardown runs on every exit path: the daemon keeps this connection
   /// alive and session ids (wl_output global_names) repeat request to

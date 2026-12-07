@@ -3,8 +3,8 @@
 //! each handler folds one protocol's events into the matching `State` field
 //! (capture-session progress, hyprland frame state, KWin screencast
 //! replies). the capture drivers and recording feeds read those
-//! fields between blocking dispatches. the registry, output layout and
-//! toplevel list go through sctk's handlers
+//! fields between blocking dispatches. the registry, output layout,
+//! toplevel list and wl_shm go through sctk's handlers
 
 use smithay_client_toolkit::foreign_toplevel_list::{
   ForeignToplevelList, ForeignToplevelListHandler,

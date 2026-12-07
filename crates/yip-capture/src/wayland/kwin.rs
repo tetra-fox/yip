@@ -178,8 +178,8 @@ pub fn session_bus_with(service: &str) -> Result<Connection> {
 
 /// wraps a D-Bus error, hinting at older Plasma's allowlist
 ///
-/// adds a hint to the error older Plasma releases send to every caller that
-/// isn't allowlisted
+/// the hint goes on the error older Plasma sends every caller that isn't
+/// allowlisted
 fn call_error(e: zbus::Error) -> anyhow::Error {
   if let zbus::Error::MethodError(error_name, ..) = &e
     && error_name.as_str() == NOT_AUTHORIZED

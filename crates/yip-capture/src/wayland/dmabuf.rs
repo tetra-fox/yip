@@ -39,11 +39,9 @@ pub(crate) struct DmabufCapture {
 impl Bindings {
   /// captures already-opened sessions into fresh dmabufs
   ///
-  /// runs the negotiation, allocation and capture loop against a list of
-  /// already-opened sessions, each into a freshly-allocated dmabuf.
-  /// all-or-nothing: if any session lacks dmabuf or any gbm allocation
-  /// fails, returns `Ok(None)` so the caller falls back to shm.
-  /// protocol/dispatch errors propagate as `Err`
+  /// all-or-nothing: returns `Ok(None)` in any case the module doc lists, so
+  /// the caller falls back to shm. protocol and dispatch errors propagate as
+  /// `Err`
   ///
   /// `driver_modifiers` queries the driver's supported modifiers for a
   /// fourcc, passed in as a closure so the capture trait stays decoupled

@@ -90,9 +90,7 @@ pub enum WaitOutcome {
   Resized,
 }
 
-/// a live recording feed of one output or window
-///
-/// by whichever route the compositor offers
+/// a live recording feed of one output or window, by either route
 // one value per recording, moved a few times before it settles, so the
 // size gap costs nothing worth a box
 #[allow(clippy::large_enum_variant)]
@@ -133,8 +131,6 @@ impl WaylandCapturer {
   }
 
   /// opens a recording feed on the window `handle` names
-  ///
-  /// by the route its compositor keys that handle to
   pub fn open_window_feed<'a>(
     &'a mut self,
     handle: &WindowHandle,
@@ -292,8 +288,7 @@ impl WaylandCapturer {
 
   /// resolves the buffer layout once session `id` finishes negotiating
   ///
-  /// waits for session `id` to finish its constraint batch, then resolves
-  /// the buffer layout the same way the one-shot dmabuf path does, minus its
+  /// resolves it the way the one-shot dmabuf path does, minus that path's
   /// multi-output and shm-fallback shapes
   fn negotiate(&mut self, id: u32, modifier_query: ModifierQuery<'_>) -> Result<Layout> {
     while {

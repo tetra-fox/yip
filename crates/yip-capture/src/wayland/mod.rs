@@ -139,11 +139,15 @@ impl ExtCapture {
   }
 }
 
-/// event-queue state. module-private, outside callers use [`WaylandCapturer`]
+/// event-queue state
+///
+/// module-private, outside callers use [`WaylandCapturer`]
 pub(super) struct State {
   pub(super) sessions: HashMap<u32, SessionState>,
   pub(super) shm: Shm,
-  /// the live global list. its handler binds hot-plugged outputs
+  /// the live global list
+  ///
+  /// its handler binds hot-plugged outputs
   registry: RegistryState,
   outputs: OutputState,
   /// mapped toplevels from ext-foreign-toplevel-list-v1
