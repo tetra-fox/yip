@@ -9,8 +9,10 @@ use yip_capture::{CoordinateSpace, DisplaySelector, OutputInfo, Region};
 use yip_render::output::{Destination, STDOUT_SENTINEL};
 use yip_render::png::Compression;
 
-/// figlet rendered on the tty `--version` path. no trailing newline so
-/// the version number can be appended to the last line at print time
+/// figlet banner for the tty `--version` path
+///
+/// no trailing newline so the version number can be appended to the last
+/// line at print time
 const FIGLET: &str = concat!(
   r"   __  __(_)___",
   "\n",
@@ -33,10 +35,12 @@ const TAGLINES: &[&str] = &[
   "yeah its peam",
 ];
 
-/// `yip version` and `yip --version`. tty: figlet with the version number
-/// on the last line and a random italic tagline below. non-tty: the bare
-/// `<name> <version>` for piped/scripted callers. TopCli declares the
-/// flag itself instead of clap's built-in one for this layout
+/// prints the `yip version` and `yip --version` output
+///
+/// tty: figlet with the version number on the last line and a random
+/// italic tagline below. non-tty: the bare `<name> <version>` for
+/// piped/scripted callers. TopCli declares the flag itself instead of
+/// clap's built-in one for this layout
 pub(crate) fn print_version() {
   let stdout = std::io::stdout();
   if !std::io::IsTerminal::is_terminal(&stdout) {
@@ -55,9 +59,11 @@ pub(crate) fn print_version() {
   );
 }
 
-/// the screenshot flag set. flattened into the top-level parser in
-/// main.rs next to the subcommands. deriving Parser (not just Args)
-/// keeps `Cli::for_test` and the daemon IPC round-trip self-contained
+/// the screenshot flag set
+///
+/// flattened into the top-level parser in main.rs next to the
+/// subcommands. deriving Parser (not just Args) keeps `Cli::for_test` and
+/// the daemon IPC round-trip self-contained
 #[derive(Parser, Debug, Clone, Serialize, Deserialize, Schema)]
 pub(crate) struct Cli {
   /// capture an explicit region in logical (slurp) coords: "x,y wxh"
@@ -183,15 +189,19 @@ pub(crate) struct Cli {
   #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
   pub verbose: u8,
 
-  /// coordinate space the user asked for on the picker flag. populated
-  /// by `plan::normalize` after outputs are known, so the picker tooltip
-  /// reports numbers in the user's chosen space. not a clap arg
+  /// coordinate space the picker flag asked for
+  ///
+  /// populated by `plan::normalize` after outputs are known, so the
+  /// picker tooltip reports numbers in the user's chosen space. not a
+  /// clap arg
   #[arg(skip)]
   pub picker_space: CoordinateSpace,
 }
 
-/// `yip daemon <action>`: start/stop the server, or (windows) manage the
-/// logon autostart. bare `yip daemon` prints the action list
+/// arguments of `yip daemon <action>`
+///
+/// start/stop the server, or (windows) manage the logon autostart. bare
+/// `yip daemon` prints the action list
 #[cfg(any(unix, windows))]
 #[derive(Parser, Debug)]
 #[command(arg_required_else_help = true)]
@@ -236,8 +246,10 @@ pub(crate) enum DaemonAction {
   Uninstall,
 }
 
-/// shell completion targets for `yip completions`. mirrors
-/// `clap_complete::Shell` plus Nushell, which lives in its own crate
+/// shell completion targets for `yip completions`
+///
+/// mirrors `clap_complete::Shell` plus Nushell, which lives in its own
+/// crate
 #[derive(Copy, Clone, Debug, clap::ValueEnum)]
 pub(crate) enum CompletionShell {
   Bash,
@@ -249,7 +261,8 @@ pub(crate) enum CompletionShell {
 }
 
 impl Cli {
-  /// resolve the flags into the effective output destination:
+  /// resolves the flags into the output destination
+  ///
   /// - `yip`             -> stdout (default, pipes-friendly)
   /// - `yip -o -`        -> stdout (explicit)
   /// - `yip -o foo.png`  -> file
@@ -265,8 +278,9 @@ impl Cli {
     }
   }
 
-  /// the output path as a real filesystem destination, or `None` if the
-  /// user picked stdout / clipboard-only
+  /// returns the output path when it names a real file
+  ///
+  /// `None` if the user picked stdout / clipboard-only
   pub(crate) fn output_file_path(&self) -> Option<&Path> {
     self
       .output
@@ -274,17 +288,20 @@ impl Cli {
       .filter(|p| p.as_os_str() != STDOUT_SENTINEL)
   }
 
-  /// true when any interactive picker flag was passed (`-i`, `-I`,
-  /// or `-D`). the planner dispatches on this
+  /// reports whether `-i`, `-I` or `-D` was passed
+  ///
+  /// the planner dispatches on this
   pub(crate) const fn is_interactive(&self) -> bool {
     self.interactive_logical || self.interactive_physical || self.interactive_display
   }
 
-  /// resolve `cli.display` (selector form) against the backend's
+  /// resolves `-d` to an index into the backend's outputs
+  ///
+  /// resolves `cli.display` (selector form) against the backend's
   /// `ready_outputs()` list, returning the 0-based index downstream
-  /// pipeline code wants. errors when the user named an unknown
-  /// display or passed an out-of-range index. `Ok(None)` for "no -d
-  /// flag, capture all displays stitched"
+  /// pipeline code wants. errors when the user named an unknown display
+  /// or passed an out-of-range index. `Ok(None)` for "no -d flag, capture
+  /// all displays stitched"
   pub(crate) fn display_index(&self, outputs: &[OutputInfo]) -> Result<Option<usize>> {
     self
       .display
@@ -293,7 +310,8 @@ impl Cli {
       .transpose()
   }
 
-  /// baseline Cli for unit tests: whatever a bare invocation parses to.
+  /// builds the Cli a bare invocation parses to, for tests
+  ///
   /// goes through clap so fixtures pick up new fields and their real
   /// defaults without repeating the field list
   #[cfg(test)]
