@@ -1,4 +1,6 @@
-//! backend-agnostic toplevel enumeration. no portable wayland protocol
+//! toplevel enumeration, one module per compositor or host
+//!
+//! this module is the backend-agnostic side. no portable wayland protocol
 //! gives window bounds, so each compositor or host gets its own sibling
 //! module here. [`detect`] picks the first that matches
 
@@ -19,9 +21,10 @@ mod windows;
 pub(crate) struct WindowRect {
   /// `(x, y, width, height)`. width/height > 0
   pub vd_rect: (f64, f64, f64, f64),
-  /// Wayland app_id / X11 WM_CLASS / Win32 window class. with `title`,
-  /// the key [`merge_identifiers`] pairs a hyprland rect with a wayland
-  /// toplevel on
+  /// Wayland app_id, X11 WM_CLASS or Win32 window class
+  ///
+  /// with `title`, the key [`merge_identifiers`] pairs a hyprland rect with
+  /// a wayland toplevel on
   #[cfg_attr(
     not(target_os = "linux"),
     expect(dead_code, reason = "only linux code reads it")
@@ -32,8 +35,9 @@ pub(crate) struct WindowRect {
     expect(dead_code, reason = "only linux code reads it")
   )]
   pub title: String,
-  /// what the picker hands to `capture_toplevel` when this rect is
-  /// clicked. a hyprland handle's ext identifier starts `None` and
+  /// handle the picker passes to `capture_toplevel` when the rect is clicked
+  ///
+  /// a hyprland handle's ext identifier starts `None` and
   /// [`merge_identifiers`] fills it when the match is 1-to-1
   pub handle: Option<WindowHandle>,
 }
@@ -45,8 +49,9 @@ impl WindowRect {
   }
 }
 
-/// backends return visible toplevels in z-order, topmost first. hit-tests
-/// pick the first match
+/// source of the visible toplevels, topmost first
+///
+/// backends return them in z-order. hit-tests pick the first match
 pub(crate) trait WindowSource {
   /// lists the windows once, at picker entry
   fn list(self: Box<Self>) -> Result<Vec<WindowRect>>;
@@ -145,8 +150,10 @@ pub(crate) fn merge_identifiers(
   rects
 }
 
-/// pairs each unmatched hyprland rect with the one unconsumed toplevel
-/// sharing its key, when both sides have exactly one candidate
+/// pairs each unmatched hyprland rect with its one matching toplevel
+///
+/// the match is the one unconsumed toplevel sharing its key, made only when
+/// both sides have exactly one candidate
 ///
 /// only hyprland handles take part, since only they have a slot for the
 /// ext identifier

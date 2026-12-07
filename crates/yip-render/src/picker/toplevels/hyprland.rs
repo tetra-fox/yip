@@ -1,6 +1,7 @@
-//! Hyprland IPC backend for toplevel enumeration. talks to
-//! `$XDG_RUNTIME_DIR/hypr/$INSTANCE/.socket.sock` (the socket `hyprctl`
-//! uses) and parses `j/clients` JSON
+//! Hyprland IPC backend for toplevel enumeration
+//!
+//! talks to `$XDG_RUNTIME_DIR/hypr/$INSTANCE/.socket.sock` (the socket
+//! `hyprctl` uses) and parses `j/clients` JSON
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -13,10 +14,12 @@ use serde::Deserialize;
 use super::{WindowRect, WindowSource};
 use yip_capture::WindowHandle;
 
-/// subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
-/// logical pixels (our VD coords). `focusHistoryID` 0 is the focused window.
-/// `address` is Hyprland's per-window pointer-as-hex-string, fed to
-/// `hyprland-toplevel-export-v1` for unambiguous capture
+/// fields read from one `hyprctl j/clients` entry
+///
+/// `at`/`size` are in compositor logical pixels (the VD coords).
+/// `focusHistoryID` 0 is the focused window. `address` is Hyprland's
+/// per-window pointer-as-hex-string, fed to `hyprland-toplevel-export-v1`
+/// for unambiguous capture
 #[derive(Deserialize)]
 struct HyprClient {
   address: String,

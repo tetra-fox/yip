@@ -1,7 +1,8 @@
-//! KWin backend for toplevel enumeration. reads every window's frame
-//! geometry, state and desktop/activity membership from
-//! `org_kde_plasma_window_management`, then orders them with its
-//! `get_stacking_order` snapshot
+//! KWin backend for toplevel enumeration
+//!
+//! reads every window's frame geometry, state and desktop/activity
+//! membership from `org_kde_plasma_window_management`, then orders them
+//! with its `get_stacking_order` snapshot
 
 use anyhow::{Context, Result};
 use wayland_client::{
@@ -118,8 +119,9 @@ impl WindowSource for KwinSource {
   }
 }
 
-/// kactivitymanagerd's current activity id, the format KWin uses in
-/// `activity_entered`
+/// returns kactivitymanagerd's current activity id
+///
+/// in the format KWin uses in `activity_entered`
 fn current_activity() -> Result<String> {
   const SERVICE: &str = "org.kde.ActivityManager";
   let conn = yip_capture::kwin::session_bus_with(SERVICE)?;
@@ -171,10 +173,12 @@ struct State {
   stacking_done: bool,
 }
 
-/// drop what the user can't see or click right now and order the rest
-/// topmost first. `stacking` is bottom first. `activity` is the current
-/// activity, `Some` whenever any window lists activities. a window that
-/// lists no activities is on all of them
+/// drops hidden windows and orders the rest topmost first
+///
+/// hidden means the user can't see or click it right now. `stacking` is
+/// bottom first. `activity` is the current activity, `Some` whenever any
+/// window lists activities. a window that lists no activities is on all of
+/// them
 // TODO: also drop windows flagged exclude_from_capture (window management
 // v20) once wayland-protocols-plasma ships plasma-wayland-protocols with it
 fn visible_topmost_first(
