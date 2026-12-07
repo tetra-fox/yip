@@ -9,7 +9,8 @@
 //! - `dispatch.rs`: the protocol `Dispatch` event handlers
 //! - `toplevel.rs` / `hyprland.rs`: per-window capture (ext-portable and
 //!   hyprland-native respectively)
-//! - `shm.rs` / `dmabuf.rs`: the two ext-image-copy-capture output paths
+//! - `shm.rs` / `dmabuf.rs`: the two ext-image-copy-capture buffer paths,
+//!   serving both output and window sessions
 //! - `kwin.rs`: output and window stills over KWin's ScreenShot2 D-Bus
 //!   interface, for KWin without ext-image-copy-capture
 //! - `stream.rs` / `screencast.rs`: recording feeds, an ext-image-copy-capture

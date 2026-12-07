@@ -45,9 +45,9 @@ impl Bindings {
   /// shared by the output and window paths
   ///
   /// teardown runs on every exit path: the daemon keeps this connection
-  /// alive and session ids (wl_output global_names) repeat request to
-  /// request, so a leaked session proxy from a failed capture would keep
-  /// delivering events keyed by the same id and corrupt the next request
+  /// alive and session ids repeat request to request, so a leaked session
+  /// proxy from a failed capture would keep delivering events keyed by the
+  /// same id and corrupt the next request
   pub(super) fn drive_shm_capture(
     &self,
     sessions: Vec<CaptureSession>,
@@ -152,7 +152,7 @@ impl Bindings {
 
     // pre-check failures serially so we can bail with the right session
     // id, then decode in parallel on rayon's pool. per_capture is built
-    // in `outputs` order, so the slice index is the output index
+    // in `sessions` order, so results come back in the caller's order
     let transforms: Vec<BufferTransform> = per_capture
       .iter()
       .map(|p| {
