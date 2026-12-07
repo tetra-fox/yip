@@ -1,8 +1,10 @@
-debug/
-target/
-**/*.rs.bk
-*.pdb
+/target/
 
-.direnv
+# nix
+result
+result-*
 
+.direnv/
+
+# samply's output, see `just profile`
 profile.json.gz
