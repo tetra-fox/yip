@@ -118,7 +118,7 @@ pub(crate) struct PickerState {
   /// buffer
   staging_pool: std::sync::Arc<crate::gpu::StagingBufferPool>,
   pub(super) drag_start: Option<(f64, f64)>,
-  /// cursor in VD coords. `None` until the first CursorMoved
+  /// cursor in VD coords. `None` until the first `PointerMoved`
   pub(super) cursor_vd: Option<(f64, f64)>,
   pub(super) modifiers: Modifiers,
   /// topmost-first. empty -> window-mode falls back to per-monitor
@@ -277,10 +277,11 @@ impl PickerState {
     })
   }
 
-  /// in window-mode, the rect to highlight: the topmost toplevel
-  /// containing the cursor, falling back to the monitor under the cursor
-  /// when no toplevel matches. `None` if the cursor is outside every
-  /// monitor (possible under a hot-plug race)
+  /// in window mode, the rect to highlight
+  ///
+  /// the topmost toplevel containing the cursor, falling back to the monitor
+  /// under the cursor. `None` when the cursor is in no monitor, as after a
+  /// nudge into a gap of a non-rectangular layout
   pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
     if let Some(w) = self.toplevel_at(cursor) {
       return Some(w.vd_rect);

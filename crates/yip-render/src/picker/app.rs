@@ -8,10 +8,11 @@ use super::render::{
 };
 use crate::stitch::{ensure_alloc_fits, intended_output};
 
-/// wl_fixed_t precision (24.8) -> ~1/256 logical pixel. rounding nudge
-/// deltas to this grain makes the predicted `cursor_vd` match the
-/// compositor's Motion echo bit-for-bit, so PointerMoved's equality
-/// dedupe swallows the echo
+/// wl_fixed_t (24.8) step, 1/256 logical pixel
+///
+/// nudge deltas snapped to it land the predicted `cursor_vd` exactly where
+/// the compositor's Motion echo lands, so PointerMoved's equality dedupe
+/// drops the echo
 const WL_FIXED_GRAIN: f64 = 1.0 / 256.0;
 
 /// drag distance below this many logical pixels from the press position
@@ -609,10 +610,9 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
         PickerKey::ArrowLeft => (-1.0, 0.0),
         _ => (1.0, 0.0),
       };
-      // shift bumps step from 1 to 10. shift is also the square-shape
-      // modifier in selection_corners; both compose. step is in
-      // physical pixels (the magnifier and PNG's units), so a press
-      // moves exactly 1 source pixel regardless of scale
+      // shift bumps the step from 1 to 10 and also squares the drag in
+      // selection_corners. the step is in physical pixels of the monitor under
+      // the cursor, so a press moves about one source pixel at any scale
       let step_physical = if state.modifiers.shift { 10.0 } else { 1.0 };
       nudge(state, (dir.0 * step_physical, dir.1 * step_physical));
       PickerOutcome::Continue
@@ -620,20 +620,16 @@ fn handle_key(state: &mut PickerState, key: PickerKey) -> PickerOutcome {
   }
 }
 
-/// move the picker cursor by `delta_physical` physical pixels (clamped to
-/// monitor bounds), predictively updating `cursor_vd` and warping the OS
-/// pointer in lock-step. on HiDPI the logical step is fractional
-/// (1/scale per physical px); wlr-virtual-pointer carries that as wl_fixed
-/// (24.8), and snapping to WL_FIXED_GRAIN makes the compositor's Motion
-/// echo land at the predicted cursor_vd so PointerMoved dedups it
+/// moves the picker cursor by `delta_physical` physical pixels
+///
+/// clamped to the desktop bounds, updating `cursor_vd` ahead of the OS
+/// pointer warp. the logical step snaps to `WL_FIXED_GRAIN`
 fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
   let Some(cursor) = state.cursor_vd else {
     return;
   };
-  // physical -> logical using the scale of the monitor under the cursor
-  // (falls back to the global max scale if the cursor is between
-  // monitors mid-nudge). round to the wl_fixed grain so the predicted
-  // cursor_vd matches the compositor's post-warp position bit-for-bit
+  // physical -> logical at the scale of the monitor under the cursor, or the
+  // global max scale when the nudged cursor sits between monitors
   let scale = state.placement_at(cursor).map_or_else(
     || OutputCapture::global_scale(&state.placements),
     |p| p.physical_per_logical().0,
