@@ -1,6 +1,6 @@
 //! backend-agnostic toplevel enumeration. no portable wayland protocol
 //! gives window bounds, so each compositor or host gets its own sibling
-//! module here. [`detect`] is the fan-out
+//! module here. [`detect`] picks the first that matches
 
 use anyhow::Result;
 
@@ -47,15 +47,16 @@ impl WindowRect {
 /// backends return visible toplevels in z-order, topmost first; hit-tests
 /// pick the first match
 pub(crate) trait WindowSource {
-  /// called once at picker entry; the picker freezes the UI under a
-  /// screenshot, so re-querying mid-session is pointless
+  /// lists the windows once, at picker entry
   fn list(self: Box<Self>) -> Result<Vec<WindowRect>>;
 }
 
-/// `None` when no compositor backend matches the env, leaving window-mode
-/// on the per-monitor fallback. each linux backend's `detect()` sniffs its
-/// own env var or socket. win32 always has a source, and other platforms
-/// have no backend
+/// picks the window source for the running compositor or host
+///
+/// `None` when no backend matches, leaving window mode on the per-monitor
+/// fallback. hyprland is found by its instance env var, KWin by its
+/// `org_kde_plasma_window_management` global. win32 always has a source,
+/// and other platforms have no backend
 #[cfg_attr(
   target_os = "windows",
   expect(
