@@ -187,8 +187,8 @@ pub fn run(mut rec: RecCli) -> Result<()> {
     && !ext.eq_ignore_ascii_case("mp4")
   {
     anyhow::bail!(
-      "yip records H.265 MP4 (.{ext} would lie about its contents). \
-             to remux afterwards: `ffmpeg -i demo.mp4 -c copy demo.{ext}`"
+      "unsupported output extension .{ext}: recordings are H.265 MP4. \
+       remux afterwards with `ffmpeg -i out.mp4 -c copy out.{ext}`"
     );
   }
   tracing::debug!(target = ?rec.target(), output = %rec.output.display(), fps = rec.fps, "rec request");
