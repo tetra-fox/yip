@@ -228,14 +228,7 @@ impl OutputCapture {
   pub fn info_global_scale(infos: &[OutputInfo]) -> Option<f64> {
     let mut max: Option<f64> = None;
     for i in infos {
-      if i.physical_width == 0
-        || i.physical_height == 0
-        || i.logical_width <= 0
-        || i.logical_height <= 0
-      {
-        return None;
-      }
-      let s = i.physical_width as f64 / i.logical_width as f64;
+      let s = i.scale()?;
       max = Some(max.map_or(s, |m| m.max(s)));
     }
     Some(max.unwrap_or(1.0))
@@ -297,6 +290,20 @@ pub struct OutputInfo {
 }
 
 impl OutputInfo {
+  /// returns the horizontal physical/logical ratio
+  ///
+  /// `None` without a current mode or a positive logical size
+  pub fn scale(&self) -> Option<f64> {
+    if self.physical_width == 0
+      || self.physical_height == 0
+      || self.logical_width <= 0
+      || self.logical_height <= 0
+    {
+      return None;
+    }
+    Some(f64::from(self.physical_width) / f64::from(self.logical_width))
+  }
+
   /// returns `(x, y, w, h)` in the physical max-scale space
   ///
   /// `scale` is the desktop's global physical/logical ratio. the physical
@@ -328,7 +335,7 @@ impl OutputInfo {
 /// writes `outputs` to `writer` as a table, one row per output
 ///
 /// columns: index, name, logical position, logical size, scale
-/// (physical/logical)
+/// (physical/logical, `?` without a mode)
 ///
 /// `aligned` pads each column to its widest cell for a terminal. otherwise
 /// cells are tab-separated for pipes
@@ -342,17 +349,12 @@ pub fn write_display_list<W: std::io::Write>(
     .iter()
     .enumerate()
     .map(|(i, o)| {
-      let scale = if o.logical_width > 0 {
-        (o.physical_width as f64) / (o.logical_width as f64)
-      } else {
-        1.0
-      };
       [
         i.to_string(),
         o.name.as_deref().unwrap_or("?").to_string(),
         format!("{},{}", o.logical_x, o.logical_y),
         format!("{}x{}", o.logical_width, o.logical_height),
-        format!("{scale:.3}"),
+        o.scale().map_or_else(|| "?".to_string(), |s| format!("{s:.3}")),
       ]
     })
     .collect();
@@ -539,6 +541,15 @@ mod tests {
              0      DP-1      0,0       2304x1296  1.667\n\
              1      HDMI-A-3  2304,0    2304x1296  1.667\n"
     );
+  }
+
+  #[test]
+  fn display_list_scale_unknown_without_mode() {
+    let outputs = vec![out("DP-1", 0, 0, 2560, 1440, 0, 0)];
+    let mut buf = Vec::new();
+    write_display_list(&mut buf, &outputs, false).unwrap();
+    let s = String::from_utf8(buf).unwrap();
+    assert_eq!(s.lines().nth(1), Some("0\tDP-1\t0,0\t2560x1440\t?"));
   }
 
   #[test]
