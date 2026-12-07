@@ -7,11 +7,9 @@ use clap::{Parser, Subcommand};
 
 mod cli;
 mod clipboard;
-// unix socket + signal shutdown on unix; named pipe + console-ctrl shutdown
-// on windows
 #[cfg(any(unix, windows))]
 mod daemon;
-// global hotkeys are registered by the daemon; the module has a backend only
+// global hotkeys are registered by the daemon. the module has a backend only
 // where the OS allows a client to grab keys (windows), none on wayland. the
 // bindings are read only by a backend, so they go unread where there is none
 #[cfg(any(unix, windows))]
@@ -208,7 +206,7 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
        or pipe stdout (`{NAME} > shot.png`)"
     );
   }
-  // screenshots are PNG, full stop; other formats are a pipe away
+  // screenshots are PNG, full stop. other formats are a pipe away
   // (`yip -o - | magick - shot.avif`). error on extensions that would
   // silently get PNG bytes under a lying name
   if let Some(p) = cli.output_file_path()
@@ -264,18 +262,13 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
   // dispatch
   let plan = plan::plan(&cli, &outputs)?;
 
-  // start wgpu prewarm only when the plan needs the stitch pipeline
-  // (everything except the single-output shm fast path).
-  //
-  // don't kick prewarm off earlier (parallel with the capture-backend
-  // connect) and drop the handle on the fast path: the prewarm thread
-  // initializes the gpu driver, and on NVIDIA the driver's process-exit
-  // cleanup blocks waiting for an in-flight init thread to finish,
-  // hanging the process indefinitely
+  // prewarm starts after planning, and only when the plan needs wgpu. a
+  // prewarm thread still initializing the driver at exit hangs the process
+  // on NVIDIA
   let prewarm = plan
     .needs_wgpu()
     .then(|| yip_render::gpu::start_prewarm(plan.needs_picker()));
-  // prewarm runs on its own thread; overlap the capture with it. no-op on
+  // prewarm runs on its own thread, so overlap the capture with it. no-op on
   // wayland (its capture needs the warmed gpu), a background DDA grab on windows
   if prewarm.is_some() {
     capturer.start_background_capture(&outputs, cli.include_cursor);

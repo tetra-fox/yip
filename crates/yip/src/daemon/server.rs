@@ -22,7 +22,7 @@ enum DaemonMsg {
     respond: SyncSender<Response>,
   },
   /// a request fired by a global hotkey. no client is waiting, so the
-  /// response is dropped; the clipboard/file side effects happen inside
+  /// response is dropped. the clipboard and file side effects happen inside
   /// `handle_request`
   Fire(Cli),
   /// SIGINT / SIGTERM caught by the forwarder thread. breaks the main
@@ -116,15 +116,12 @@ fn write_picture(
   }
 }
 
-/// raise the malloc->mmap cutoff so the daemon's repeating ~96 MB output
-/// buffer recycles through the sbrk heap. without this, glibc's default
-/// mmap threshold munmaps each freed output Vec and mmaps the next,
-/// costing ~80 ms per bare full-desktop request (measured 2026-07-02,
-/// 171 -> 88 ms). raising M_TRIM_THRESHOLD
-/// too keeps glibc from returning the pages to the OS between requests.
-/// the daemon's one-big-buffer alloc/free shape doesn't fragment under
-/// the tuned thresholds. musl exposes `mallopt` as a no-op, so this is
-/// safe to call unconditionally on linux
+/// raise glibc's mmap and trim thresholds so the daemon's repeating ~96 MB
+/// output buffer is reused from the heap and stays mapped between requests.
+/// otherwise each request munmaps and re-mmaps it, about 80 ms per bare
+/// full-desktop request. one big alloc and free per request doesn't
+/// fragment under these thresholds. musl's mallopt is a no-op, so this is
+/// safe on any linux libc
 #[cfg(target_os = "linux")]
 fn tune_allocator_for_repeating_large_buffers() {
   const M_TRIM_THRESHOLD: libc::c_int = -1;
@@ -152,15 +149,15 @@ static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
 /// async-signal-safe handler: writes one byte to the self-pipe. the
 /// forwarder thread reads it and posts `Shutdown`. sending on the channel
-/// here would not be safe (mpsc locks); `write(2)` is async-signal-safe
+/// here would not be safe (mpsc locks). `write(2)` is async-signal-safe
 #[cfg(unix)]
 extern "C" fn shutdown_signal_handler(_: libc::c_int) {
   let fd = SIGNAL_WRITE_FD.load(Ordering::Acquire);
   if fd >= 0 {
     let byte: u8 = b's';
-    // SAFETY: write to a valid open fd; one-byte writes to a pipe
-    // are atomic; errors (EINTR, EPIPE) are ignored on purpose --
-    // the worst case is the daemon ignores the signal
+    // SAFETY: write to a valid open fd. one-byte pipe writes are atomic.
+    // errors (EINTR, EPIPE) are ignored on purpose, the worst case is the
+    // daemon ignores the signal
     unsafe {
       libc::write(fd, std::ptr::from_ref(&byte).cast::<libc::c_void>(), 1);
     }
@@ -198,7 +195,7 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   thread::spawn(move || {
     let mut buf = [0u8; 8];
     loop {
-      // SAFETY: read from a valid open fd; buf is valid for writes
+      // SAFETY: read from a valid open fd. buf is valid for writes
       let n = unsafe { libc::read(read_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
       if n > 0 {
         // one Shutdown is enough, the main loop breaks on the first. a
@@ -227,7 +224,7 @@ static SHUTDOWN_TX: std::sync::Mutex<Option<Sender<DaemonMsg>>> = std::sync::Mut
 /// console control handler for Ctrl-C / console-close. runs on a
 /// windows-injected thread (not a signal context), so it can send on the
 /// mpsc directly. posts `Shutdown` so the main loop breaks and `DaemonApp`
-/// drops in order before exit; returning TRUE tells windows we handled it,
+/// drops in order before exit. returning TRUE tells windows we handled it,
 /// so it doesn't terminate us mid-drop. the ordered drop keeps the gpu
 /// driver's atexit cleanup from running against a live device, which
 /// deadlocks on NVIDIA
@@ -242,8 +239,8 @@ unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core
   windows::core::BOOL(1)
 }
 
-// returns Result to match the unix version's signature at the shared `?`
-// call site, even though registering the handler is now best-effort
+// returns Result to match the unix version at the shared `?` call site.
+// registering the handler is best-effort
 #[cfg(windows)]
 #[allow(clippy::unnecessary_wraps)]
 fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
@@ -252,7 +249,7 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   // best-effort: the handler only enables graceful Ctrl-C shutdown, which a
   // console-less daemon (the hidden autostart) can't receive anyway. serving
   // captures doesn't depend on it, so a failure warns rather than aborts
-  // SAFETY: console_ctrl_handler is a valid extern "system" fn; it only
+  // SAFETY: console_ctrl_handler is a valid extern "system" fn. it only
   // sends on an mpsc, safe from the handler thread
   if let Err(e) = unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), true) } {
     tracing::warn!("console ctrl handler not installed: {e}");
@@ -315,10 +312,9 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
     }
   });
 
-  // run the two slow startups in parallel: wgpu prewarm and the wayland
-  // capture-backend connect. the first request waits on the slower one,
-  // not the sum. the daemon serves any request, so build the picker
-  // pipeline up front
+  // run the two slow startups in parallel: wgpu prewarm and the capture
+  // backend connect. the first request waits on the slower one. the daemon
+  // serves any request, so build the picker pipeline up front
   let prewarm_h = start_prewarm(true);
 
   // the capture backend re-reads its output list per request, so
@@ -328,11 +324,9 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
 
   let mut app = DaemonApp { capturer, warmed };
 
-  // main loop: serialize all capture/wgpu work on this thread (socket
-  // workers send requests via mpsc; the picker runs to completion before
-  // the next request). Shutdown breaks out so `app` drops in order
-  // before exit. NVIDIA's driver atexit cleanup deadlocks unless the wgpu
-  // device and instance drop first
+  // serialize all capture and wgpu work on this thread. socket workers
+  // send requests via mpsc, and the picker runs to completion before the
+  // next request
   while let Ok(msg) = rx.recv() {
     match msg {
       DaemonMsg::Request { cli, respond } => {

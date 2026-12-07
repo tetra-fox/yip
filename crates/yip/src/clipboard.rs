@@ -35,7 +35,7 @@ pub(crate) fn copy(picture: &Picture) -> Result<()> {
 }
 
 /// clipboard-serve stdin payload: width and height as LE u32, then
-/// width*height*4 rgba bytes. private to the parent/helper pair; both
+/// width*height*4 rgba bytes. private to the parent/helper pair. both
 /// ends are always the same binary
 #[cfg(target_os = "linux")]
 fn write_payload<W: std::io::Write>(writer: &mut W, picture: &Picture) -> Result<()> {
@@ -81,7 +81,7 @@ fn spawn_server(picture: &Picture) -> Result<()> {
     .arg("clipboard-serve")
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
-    // the helper outlives this process; there is nowhere for its
+    // the helper outlives this process. there is nowhere for its
     // diagnostics to go once the launching terminal is gone
     .stderr(Stdio::null())
     .spawn()
@@ -90,7 +90,7 @@ fn spawn_server(picture: &Picture) -> Result<()> {
   write_payload(&mut stdin, picture).context("handing image to clipboard-serve")?;
   drop(stdin);
   // EOF instead of the byte means the helper died before taking the
-  // selection (no data-control protocol, encode failure); surface that
+  // selection (no data-control protocol, encode failure). surface that
   // instead of printing a summary that claims the copy happened
   let mut ready = [0u8; 1];
   std::io::Read::read_exact(child.stdout.as_mut().expect("stdout was piped"), &mut ready)
@@ -136,9 +136,9 @@ pub(crate) fn serve() -> Result<()> {
       MimeType::Specific(String::from("image/png")),
     )
     .context("preparing the clipboard copy")?;
-  // the selection request is queued; serve()'s first dispatch flushes
-  // it. signaling here leaves the same hair-width handoff wl-copy's
-  // fork does, after the expensive part (the encode) is already done
+  // the selection request is queued and serve()'s first dispatch sends
+  // it. signaling before that leaves the same short gap wl-copy's fork
+  // does, after the encode is already done
   let mut stdout = std::io::stdout();
   stdout.write_all(b"r")?;
   stdout.flush()?;

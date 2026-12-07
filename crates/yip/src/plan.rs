@@ -2,7 +2,7 @@
 //! output list into a [`CapturePlan`], the single description of which
 //! capture path a request takes. pure (no I/O, no wgpu, no compositor),
 //! so the routing decision is unit-testable and lives in exactly one
-//! place. [`crate::pipeline`] walks the plan to drive the backend; the
+//! place. [`crate::pipeline`] walks the plan to drive the backend. the
 //! one-shot in [`crate::main`] reads [`CapturePlan::needs_wgpu`] to decide
 //! whether to spawn the gpu prewarm thread, so the prewarm-skip and the
 //! capture routing can't drift
@@ -20,12 +20,12 @@ use yip_capture::{OutputCapture, OutputInfo};
 use yip_render::picker::InitialMode;
 
 /// the capture path a request resolves to, chosen from the cli flags and
-/// the live output set. one variant per distinct pipeline; the orchestrator
+/// the live output set. one variant per distinct pipeline. the orchestrator
 /// in [`crate::pipeline`] matches on this and nothing else routes
 #[derive(Debug)]
 pub(crate) enum CapturePlan {
   /// servable from one output without wgpu. `crop` `None` means the whole
-  /// output frame is the answer; `Some` shm-captures the output then
+  /// output frame is the answer. `Some` shm-captures the output then
   /// memcpys the sub-rect (cheaper than spinning up wgpu just to crop).
   /// fires for `-d N`, bare-on-single-monitor, and `-r`/`-R` rects that
   /// equal or sit inside one output without crossing a seam
@@ -37,7 +37,7 @@ pub(crate) enum CapturePlan {
   /// explicit `-r`/`-R` region that crosses a monitor seam (or whose
   /// scale couldn't be derived pre-capture). `capture_set` is the outputs
   /// to capture (filtered to those the region intersects when scale is
-  /// known, else all of them); `region` is in physical max-scale coords;
+  /// known, else all of them). `region` is in physical max-scale coords.
   /// `scale` is the physical/logical ratio for the post-capture rect
   /// conversion. `None` scale means "derive it from the captures"
   RegionStitch {
@@ -53,7 +53,7 @@ pub(crate) enum CapturePlan {
 impl CapturePlan {
   /// true when the plan needs the wgpu stitch pipeline (everything except
   /// the single-output shm fast path). the one-shot uses this to gate the
-  /// prewarm thread; gating on the plan rather than re-deriving the
+  /// prewarm thread. gating on the plan rather than re-deriving the
   /// condition keeps the prewarm-skip in sync with the actual routing.
   ///
   /// SingleOutput returns false so the one-shot skips the prewarm and
@@ -120,7 +120,7 @@ pub(crate) fn plan(cli: &Cli, outputs: &[OutputInfo]) -> Result<CapturePlan> {
   if outputs.is_empty() {
     bail!("no displays available");
   }
-  // picker mode always goes through wgpu; it captures everything and runs
+  // picker mode always goes through wgpu. it captures everything and runs
   // the overlay regardless of monitor count
   if cli.is_interactive() {
     let initial_mode = if cli.interactive_display {
@@ -146,14 +146,12 @@ pub(crate) fn plan(cli: &Cli, outputs: &[OutputInfo]) -> Result<CapturePlan> {
 /// - `-r`/`-R` rectangles that exactly equal one output's max-scale bounds
 /// - `-r`/`-R` rectangles fully contained within one output
 ///
-/// the `Cropped` case applies when the region doesn't cross a monitor seam:
-/// shm-capture one output then memcpy the sub-rect. `Ok(None)` falls
-/// through to the stitch paths. assumes the caller already ruled out picker
-/// mode (the only `-d`-incompatible interactive case is forbidden at the
-/// cli layer, so `-d` and a region never coexist here)
+/// a region inside one output without crossing a seam gives `SingleOutput`
+/// with a crop: shm-capture the output, then memcpy the sub-rect.
+/// `Ok(None)` falls through to the stitch paths. assumes the caller already
+/// ruled out picker mode. clap rejects -d with a region, so the two never
+/// coexist here
 fn single_output(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<CapturePlan>> {
-  // -d carries an index or name; the resolver errors on an unknown name
-  // or out-of-range index
   if let Some(idx) = cli.display_index(outputs)? {
     return Ok(Some(CapturePlan::SingleOutput { idx, crop: None }));
   }
@@ -211,7 +209,7 @@ fn single_output(cli: &Cli, outputs: &[OutputInfo]) -> Result<Option<CapturePlan
 
 /// build a [`CapturePlan::RegionStitch`] for a seam-crossing region. filters
 /// the capture set to outputs the region intersects so the backend skips
-/// outputs outside it; an undecidable scale (missing mode info) falls back
+/// outputs outside it. an undecidable scale (missing mode info) falls back
 /// to capturing every output and deriving the scale post-capture. an empty
 /// intersection means the region is off-desktop, which we reject here
 /// before any compositor work rather than after a no-op capture
@@ -326,7 +324,7 @@ mod tests {
 
   #[test]
   fn intersecting_outputs_filters_to_one_on_scale_1() {
-    // 3 monitors side by side at scale 1; region fully inside the middle one
+    // 3 monitors side by side at scale 1, region fully inside the middle one
     let outs = vec![
       info(0, 0, 1920, 1080, 1.0),
       info(1920, 0, 1920, 1080, 1.0),
@@ -357,7 +355,7 @@ mod tests {
 
   #[test]
   fn intersecting_outputs_none_when_mode_missing() {
-    // pins the fallback path -- caller captures everything when we
+    // pins the fallback path, caller captures everything when we
     // can't safely derive a scale
     let mut outs = vec![info(0, 0, 1920, 1080, 1.0)];
     outs[0].physical_width = 0;
@@ -426,7 +424,7 @@ mod tests {
   #[test]
   fn plan_region_equals_one_output_under_hidpi() {
     // scale=2 4K logical 0,0,1920,1080 has max-scale physical 0,0,3840,2160.
-    // user passing `-R 0,0 3840x2160` should hit the Full fast path
+    // user passing `-R 0,0 3840x2160` should hit the uncropped SingleOutput fast path
     let outs = vec![info(0, 0, 1920, 1080, 2.0)];
     let cli = cli_with(Some(region(0, 0, 3840, 2160)), None);
     assert_eq!(full_idx(&plan(&cli, &outs).unwrap()), Some(0));
@@ -457,7 +455,7 @@ mod tests {
 
   #[test]
   fn plan_partial_region_heterogeneous_scale_targets_lower_dpi_output() {
-    // global_scale = 2. output 0 is scale=1 1080p at logical 0,0; its
+    // global_scale = 2. output 0 is scale=1 1080p at logical 0,0. its
     // max-scale projection is 0,0 to 3840,2160 but the capture buffer is
     // only 1920x1080. a max-scale region 500,400,200x100 on this output
     // translates to 250,200,100x50 in capture buffer coords
@@ -480,7 +478,7 @@ mod tests {
 
   #[test]
   fn plan_cross_seam_region_is_region_stitch() {
-    // region spans two monitors -- shm+crop can't help, must stitch
+    // region spans two monitors, shm+crop can't help, must stitch
     let outs = vec![info(0, 0, 1920, 1080, 1.0), info(1920, 0, 1920, 1080, 1.0)];
     let cli = cli_with(Some(region(1800, 100, 400, 300)), None);
     let p = plan(&cli, &outs).unwrap();

@@ -1,6 +1,6 @@
 //! global hotkey backend. the resident daemon registers system-wide chords
 //! and fires the bound yip request on press. this is a cross-platform seam:
-//! windows implements it with RegisterHotKey; wayland has no client-side
+//! windows implements it with RegisterHotKey. wayland has no client-side
 //! global-key protocol (the compositor owns global keys), so `for_platform`
 //! returns None there and users bind `yip ...` in their compositor config
 
@@ -23,7 +23,7 @@ pub(crate) struct Chord {
   pub key: Key,
 }
 
-/// the non-modifier key of a chord. only what the defaults need is modelled;
+/// the non-modifier key of a chord. only what the defaults need is modelled.
 /// widen this when rebinding lands
 pub(crate) enum Key {
   Digit(u8),
@@ -31,8 +31,7 @@ pub(crate) enum Key {
 
 /// what a chord runs on press. `Screenshot` carries the same [`Cli`] a
 /// client would have sent, so the daemon serves it through the identical
-/// path. an interactive-region `Record` variant slots in here once
-/// recording reaches windows (see [`default_bindings`])
+/// path
 pub(crate) enum Action {
   Screenshot(Cli),
 }
@@ -56,7 +55,7 @@ pub(crate) trait HotkeyBackend: Send {
 
 /// the backend for this platform, or None where the OS owns global keys
 /// (wayland: bound in the compositor instead)
-// clippy sees only the windows cfg here, where it always returns Some; the
+// clippy sees only the windows cfg here, where it always returns Some. the
 // None arm is live on every other target, so the Option is needed
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn for_platform() -> Option<Box<dyn HotkeyBackend>> {
@@ -70,14 +69,10 @@ pub(crate) fn for_platform() -> Option<Box<dyn HotkeyBackend>> {
   }
 }
 
-/// the built-in chords: ctrl+shift+3 whole desktop, ctrl+shift+4 interactive
-/// region, both to the clipboard (yip's hotkey identity, matching
-/// win+shift+s). a future config file overrides these.
-///
-/// ctrl+shift+5 -> interactive-region recording is the intended third
-/// binding; it waits on the rec feature reaching windows and the daemon
-/// gaining a recording path (video also needs a file destination, since it
-/// can't go to the clipboard). when that lands, add a `Record` action here
+/// the built-in chords: ctrl+shift+3 whole desktop and ctrl+shift+4
+/// interactive region, both to the clipboard, matching win+shift+s
+// TODO: bind ctrl+shift+5 to interactive-region recording once rec runs on
+// windows and the daemon can record to a file
 pub(crate) fn default_bindings() -> Vec<Binding> {
   vec![
     Binding {

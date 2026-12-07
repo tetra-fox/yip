@@ -43,7 +43,7 @@ fn lock_path(dir: &Path) -> PathBuf {
   dir.join(format!("{NAME}.lock"))
 }
 
-/// human-readable endpoint identifier for log lines
+/// the socket path as `yip daemon status` and log lines show it
 pub(crate) fn endpoint_display() -> String {
   runtime_dir().map_or_else(
     |_| format!("$XDG_RUNTIME_DIR/{NAME}.sock"),

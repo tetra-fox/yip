@@ -1,5 +1,5 @@
 //! ipc daemon. the server holds a long-lived capture backend and warmed
-//! wgpu state across invocations; the client forwards a parsed [`Cli`]
+//! wgpu state across invocations. the client forwards a parsed [`Cli`]
 //! over a [`transport`] stream and prints the daemon's stdout/stderr
 //! verbatim. `yip daemon start` launches it, `yip daemon stop` tells it to
 //! exit. clients fall back to in-process when no daemon is reachable
@@ -21,7 +21,7 @@ pub(crate) mod server;
 pub(crate) mod transport;
 
 /// `yip daemon start`: on windows, launch the server as a hidden background
-/// process and return (symmetric with `stop`); on unix, run it in the
+/// process and return (symmetric with `stop`). on unix, run it in the
 /// foreground the way an init system or `&` expects
 pub(crate) fn start(verbose: u8) -> Result<()> {
   #[cfg(windows)]
@@ -72,7 +72,7 @@ pub(crate) enum Incoming {
 }
 
 /// `stdout` is `Vec<u8>` so the daemon can ship raw PNG bytes back for a
-/// pipe; summary text and errors stay in `stderr` as UTF-8
+/// pipe. summary text and errors stay in `stderr` as UTF-8
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Response {
   pub exit_code: i32,
@@ -130,7 +130,7 @@ fn read_frame<R: Read>(stream: &mut R) -> Result<Vec<u8>> {
   let mut len_buf = [0u8; 4];
   stream.read_exact(&mut len_buf)?;
   let len = u32::from_le_bytes(len_buf) as usize;
-  // request messages are small; cap to stop a hostile client forcing a
+  // request messages are small. cap to stop a hostile client forcing a
   // giant alloc
   if len > 64 * 1024 {
     bail!("oversized message: {len} bytes");
@@ -184,7 +184,7 @@ pub(crate) fn read_response<R: Read, W: Write>(
   let stderr = String::from_utf8(stderr_buf).context("decoding stderr as utf-8")?;
   stream.read_exact(&mut u32_buf)?;
   let stdout_len = u32::from_le_bytes(u32_buf) as usize;
-  // 256MB covers a 7K-wide selection at worst-case encode size; bigger
+  // 256MB covers a 7K-wide selection at worst-case encode size. bigger
   // is a corrupt or hostile server
   if stdout_len > 256 * 1024 * 1024 {
     bail!("oversized stdout: {stdout_len} bytes");

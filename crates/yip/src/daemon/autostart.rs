@@ -1,6 +1,6 @@
 //! per-user logon autostart for the windows daemon. a value under
 //! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` launches the daemon
-//! at logon; no admin, no service. the launched instance passes `--hidden`
+//! at logon, with no admin and no service. the launched instance passes `--hidden`
 //! so it doesn't leave a console window open
 
 use anyhow::{Context, Result, bail};
@@ -26,13 +26,11 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// start it now
 pub(crate) fn install() -> Result<()> {
   let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
-  // the logon entry runs the server loop directly; explorer can't pass
-  // CREATE_NO_WINDOW, so --hidden hides the console it gets
   let command = format!("\"{}\" daemon serve --hidden", exe.display());
   let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
   let name = value_name();
 
-  // SAFETY: RUN_KEY and name are valid null-terminated wide strings; wide
+  // SAFETY: RUN_KEY and name are valid null-terminated wide strings. wide
   // is a REG_SZ payload of cbdata bytes including its null terminator
   let status = unsafe {
     RegSetKeyValueW(
@@ -68,7 +66,6 @@ pub(crate) fn install() -> Result<()> {
 /// window). shared by `yip daemon start` and `install`
 pub(super) fn spawn_daemon() -> Result<()> {
   let exe = std::env::current_exe().with_context(|| format!("locating the {NAME} executable"))?;
-  // SAFETY of the flag: CREATE_NO_WINDOW is a documented creation flag
   std::process::Command::new(&exe)
     .arg("daemon")
     .arg("serve")
@@ -78,8 +75,8 @@ pub(super) fn spawn_daemon() -> Result<()> {
   Ok(())
 }
 
-/// remove the logon autostart value. a daemon already running is left alone;
-/// it just won't come back at the next logon
+/// remove the logon autostart value. a daemon already running keeps running
+/// and doesn't come back at the next logon
 pub(crate) fn uninstall() -> Result<()> {
   let name = value_name();
   // SAFETY: RUN_KEY and name are valid null-terminated wide strings
@@ -95,7 +92,7 @@ pub(crate) fn uninstall() -> Result<()> {
 }
 
 /// hide this process's console window. the logon-launched daemon gets a
-/// console from explorer that it doesn't want; `--hidden` calls this at
+/// console from explorer that it doesn't want. `--hidden` calls this at
 /// startup. a no-op when there's no console (e.g. the CREATE_NO_WINDOW start)
 pub(crate) fn hide_console() {
   // SAFETY: returns a null handle when the process has no console

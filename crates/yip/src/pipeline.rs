@@ -5,7 +5,7 @@
 //! (file/stdout): each plan branch hands the sink either a finished
 //! `Picture` or a `StitchCtx` + rect, and the sink decides whether to
 //! buffer rgba or stream PNG strips. routing decisions live in
-//! [`crate::plan`]; this module never re-derives them
+//! [`crate::plan`]. this module never re-derives them
 
 use anyhow::{Context, Result, anyhow};
 
@@ -240,7 +240,7 @@ fn produce_single_gpu<S: Sink>(
   }
   let (ox, oy, ow, oh) = capture.logical_rect();
   let (sx, sy) = capture.physical_per_logical();
-  // crop is in the output's capture-buffer pixels; the stitch takes
+  // crop is in the output's capture-buffer pixels. the stitch takes
   // logical coords, so divide by the per-axis scale and offset by the
   // monitor's origin. intended_output multiplies back by the same
   // scale, so the readback dims land on the crop's exact pixel counts
@@ -318,7 +318,7 @@ fn crop_picture(picture: Picture, crop: &Region) -> Picture {
 }
 
 /// what `run_picker` produces. `Toplevel` carries the window's own buffer
-/// (dmabuf where the compositor + driver allowed it, shm otherwise);
+/// (dmabuf where the compositor + driver allowed it, shm otherwise).
 /// `Stitch` carries the assembled desktop capture plus the rect, for the
 /// sink to render
 enum PickerCapture {
@@ -357,8 +357,8 @@ fn produce_toplevel<S: Sink>(
 /// the picker branch. enumerates toplevels first so the picker can match
 /// window-mode rects to wayland identifiers, then drives the picker.
 /// returns `None` on user cancel. on a window-mode selection with a known
-/// identifier, asks the capturer for the toplevel's own buffer; on any
-/// failure returns the `Stitch` variant so the caller falls back to
+/// identifier, asks the capturer for the toplevel's own buffer. on any
+/// failure, returns the `Stitch` variant so the caller falls back to
 /// stitching the rect from the desktop capture
 fn run_picker(
   cli: &Cli,
