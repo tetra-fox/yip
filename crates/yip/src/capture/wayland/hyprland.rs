@@ -12,9 +12,9 @@ use anyhow::{Context, Result, anyhow};
 use wayland_client::protocol::{wl_buffer, wl_shm, wl_shm_pool};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
 
+use crate::capture::Picture;
 use crate::capture::dmabuf::{Allocator, DmabufHandle, fourcc_importable};
 use crate::capture::{ModifierQuery, OutputCapture};
-use crate::image::Picture;
 
 use super::{HyprSessionState, WaylandCapturer, shm};
 
@@ -243,7 +243,7 @@ impl WaylandCapturer {
       };
       // phase 2: allocate matching shm buffer + request copy
       let size = (stride as usize) * (height as usize);
-      let fd = shm::create_memfd(&format!("{}-hypr-frame", crate::NAME), size)?;
+      let fd = shm::create_memfd(&format!("{}-hypr-frame", crate::capture::NAME), size)?;
       // SAFETY: `fd` is a freshly-created memfd we own; nothing else
       // maps or writes to it. the resulting MmapMut lives until we
       // drop it after decode, so the address range stays valid

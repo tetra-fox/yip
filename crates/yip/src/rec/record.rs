@@ -47,9 +47,9 @@ struct ResolvedTarget {
 enum Area {
   Whole,
   /// global logical coords, guaranteed inside `output`
-  Logical(crate::cli::Region),
+  Logical(crate::capture::Region),
   /// global physical max-scale coords, guaranteed inside `output`
-  Physical(crate::cli::Region),
+  Physical(crate::capture::Region),
 }
 
 fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<ResolvedTarget> {
@@ -113,7 +113,7 @@ fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<Resolved
   }
 }
 
-fn region_error(r: &crate::cli::Region) -> String {
+fn region_error(r: &crate::capture::Region) -> String {
   format!(
     "region \"{},{} {}x{}\" must fit inside a single monitor \
          (run `yip displays` to see the layout)",
@@ -252,7 +252,7 @@ fn pick_recording_area(
   outputs: &[OutputInfo],
   toplevels: Vec<crate::capture::ToplevelInfo>,
   warmed: &gpu::Prewarmed,
-  space: crate::cli::CoordinateSpace,
+  space: crate::capture::CoordinateSpace,
 ) -> Result<Option<PickedArea>> {
   let Some(picked) = crate::picker::pick_for_recording(outputs, toplevels, warmed, space)? else {
     return Ok(None);

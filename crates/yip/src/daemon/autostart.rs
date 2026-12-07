@@ -90,7 +90,7 @@ pub fn uninstall() -> Result<()> {
   println!(
     "autostart disabled. a running daemon keeps running; `{} daemon stop` \
          ends it, otherwise it just won't return at the next logon",
-    crate::NAME
+    crate::capture::NAME
   );
   Ok(())
 }
@@ -109,7 +109,7 @@ pub(crate) fn hide_console() {
 
 /// the Run value name (the crate name), as a null-terminated wide string
 fn value_name() -> Vec<u16> {
-  crate::NAME
+  crate::capture::NAME
     .encode_utf16()
     .chain(std::iter::once(0))
     .collect()

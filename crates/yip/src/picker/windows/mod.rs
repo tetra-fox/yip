@@ -98,7 +98,7 @@ fn push_event(e: RawEvent) {
 pub(crate) fn run(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
-  tooltip_space: crate::cli::CoordinateSpace,
+  tooltip_space: crate::capture::CoordinateSpace,
   initial_mode: PickerMode,
   _capturer_toplevels: Vec<ToplevelInfo>,
   freeze: bool,

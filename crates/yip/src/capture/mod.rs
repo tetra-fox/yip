@@ -7,6 +7,7 @@ use anyhow::Result;
 pub mod dmabuf;
 
 mod output;
+mod select;
 
 #[cfg(target_os = "linux")]
 pub mod wayland;
@@ -15,6 +16,18 @@ pub mod wayland;
 pub mod windows;
 
 pub use output::{OutputCapture, OutputSource};
+pub use select::{CoordinateSpace, DisplaySelector, Region};
+
+/// the program's name, for anything named after it at runtime: the daemon
+/// socket, memfds, the pipeline cache dir
+pub const NAME: &str = "yip";
+
+/// a captured image, tightly packed RGBA8
+pub struct Picture {
+  pub rgba: Vec<u8>,
+  pub width: u32,
+  pub height: u32,
+}
 
 /// backend-neutral output metadata in compositor logical (VD) pixels
 #[derive(Clone, Debug)]

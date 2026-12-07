@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::NAME;
+use crate::capture::NAME;
 use crate::cli::Cli;
 
 #[cfg(windows)]

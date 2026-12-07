@@ -9,7 +9,7 @@ use anyhow::Result;
 #[cfg(target_os = "linux")]
 use anyhow::{Context, anyhow};
 
-use crate::image::Picture;
+use crate::capture::Picture;
 
 /// hand `picture` to the system clipboard. on linux this returns once
 /// the serve helper has taken the selection, so a success message
@@ -123,7 +123,7 @@ pub fn serve() -> Result<()> {
   // caller sees, and mtpng's parallel fast level beats the image
   // crate's single-threaded encoder by an order of magnitude
   let mut png = Vec::new();
-  crate::image::write_png(&picture, crate::cli::Compression::Fast, &mut png)?;
+  crate::png::write_png(&picture, crate::png::Compression::Fast, &mut png)?;
   drop(picture);
   let mut opts = Options::new();
   opts.foreground(true);

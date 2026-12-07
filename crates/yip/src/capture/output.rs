@@ -5,7 +5,7 @@
 use super::OutputInfo;
 #[cfg(target_os = "linux")]
 use super::dmabuf::DmabufHandle;
-use crate::image::Picture;
+use crate::capture::Picture;
 
 /// per-monitor source pixels: CPU-side RGBA (shm) or a GPU-shared handle
 /// imported into wgpu zero-copy. GPU variants are OS-specific (Linux

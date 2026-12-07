@@ -6,8 +6,9 @@ use std::thread;
 use anyhow::Result;
 
 use crate::capture::Capturer;
+use crate::capture::Picture;
 use crate::gpu::{Prewarmed, start_prewarm};
-use crate::image::{Destination, Picture, output_summary, write_outputs};
+use crate::output::{Destination, output_summary, write_outputs};
 
 use super::transport;
 
@@ -62,7 +63,7 @@ impl DaemonApp {
     let resp = match cap {
       Ok(Some(crate::pipeline::Produced::Picture(pic))) => write_picture(
         &pic,
-        Destination::from_cli(&req.cli).as_ref(),
+        req.cli.destination().as_ref(),
         req.cli.compression,
         req.cli.clipboard,
       ),
@@ -98,7 +99,7 @@ impl DaemonApp {
 fn write_picture(
   picture: &Picture,
   dest: Option<&Destination>,
-  compression: crate::cli::Compression,
+  compression: crate::png::Compression,
   clipboard: bool,
 ) -> Response {
   let mut stdout_bytes: Vec<u8> = Vec::new();
@@ -365,7 +366,7 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) {
         &Response {
           exit_code: 0,
           stdout: Vec::new(),
-          stderr: format!("{}: daemon stopped\n", crate::NAME),
+          stderr: format!("{}: daemon stopped\n", crate::capture::NAME),
         },
       );
     }

@@ -16,8 +16,8 @@ use wayland_client::{
 };
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
 
-use crate::NAME;
-use crate::image::Picture;
+use crate::capture::NAME;
+use crate::capture::Picture;
 
 use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
 

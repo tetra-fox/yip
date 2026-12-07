@@ -17,22 +17,23 @@ mod gpu;
 #[cfg(any(unix, windows))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hotkey;
-mod image;
 mod log;
+mod output;
 #[cfg(target_os = "linux")]
 mod overlay;
 mod picker;
 mod pipeline;
 mod plan;
+mod png;
 mod prof;
 #[cfg(feature = "rec")]
 mod rec;
 mod stitch;
 
-pub const NAME: &str = env!("CARGO_PKG_NAME");
+use capture::NAME;
 
 use cli::{Cli, CompletionShell};
-use image::{Destination, output_summary, write_outputs};
+use output::{output_summary, write_outputs};
 
 /// the whole grammar: bare `yip [flags]` screenshots, everything else
 /// is a subcommand. screenshot flags and subcommands are mutually
@@ -123,7 +124,10 @@ fn main() -> Result<()> {
   };
   match command {
     #[cfg(feature = "rec")]
-    Command::Rec(rec_cli) => rec::run(rec_cli),
+    Command::Rec(rec_cli) => {
+      log::init(rec_cli.verbose);
+      rec::run(rec_cli)
+    }
     #[cfg(any(unix, windows))]
     Command::Daemon(d) => match d.action {
       cli::DaemonAction::Start { verbose } => daemon::start(verbose),
@@ -194,7 +198,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   // expand strftime (`snap-%Y%m%d-%H%M%S.png`) and resolve to absolute
   // so the daemon (different cwd) finds the file
   if let Some(p) = cli.output_file_path() {
-    cli.output = Some(cli::resolve_output_path(p)?);
+    cli.output = Some(output::resolve_output_path(p)?);
   }
   // forward to a running daemon if one is up, else fall through to
   // in-process capture
@@ -250,7 +254,7 @@ fn screenshot(mut cli: Cli) -> Result<()> {
   let warmed = prewarm.map(gpu::Prewarm::wait).transpose()?;
   #[cfg(yip_prof)]
   let t_prewarm = std::time::Instant::now();
-  let dest = Destination::from_cli(&cli);
+  let dest = cli.destination();
 
   // streaming PNG sink when the destination is a file/stdout and no
   // clipboard: mtpng encodes one tile-row strip at a time off the gpu,

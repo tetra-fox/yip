@@ -9,10 +9,11 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::capture::Region;
 use crate::capture::{
   Capturer, OutputCapture, OutputDelivery, OutputInfo, OutputRequest, OutputSource,
 };
-use crate::cli::{Cli, Region};
+use crate::cli::Cli;
 use crate::gpu::{Prewarmed, dmabuf_modifier_query};
 use crate::plan::CapturePlan;
 use crate::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_png};
@@ -32,7 +33,7 @@ pub enum OutputSink<W: std::io::Write> {
   /// mtpng's workers compress the previous strip
   StreamPng {
     writer: W,
-    compression: crate::cli::Compression,
+    compression: crate::png::Compression,
   },
 }
 
@@ -40,7 +41,7 @@ pub enum OutputSink<W: std::io::Write> {
 /// clipboard / buffered-encoder path; `Streamed` means the PNG already went
 /// to the sink's writer and only the dimensions come back
 pub enum Produced {
-  Picture(crate::image::Picture),
+  Picture(crate::capture::Picture),
   Streamed { width: u32, height: u32 },
 }
 
@@ -56,14 +57,14 @@ impl Produced {
 impl<W: std::io::Write> OutputSink<W> {
   /// land an already-decoded CPU frame. buffers it or PNG-encodes it
   /// depending on the variant
-  fn take_picture(self, picture: crate::image::Picture) -> Result<Produced> {
+  fn take_picture(self, picture: crate::capture::Picture) -> Result<Produced> {
     match self {
       Self::Buffer => Ok(Produced::Picture(picture)),
       Self::StreamPng {
         mut writer,
         compression,
       } => {
-        crate::image::write_png(&picture, compression, &mut writer)?;
+        crate::png::write_png(&picture, compression, &mut writer)?;
         Ok(Produced::Streamed {
           width: picture.width,
           height: picture.height,
@@ -276,7 +277,7 @@ fn produce_single_display(
   include_cursor: bool,
   capturer: &mut dyn Capturer,
   outputs: &[OutputInfo],
-) -> Result<crate::image::Picture> {
+) -> Result<crate::capture::Picture> {
   let info = outputs.get(idx).with_context(|| {
     format!(
       "display index {idx} requested but only {} output(s) available",
@@ -299,7 +300,7 @@ fn produce_single_display(
 /// Picture whose rgba is the contiguous sub-rect. crop is clamped to the
 /// picture's bounds so an off-by-one round from the planner's f64->i32
 /// conversion can't index past the buffer
-fn crop_picture(picture: crate::image::Picture, crop: &Region) -> crate::image::Picture {
+fn crop_picture(picture: crate::capture::Picture, crop: &Region) -> crate::capture::Picture {
   let src_w = picture.width as i32;
   let src_h = picture.height as i32;
   let x0 = crop.x.clamp(0, src_w);
@@ -317,7 +318,7 @@ fn crop_picture(picture: crate::image::Picture, crop: &Region) -> crate::image::
     rgba[dst_row..dst_row + dst_stride]
       .copy_from_slice(&picture.rgba[src_row..src_row + dst_stride]);
   }
-  crate::image::Picture {
+  crate::capture::Picture {
     rgba,
     width: out_w as u32,
     height: out_h as u32,
@@ -427,7 +428,7 @@ fn run_picker(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::cli::Region;
+  use crate::capture::Region;
 
   fn region(x: i32, y: i32, w: u32, h: u32) -> Region {
     Region { x, y, w, h }
@@ -448,7 +449,7 @@ mod tests {
         rgba[i + 3] = 255;
       }
     }
-    let pic = crate::image::Picture {
+    let pic = crate::capture::Picture {
       rgba,
       width: w,
       height: h,

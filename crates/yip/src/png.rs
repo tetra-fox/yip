@@ -1,67 +1,45 @@
+//! PNG encoding through mtpng
+
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Result, anyhow};
 use mtpng::{ColorType, Header, encoder::Options};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
-use crate::cli::{Cli, Compression, STDOUT_SENTINEL};
+use crate::capture::Picture;
 
-pub struct Picture {
-  pub rgba: Vec<u8>,
-  pub width: u32,
-  pub height: u32,
+/// PNG compression level, exposing exactly the three buckets mtpng can
+/// actually distinguish. names mirror mtpng's enum
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Compression {
+  /// fastest encode, ~15% larger files than `default` (zlib level 1)
+  #[default]
+  Fast,
+  /// zlib's default balance (level 6). ~3x slower encode than `fast`
+  Default,
+  /// smallest files, ~5-10x slower than `fast` (zlib level 9)
+  High,
 }
 
-#[derive(Clone, Debug)]
-pub enum Destination {
-  Stdout,
-  File(PathBuf),
-}
-
-impl std::fmt::Display for Destination {
+impl std::fmt::Display for Compression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    match self {
-      Self::Stdout => f.write_str("<stdout>"),
-      Self::File(p) => write!(f, "{}", p.display()),
-    }
+    f.write_str(match self {
+      Self::Fast => "fast",
+      Self::Default => "default",
+      Self::High => "high",
+    })
   }
 }
 
-impl Destination {
-  /// resolve the user's CLI flags into the effective output destination:
-  /// - `yip`             -> stdout (default, pipes-friendly)
-  /// - `yip -o -`        -> stdout (explicit)
-  /// - `yip -o foo.png`  -> file
-  /// - `yip -c`          -> clipboard only (returns `None` here)
-  /// - `yip -c -o -`     -> clipboard + stdout
-  /// - `yip -c -o foo`   -> clipboard + file
-  ///
-  pub fn from_cli(cli: &Cli) -> Option<Self> {
-    match (cli.output.as_deref(), cli.clipboard) {
-      (Some(p), _) if p.as_os_str() == STDOUT_SENTINEL => Some(Self::Stdout),
-      (Some(p), _) => Some(Self::File(p.to_path_buf())),
-      (None, true) => None,
-      (None, false) => Some(Self::Stdout),
-    }
-  }
-
-  /// open a buffered writer for this destination. the BufWriter flushes
-  /// on Drop. stdout takes the lock for the writer's lifetime so writes
-  /// don't contend. 256 KiB capacity (vs the std 8 KiB default) cuts the
-  /// syscall count on mtpng's strip-sized writes
-  pub fn open(&self) -> Result<Box<dyn Write>> {
-    let cap = 256 * 1024;
+impl Compression {
+  const fn mtpng(self) -> mtpng::CompressionLevel {
     match self {
-      Self::File(path) => {
-        let file = File::create(path).map_err(|e| anyhow!("creating {}: {e}", path.display()))?;
-        Ok(Box::new(BufWriter::with_capacity(cap, file)))
-      }
-      Self::Stdout => Ok(Box::new(BufWriter::with_capacity(
-        cap,
-        std::io::stdout().lock(),
-      ))),
+      Self::Fast => mtpng::CompressionLevel::Fast,
+      Self::Default => mtpng::CompressionLevel::Default,
+      Self::High => mtpng::CompressionLevel::High,
     }
   }
 }
@@ -103,16 +81,6 @@ fn png_header(width: u32, height: u32, color: PngColor) -> Result<Header> {
   Ok(header)
 }
 
-/// project the cli's Compression onto mtpng's enum. isolated here so the
-/// cli module doesn't import mtpng
-const fn map_compression(c: Compression) -> mtpng::CompressionLevel {
-  match c {
-    Compression::Fast => mtpng::CompressionLevel::Fast,
-    Compression::Default => mtpng::CompressionLevel::Default,
-    Compression::High => mtpng::CompressionLevel::High,
-  }
-}
-
 /// build encoder Options sized for the given image width.
 ///
 /// - compression level: caller-chosen via `-l`, default `fast`.
@@ -127,7 +95,7 @@ const fn map_compression(c: Compression) -> mtpng::CompressionLevel {
 fn png_options(width: u32, compression: Compression, color: PngColor) -> Result<Options<'static>> {
   let mut options = Options::new();
   options
-    .set_compression_level(map_compression(compression))
+    .set_compression_level(compression.mtpng())
     .map_err(|e| anyhow!("mtpng compression: {e}"))?;
   options
     .set_streaming(true)
@@ -231,42 +199,6 @@ pub fn save_image(picture: &Picture, compression: Compression, path: &Path) -> R
     compression,
     BufWriter::with_capacity(256 * 1024, file),
   )
-}
-
-/// write `picture`'s encoded bytes to `output` (file path or stdout).
-/// clipboard handling is the caller's job. `stdout_writer` is only
-/// consumed on `Destination::Stdout`: one-shot passes a locked stdout,
-/// the daemon passes a `&mut Vec<u8>` so the bytes ride back through IPC
-pub fn write_outputs<W: Write>(
-  picture: &Picture,
-  output: Option<&Destination>,
-  compression: Compression,
-  stdout_writer: W,
-) -> Result<()> {
-  match output {
-    Some(Destination::File(path)) => save_image(picture, compression, path)?,
-    Some(Destination::Stdout) => write_image(picture, compression, stdout_writer)?,
-    None => {}
-  }
-  Ok(())
-}
-
-/// human-readable summary of what `write_outputs` produced. callers
-/// print it to stderr so stdout stays clean for piped image bytes
-pub fn output_summary(
-  width: u32,
-  height: u32,
-  output: Option<&Destination>,
-  clipboard: bool,
-) -> String {
-  let dims = format!("{width}x{height}");
-  match (output, clipboard) {
-    (Some(d), true) => format!("wrote {d} ({dims}) + clipboard"),
-    (Some(d), false) => format!("wrote {d} ({dims})"),
-    (None, true) => format!("copied to clipboard ({dims})"),
-    // unreachable: Cli normalization guarantees a destination
-    (None, false) => format!("captured {dims} (no destination)"),
-  }
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use wayland_client::protocol::wl_shm;
 use zbus::{Connection, Fd, OwnedVariant, Variant};
 
 use crate::capture::OutputInfo;
-use crate::image::Picture;
+use crate::capture::Picture;
 
 use super::shm;
 

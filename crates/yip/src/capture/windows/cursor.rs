@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::capture::OutputInfo;
-use crate::image::Picture;
+use crate::capture::Picture;
 
 /// draw the OS cursor into `pic` if it sits over the monitor `info` describes.
 /// no-op when the cursor is hidden or over another monitor. windows keeps

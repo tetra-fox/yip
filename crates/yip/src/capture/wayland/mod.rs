@@ -54,8 +54,8 @@ mod shm;
 pub mod stream;
 mod toplevel;
 
+use crate::capture::Picture;
 use crate::capture::{OutputCapture, OutputInfo, ToplevelInfo};
-use crate::image::Picture;
 
 /// in-flight capture session held by both shm and dmabuf paths. the
 /// session id (u32) is also the user-data key on the inner protocol

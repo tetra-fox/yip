@@ -6,8 +6,8 @@
 
 use anyhow::{Result, bail};
 
+use crate::capture::CoordinateSpace;
 use crate::capture::{OutputCapture, ToplevelInfo, WindowHandle};
-use crate::cli::CoordinateSpace;
 use crate::gpu::Prewarmed;
 use crate::picker::render::PickerMode;
 use crate::stitch::Stitch;

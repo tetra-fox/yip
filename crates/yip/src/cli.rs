@@ -1,15 +1,12 @@
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::Result;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 
-use crate::capture::OutputInfo;
-
-/// `-o -` writes the PNG to stdout. used as a sentinel inside the path field
-/// because clap's `-o <PATH>` arg is the natural place to express it
-pub const STDOUT_SENTINEL: &str = "-";
+use crate::capture::{CoordinateSpace, DisplaySelector, OutputInfo, Region};
+use crate::output::{Destination, STDOUT_SENTINEL};
+use crate::png::Compression;
 
 /// figlet rendered on the tty `--version` path. no trailing newline so
 /// the version number can be appended to the last line at print time
@@ -256,80 +253,23 @@ pub enum CompletionShell {
   Zsh,
 }
 
-/// how the user named the display on `-d`: numeric goes to `Index`,
-/// anything else to `Name`. resolved against `&[OutputInfo]` via
-/// [`Cli::display_index`] after `ready_outputs()` returns
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum DisplaySelector {
-  Index(usize),
-  Name(String),
-}
-
-impl FromStr for DisplaySelector {
-  type Err = String;
-  fn from_str(s: &str) -> std::result::Result<Self, String> {
-    if let Ok(n) = s.parse::<usize>() {
-      Ok(Self::Index(n))
-    } else {
-      Ok(Self::Name(s.to_string()))
-    }
-  }
-}
-
-impl DisplaySelector {
-  /// resolve against the backend's `ready_outputs()` list, returning
-  /// the 0-based index downstream code wants. errors on an unknown
-  /// name or out-of-range index. shared by the screenshot planner and
-  /// the recording front-end
-  pub fn resolve(&self, outputs: &[OutputInfo]) -> Result<usize> {
-    match self {
-      Self::Index(i) => {
-        if *i >= outputs.len() {
-          bail!(
-            "display index {i} out of range: {} display(s) available. \
-                         run `yip displays` to see them",
-            outputs.len(),
-          );
-        }
-        Ok(*i)
-      }
-      Self::Name(name) => outputs
-        .iter()
-        .position(|o| o.name.as_deref() == Some(name.as_str()))
-        .ok_or_else(|| {
-          anyhow!(
-            "no display named {name:?}. run `yip displays` to \
-                         see available displays"
-          )
-        }),
-    }
-  }
-}
-
-/// PNG compression level, exposing exactly the three buckets mtpng can
-/// actually distinguish. names mirror mtpng's enum
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, clap::ValueEnum)]
-pub enum Compression {
-  /// fastest encode, ~15% larger files than `default` (zlib level 1)
-  #[default]
-  Fast,
-  /// zlib's default balance (level 6). ~3x slower encode than `fast`
-  Default,
-  /// smallest files, ~5-10x slower than `fast` (zlib level 9)
-  High,
-}
-
-impl std::fmt::Display for Compression {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(match self {
-      Self::Fast => "fast",
-      Self::Default => "default",
-      Self::High => "high",
-    })
-  }
-}
-
 impl Cli {
+  /// resolve the flags into the effective output destination:
+  /// - `yip`             -> stdout (default, pipes-friendly)
+  /// - `yip -o -`        -> stdout (explicit)
+  /// - `yip -o foo.png`  -> file
+  /// - `yip -c`          -> clipboard only (returns `None` here)
+  /// - `yip -c -o -`     -> clipboard + stdout
+  /// - `yip -c -o foo`   -> clipboard + file
+  pub fn destination(&self) -> Option<Destination> {
+    match (self.output.as_deref(), self.clipboard) {
+      (Some(p), _) if p.as_os_str() == STDOUT_SENTINEL => Some(Destination::Stdout),
+      (Some(p), _) => Some(Destination::File(p.to_path_buf())),
+      (None, true) => None,
+      (None, false) => Some(Destination::Stdout),
+    }
+  }
+
   /// the output path as a real filesystem destination, or `None` if the
   /// user picked stdout / clipboard-only
   pub fn output_file_path(&self) -> Option<&Path> {
@@ -364,147 +304,5 @@ impl Cli {
   #[cfg(test)]
   pub(crate) fn for_test() -> Self {
     Self::parse_from([env!("CARGO_PKG_NAME")])
-  }
-}
-
-/// expand strftime codes against local time and resolve to an absolute
-/// path, shared by the screenshot and recording front-ends (output paths
-/// outlive this process's cwd: daemon requests, the recording session).
-/// `%` not followed by a valid spec is a jiff error, surfaced instead of
-/// a corrupted path. the stdout sentinel passes through untouched
-pub fn resolve_output_path(p: &Path) -> Result<PathBuf> {
-  if p.as_os_str() == STDOUT_SENTINEL {
-    return Ok(p.to_path_buf());
-  }
-  let p_str = p.to_string_lossy();
-  let expanded = if p_str.contains('%') {
-    let template = p_str.into_owned();
-    let now = jiff::Zoned::now();
-    PathBuf::from(
-      jiff::fmt::strtime::format(&template, &now)
-        .with_context(|| format!("expanding strftime in output path {template:?}"))?,
-    )
-  } else {
-    p.to_path_buf()
-  };
-  std::path::absolute(&expanded).context("resolving output path")
-}
-
-/// explicit region. `-r` is logical (compositor units), `-R` is physical
-/// at max-scale. the planner + pipeline work in physical-max-scale;
-/// `plan::normalize` converts the logical case after outputs are known.
-/// width and height are unsigned: a zero-or-negative-extent rect is not
-/// a valid capture target
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Region {
-  pub x: i32,
-  pub y: i32,
-  pub w: u32,
-  pub h: u32,
-}
-
-/// the two coordinate spaces yip accepts on its region flags. tracked
-/// past parse so the picker tooltip can report numbers in whichever
-/// space the user asked for
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CoordinateSpace {
-  /// compositor's logical units. slurp / grim / wayshot speak this
-  #[default]
-  Logical,
-  /// physical pixels in the max-scale projection. one unit = one PNG
-  /// pixel in the saved file
-  Physical,
-}
-
-impl FromStr for Region {
-  type Err = String;
-  /// parses slurp / grim's region syntax: `"X,Y WxH"`. tolerant of
-  /// extra whitespace around any of the separators
-  fn from_str(s: &str) -> std::result::Result<Self, String> {
-    let s = s.trim();
-    let mut halves = s.split_whitespace();
-    let (Some(origin), Some(size)) = (halves.next(), halves.next()) else {
-      return Err(format!("region must be \"x,y wxh\" (got {s:?})"));
-    };
-    if halves.next().is_some() {
-      return Err(format!("region must be \"x,y wxh\" (got {s:?})"));
-    }
-    let origin_parts: Vec<&str> = origin.split(',').map(str::trim).collect();
-    if origin_parts.len() != 2 {
-      return Err(format!("region origin must be \"x,y\" (got {origin:?})"));
-    }
-    let size_parts: Vec<&str> = size.split('x').map(str::trim).collect();
-    if size_parts.len() != 2 {
-      return Err(format!("region size must be \"wxh\" (got {size:?})"));
-    }
-    let x = origin_parts[0]
-      .parse::<i32>()
-      .map_err(|e| format!("x: {e}"))?;
-    let y = origin_parts[1]
-      .parse::<i32>()
-      .map_err(|e| format!("y: {e}"))?;
-    let w = size_parts[0]
-      .parse::<u32>()
-      .map_err(|e| format!("width: {e}"))?;
-    let h = size_parts[1]
-      .parse::<u32>()
-      .map_err(|e| format!("height: {e}"))?;
-    if w == 0 || h == 0 {
-      return Err(format!("width and height must be positive (got {w}x{h})"));
-    }
-    Ok(Self { x, y, w, h })
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn region_accepts_negative_origin() {
-    // pins field order (x,y,w,h not x,y,x2,y2) and i32 sign acceptance
-    let r: Region = "-500,-200 1000x800".parse().unwrap();
-    assert_eq!((r.x, r.y, r.w, r.h), (-500, -200, 1000, 800));
-  }
-
-  #[test]
-  fn region_trims_outer_whitespace() {
-    // slurp emits strict "X,Y WxH" with no padding; we accept leading
-    // / trailing whitespace so e.g. `"$(slurp)"` with a trailing
-    // newline still parses cleanly
-    let r: Region = "  0,0 100x100\n".parse().unwrap();
-    assert_eq!((r.x, r.y, r.w, r.h), (0, 0, 100, 100));
-  }
-
-  #[test]
-  fn region_matches_slurp_output_exactly() {
-    // slurp emits "X,Y WxH" with a single space and no padding -- make
-    // sure that exact string parses (drop-in for `-r "$(slurp)"`)
-    let r: Region = "783,746 177x251".parse().unwrap();
-    assert_eq!((r.x, r.y, r.w, r.h), (783, 746, 177, 251));
-  }
-
-  #[test]
-  fn region_rejects_old_comma_only_syntax() {
-    // the previous "X,Y,W,H" format is no longer accepted; users
-    // upgrading should see a clear error
-    assert!("0,0,100,100".parse::<Region>().is_err());
-  }
-
-  #[test]
-  fn region_rejects_malformed_origin_or_size() {
-    // origin needs exactly two comma-separated parts; size needs
-    // exactly one 'x'
-    assert!("0 100x100".parse::<Region>().is_err());
-    assert!("0,0 100".parse::<Region>().is_err());
-    assert!("0,0,0 100x100".parse::<Region>().is_err());
-    assert!("0,0 100x100x100".parse::<Region>().is_err());
-  }
-
-  #[test]
-  fn region_rejects_zero_dimensions() {
-    // both sides of the `w == 0 || h == 0` guard
-    assert!("0,0 0x100".parse::<Region>().is_err());
-    assert!("0,0 100x0".parse::<Region>().is_err());
   }
 }

@@ -11,7 +11,8 @@ use anyhow::Result;
 use anyhow::bail;
 use clap::Parser;
 
-use crate::cli::{CoordinateSpace, DisplaySelector, Region, resolve_output_path};
+use crate::capture::{CoordinateSpace, DisplaySelector, Region};
+use crate::output::resolve_output_path;
 
 mod audio;
 pub(crate) mod encoder;
@@ -176,12 +177,11 @@ impl RecCli {
 
 /// `yip rec` entry; main's subcommand dispatch hands the parsed flags in
 pub fn run(mut rec: RecCli) -> Result<()> {
-  crate::log::init(rec.verbose);
   rec.output = resolve_output_path(&rec.output)?;
   // recordings are H.265 MP4, full stop; refuse lying extensions
   // before the picker and countdown burn the user's time. mirrors the
   // screenshot side's png-only check
-  if rec.output.as_os_str() != crate::cli::STDOUT_SENTINEL
+  if rec.output.as_os_str() != crate::output::STDOUT_SENTINEL
     && let Some(ext) = rec.output.extension().and_then(|e| e.to_str())
     && !ext.eq_ignore_ascii_case("mp4")
   {

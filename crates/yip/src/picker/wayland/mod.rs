@@ -187,7 +187,7 @@ struct AppState {
 pub(crate) fn run(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
-  tooltip_space: crate::cli::CoordinateSpace,
+  tooltip_space: crate::capture::CoordinateSpace,
   initial_mode: PickerMode,
   capturer_toplevels: Vec<ToplevelInfo>,
   freeze: bool,

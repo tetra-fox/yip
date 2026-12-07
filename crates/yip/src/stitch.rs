@@ -16,10 +16,11 @@ use bytemuck::{Pod, Zeroable};
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
+use crate::capture::Picture;
 #[cfg(target_os = "linux")]
 use crate::capture::dmabuf;
 use crate::capture::{OutputCapture, OutputSource};
-use crate::image::{Picture, write_png_streaming};
+use crate::png::write_png_streaming;
 
 use crate::gpu::Prewarmed;
 
@@ -559,7 +560,7 @@ pub(crate) fn gpu_stitch_to_png<W: Write>(
   ctx: &StitchCtx<'_>,
   corner_a: (f64, f64),
   corner_b: (f64, f64),
-  compression: crate::cli::Compression,
+  compression: crate::png::Compression,
   writer: W,
 ) -> Result<Option<(u32, u32)>> {
   let Some(plan) = intended_output(ctx.placements, corner_a, corner_b) else {
@@ -595,7 +596,7 @@ pub(crate) fn gpu_stitch_to_png<W: Write>(
     out_w,
     out_h,
     compression,
-    crate::image::PngColor::Rgba,
+    crate::png::PngColor::Rgba,
     writer,
     |encoder| {
       for ty in 0..tiles_tall {

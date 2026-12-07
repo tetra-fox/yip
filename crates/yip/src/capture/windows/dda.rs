@@ -31,7 +31,7 @@ use windows::core::Interface;
 #[cfg(feature = "rec")]
 use windows::core::PCWSTR;
 
-use crate::image::Picture;
+use crate::capture::Picture;
 
 /// give up if the desktop never presents a frame into the duplication surface
 /// this long. a live desktop presents within a frame or two; a perfectly

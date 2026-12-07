@@ -14,8 +14,9 @@
 
 use anyhow::{Context, Result, bail};
 
+use crate::capture::{CoordinateSpace, Region};
 use crate::capture::{OutputCapture, OutputInfo};
-use crate::cli::{Cli, CoordinateSpace, Region};
+use crate::cli::Cli;
 use crate::picker::InitialMode;
 
 /// the capture path a request resolves to, chosen from the cli flags and
@@ -267,7 +268,7 @@ fn intersecting_outputs(outputs: &[OutputInfo], r: &Region) -> Option<Vec<Output
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::cli::DisplaySelector;
+  use crate::capture::DisplaySelector;
 
   fn info(lx: i32, ly: i32, lw: i32, lh: i32, scale: f64) -> OutputInfo {
     OutputInfo {
