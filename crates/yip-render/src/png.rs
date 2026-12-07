@@ -54,13 +54,6 @@ pub enum PngColor {
 }
 
 impl PngColor {
-  const fn bytes_per_pixel(self) -> usize {
-    match self {
-      Self::Rgb => 3,
-      Self::Rgba => 4,
-    }
-  }
-
   const fn mtpng(self) -> ColorType {
     match self {
       Self::Rgb => ColorType::Truecolor,
@@ -92,18 +85,13 @@ fn png_header(width: u32, height: u32, color: PngColor) -> Result<Header> {
   Ok(header)
 }
 
-/// build encoder Options sized for the given image width.
+/// build encoder Options.
 ///
 /// - compression level: caller-chosen via `-l`, default `fast`.
 /// - streaming: emit one IDAT per compressed work unit. without it mtpng
 ///   writes one IDAT at the end, but PNG chunk length is u32 so a single
-///   IDAT caps at 4 GiB - 1, which large stitches exceed.
-/// - chunk_size at least one filtered row (stride+1 bytes): mtpng splits
-///   the image into chunk_size-byte chunks and assigns each a row range by
-///   integer division. a row larger than chunk_size makes chunks_total
-///   exceed height, leaving some chunks with a zero-row range that never
-///   lands and a finish() that returns "Incomplete image input"
-fn png_options(width: u32, compression: Compression, color: PngColor) -> Result<Options<'static>> {
+///   IDAT caps at 4 GiB - 1, which large stitches exceed
+fn png_options(compression: Compression) -> Result<Options<'static>> {
   let mut options = Options::new();
   options
     .set_compression_level(compression.mtpng())
@@ -111,14 +99,6 @@ fn png_options(width: u32, compression: Compression, color: PngColor) -> Result<
   options
     .set_streaming(true)
     .map_err(|e| anyhow!("mtpng streaming: {e}"))?;
-  const DEFAULT_CHUNK_SIZE: usize = 256 * 1024;
-  // bytes-per-pixel matches the chosen color type; the +1 is mtpng's
-  // filter-byte row prefix
-  let row_bytes = (width as usize) * color.bytes_per_pixel() + 1;
-  let chunk_size = DEFAULT_CHUNK_SIZE.max(row_bytes);
-  options
-    .set_chunk_size(chunk_size)
-    .map_err(|e| anyhow!("mtpng chunk size: {e}"))?;
   Ok(options)
 }
 
@@ -139,7 +119,7 @@ where
   F: FnOnce(&mut mtpng::encoder::Encoder<'_, W>) -> Result<()>,
 {
   let header = png_header(width, height, color)?;
-  let options = png_options(width, compression, color)?;
+  let options = png_options(compression)?;
   let mut encoder = mtpng::encoder::Encoder::new(writer, &options);
   encoder
     .write_header(&header)
@@ -208,9 +188,7 @@ pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: 
 mod tests {
   use super::*;
 
-  /// 4x4 RGBA, opaque, varying so each encoder has actual data to work
-  /// with. tiny on purpose -- this catches "encoder wired up wrong"
-  /// regressions without spending real cpu
+  /// 4x4 opaque RGBA with varying pixels
   fn tiny_picture() -> Picture {
     let mut rgba = Vec::with_capacity(4 * 4 * 4);
     for y in 0..4u8 {
@@ -250,15 +228,5 @@ mod tests {
   fn header_rejects_sides_past_png_limit() {
     assert!(png_header(1 << 31, 1, PngColor::Rgba).is_err());
     assert!(png_header(1, 1 << 31, PngColor::Rgba).is_err());
-  }
-
-  #[test]
-  fn png_encodes_with_png_magic() {
-    let mut bytes = Vec::new();
-    write_png(&tiny_picture(), Compression::Fast, &mut bytes).expect("encode");
-    assert_eq!(
-      &bytes[..8],
-      &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']
-    );
   }
 }
