@@ -12,6 +12,8 @@ use std::os::fd::AsFd;
 
 use anyhow::{Context, Result, anyhow, bail};
 use wayland_client::protocol::wl_shm;
+use zbus::fdo::DBusProxy;
+use zbus::names::BusName;
 use zbus::{Connection, Fd, Variant};
 
 use crate::Picture;
@@ -20,11 +22,36 @@ use crate::{BufferTransform, OutputInfo};
 use super::shm;
 
 const SERVICE: &str = "org.kde.KWin.ScreenShot2";
-const PATH: &str = "/org/kde/KWin/ScreenShot2";
 const NOT_AUTHORIZED: &str = "org.kde.KWin.ScreenShot2.Error.NoAuthorized";
 
+/// the capture methods of KWin's `org.kde.KWin.ScreenShot2`
+///
+/// each takes a target, capture options and the write end of a pipe for the
+/// pixels, and replies with the frame layout
+#[zbus::proxy(
+  interface = "org.kde.KWin.ScreenShot2",
+  default_path = "/org/kde/KWin/ScreenShot2"
+)]
+trait ScreenShot2 {
+  /// captures the output with wl_output name `name`
+  fn capture_screen(
+    &self,
+    name: &str,
+    options: &HashMap<&str, Variant<'_>>,
+    pipe: Fd<'_>,
+  ) -> zbus::Result<Reply>;
+
+  /// captures the window KWin knows by `uuid`
+  fn capture_window(
+    &self,
+    uuid: &str,
+    options: &HashMap<&str, Variant<'_>>,
+    pipe: Fd<'_>,
+  ) -> zbus::Result<Reply>;
+}
+
 pub(crate) struct KwinScreenshot {
-  conn: Connection,
+  proxy: ScreenShot2Proxy<'static>,
 }
 
 impl KwinScreenshot {
@@ -32,9 +59,10 @@ impl KwinScreenshot {
   ///
   /// checks that the service is there
   pub(super) fn connect() -> Result<Self> {
-    Ok(Self {
-      conn: session_bus_with(SERVICE)?,
-    })
+    let conn = session_bus_with(SERVICE)?;
+    let proxy = zbus::block_on(ScreenShot2Proxy::new(&conn, SERVICE))
+      .context("creating the ScreenShot2 proxy")?;
+    Ok(Self { proxy })
   }
 
   /// captures outputs with one `CaptureScreen` each
@@ -83,8 +111,7 @@ impl KwinScreenshot {
       ("native-resolution", Variant::from(true)),
       ("include-cursor", Variant::from(include_cursor)),
     ]);
-    self
-      .call("CaptureScreen", name, options)
+    call_with_pipe(async |pipe| self.proxy.capture_screen(name, &options, pipe).await)
       .with_context(|| format!("KWin CaptureScreen for {name}"))
   }
 
@@ -99,43 +126,29 @@ impl KwinScreenshot {
       ("include-decoration", Variant::from(true)),
       ("include-shadow", Variant::from(false)),
     ]);
-    let (frame, pipe) = self
-      .call("CaptureWindow", uuid, options)
-      .with_context(|| format!("KWin CaptureWindow for {uuid}"))?;
+    let (frame, pipe) =
+      call_with_pipe(async |pipe| self.proxy.capture_window(uuid, &options, pipe).await)
+        .with_context(|| format!("KWin CaptureWindow for {uuid}"))?;
     frame
       .read(pipe)
       .with_context(|| format!("reading KWin's frame for window {uuid}"))
   }
+}
 
-  /// makes one ScreenShot2 call with a pipe for the pixels
-  ///
-  /// the call is `method(target, options, pipe)`. returns the validated frame
-  /// layout and the read end of the pipe KWin is writing the pixels into
-  fn call(
-    &self,
-    method: &str,
-    target: &str,
-    options: HashMap<&str, Variant<'_>>,
-  ) -> Result<(RawFrame, PipeReader)> {
-    let (read, write) = std::io::pipe().context("creating the frame pipe")?;
-    let reply = zbus::block_on(self.conn.call_method(
-      Some(SERVICE),
-      PATH,
-      Some(SERVICE),
-      method,
-      &(target, options, Fd::from(write.as_fd())),
-    ));
-    // KWin holds its own copy now. ours has to close so a KWin that gives up
-    // mid-write ends our read with EOF instead of leaving it blocked
-    drop(write);
-    let reply: Reply = reply
-      .map_err(call_error)?
-      .body()
-      .deserialize()
-      .context("decoding KWin's reply")?;
-    let frame = RawFrame::from_reply(&reply)?;
-    Ok((frame, read))
-  }
+/// makes one ScreenShot2 call with a pipe for the pixels
+///
+/// `capture` sends the call with the pipe's write end. returns the validated
+/// frame layout and the read end of the pipe KWin is writing the pixels into
+fn call_with_pipe(
+  capture: impl AsyncFnOnce(Fd<'_>) -> zbus::Result<Reply>,
+) -> Result<(RawFrame, PipeReader)> {
+  let (read, write) = std::io::pipe().context("creating the frame pipe")?;
+  let reply = zbus::block_on(capture(Fd::from(write.as_fd())));
+  // KWin holds its own copy now. ours has to close so a KWin that gives up
+  // mid-write ends our read with EOF instead of leaving it blocked
+  drop(write);
+  let frame = RawFrame::from_reply(&reply.map_err(call_error)?)?;
+  Ok((frame, read))
 }
 
 /// connects to the session bus if something owns `service` on it
@@ -147,17 +160,11 @@ pub fn session_bus_with(service: &str) -> Result<Connection> {
     let conn = Connection::session()
       .await
       .context("connecting to the D-Bus session bus")?;
-    let reply = conn
-      .call_method(
-        Some("org.freedesktop.DBus"),
-        "/org/freedesktop/DBus",
-        Some("org.freedesktop.DBus"),
-        "NameHasOwner",
-        &service,
-      )
+    let name =
+      BusName::try_from(service).with_context(|| format!("parsing bus name {service:?}"))?;
+    let owned = async { DBusProxy::new(&conn).await?.name_has_owner(name).await }
       .await
       .with_context(|| format!("asking the session bus who owns {service}"))?;
-    let owned: bool = reply.body().deserialize()?;
     if !owned {
       bail!("nothing owns {service} on the session bus");
     }
