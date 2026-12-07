@@ -55,9 +55,9 @@ pub(crate) struct Stream {
   handle: HANDLE,
 }
 
-// a pipe handle is a kernel object usable from any thread; the daemon hands
-// each accepted stream to a worker thread. the raw HANDLE isn't auto-Send,
-// which is exactly what this impl asserts is safe here
+// SAFETY: a pipe handle is a kernel object usable from any thread, and Stream
+// owns its handle alone. the daemon hands each accepted stream to a worker
+// thread
 #[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for Stream {}
 
@@ -123,10 +123,9 @@ pub(crate) struct Listener {
   first: Cell<Option<HANDLE>>,
 }
 
-// the stored HANDLE and descriptor are only touched from the accept thread
-// that owns the Listener. wrapping them lets the daemon move the Listener
-// onto that thread. raw handles and pointers aren't auto-Send, which this
-// impl asserts is safe
+// SAFETY: the pipe HANDLE and the LocalAlloc'd descriptor have no thread
+// affinity, and the Listener owns both alone. the daemon moves it onto the
+// accept thread
 #[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for Listener {}
 
