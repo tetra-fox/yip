@@ -262,8 +262,11 @@ pub(crate) fn run(verbose: u8) -> Result<()> {
     let prewarm_h = start_prewarm(true);
     // the capture backend re-reads its output list per request, so
     // hot-plug just works without extra wiring
-    let capturer = yip_capture::new_for_platform()?;
-    Ok((capturer, prewarm_h.wait()?))
+    let capturer = yip_capture::new_for_platform();
+    // joined before either error returns. a prewarm thread still
+    // initializing the driver at exit hangs the process on NVIDIA
+    let warmed = prewarm_h.wait();
+    Ok((capturer?, warmed?))
   })?;
   tracing::info!("daemon ready");
 
