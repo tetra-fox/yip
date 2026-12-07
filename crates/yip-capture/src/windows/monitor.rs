@@ -100,12 +100,14 @@ unsafe extern "system" fn monitor_enum_proc(
   let got = unsafe { GetMonitorInfoW(hmon, std::ptr::from_mut(&mut mi).cast::<MONITORINFO>()) };
   if !got.as_bool() {
     // skip this monitor, keep enumerating the rest
+    tracing::debug!(hmonitor = ?hmon, "GetMonitorInfoW failed, skipping the monitor");
     return BOOL(1);
   }
 
   let name = wide_to_string(&mi.szDevice);
   let rect = mi.monitorInfo.rcMonitor;
   let physical = native_mode(&mi.szDevice).unwrap_or_else(|| {
+    tracing::debug!(name = %name, "display mode unavailable, using the monitor rect size");
     (
       (rect.right - rect.left).max(0) as u32,
       (rect.bottom - rect.top).max(0) as u32,
@@ -144,7 +146,12 @@ fn effective_dpi(hmon: HMONITOR) -> u32 {
   // SAFETY: hmon is the valid monitor handle from the enum callback. the
   // out-params are stack u32s
   let r = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
-  if r.is_ok() && dpi_x != 0 { dpi_x } else { 96 }
+  if r.is_ok() && dpi_x != 0 {
+    dpi_x
+  } else {
+    tracing::debug!(hmonitor = ?hmon, "GetDpiForMonitor failed, assuming 96 dpi");
+    96
+  }
 }
 
 /// decodes a null-terminated fixed wide buffer (szDevice) to a String

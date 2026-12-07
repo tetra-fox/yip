@@ -73,6 +73,11 @@ impl Capturer for WindowsCapturer {
   fn start_background_capture(&mut self, outputs: &[OutputInfo], include_cursor: bool) {
     let owned = outputs.to_vec();
     let ids = owned.iter().map(|o| o.id).collect();
+    tracing::debug!(
+      outputs = owned.len(),
+      cursor = include_cursor,
+      "background capture started"
+    );
     // the DDA path is d3d11 + cpu readback, independent of wgpu, so it can
     // run while the prewarm builds the d3d12 device and pipelines
     self.pending = Some(PendingCapture {
@@ -83,6 +88,12 @@ impl Capturer for WindowsCapturer {
   }
 
   fn capture_outputs(&mut self, request: OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
+    let _span = tracing::debug_span!(
+      "capture_outputs",
+      outputs = request.outputs.len(),
+      cursor = request.include_cursor,
+    )
+    .entered();
     // windows produces only shm (cpu rgba). a GpuPreferred request takes
     // the same path and downstream uploads it
     let request_ids: Vec<u64> = request.outputs.iter().map(|o| o.id).collect();
@@ -90,6 +101,7 @@ impl Capturer for WindowsCapturer {
       // the prefetch is reusable only if it captured the same outputs and
       // made the same cursor choice
       if p.ids == request_ids && p.include_cursor == request.include_cursor {
+        tracing::debug!("joining the background capture");
         return p
           .handle
           .join()
@@ -98,6 +110,7 @@ impl Capturer for WindowsCapturer {
       // the thread may still hold duplications of these outputs, and
       // DuplicateOutput refuses a second one from the same process. its
       // result is for another output set or cursor choice, so it goes unused
+      tracing::debug!("background capture doesn't match the request, capturing again");
       if p.handle.join().is_err() {
         tracing::debug!("stale background capture thread panicked");
       }
@@ -118,6 +131,7 @@ impl Capturer for WindowsCapturer {
     _delivery: OutputDelivery<'_>,
     _include_cursor: bool,
   ) -> Result<OutputCapture> {
+    let _span = tracing::debug_span!("capture_toplevel", ?handle).entered();
     let WindowHandle::Win32 { hwnd } = *handle;
     let frame = window::capture_window(HWND(hwnd as *mut std::ffi::c_void))?;
     Ok(OutputCapture::from_toplevel_frame(frame))

@@ -90,6 +90,7 @@ impl Duplicator {
         outs.push((desc.Monitor.0 as usize as u64, output1));
       }
       if outs.is_empty() {
+        tracing::trace!(adapter = ai - 1, "skipping adapter without desktop outputs");
         continue;
       }
       let (device, context) = match create_device(&adapter) {
@@ -99,6 +100,11 @@ impl Duplicator {
           continue;
         }
       };
+      tracing::debug!(
+        adapter = ai - 1,
+        outputs = outs.len(),
+        "d3d11 device created"
+      );
       for (hmonitor, output) in outs {
         monitors.push(MonitorTarget {
           hmonitor,
@@ -115,6 +121,8 @@ impl Duplicator {
   }
 
   pub(super) fn capture(&self, monitor_id: u64) -> Result<Picture> {
+    let _span =
+      tracing::debug_span!("dda_capture", monitor_id = format_args!("{monitor_id:#x}")).entered();
     let t = self
       .monitors
       .iter()
@@ -164,6 +172,7 @@ fn capture_output(
   // "available", so a plain acquire grabs black. skip priming frames and
   // wait for one that reports a real present
   let deadline = Instant::now() + FRAME_DEADLINE;
+  let mut priming = 0u32;
   let source: ID3D11Texture2D = loop {
     if Instant::now() >= deadline {
       bail!("duplication never presented a desktop frame");
@@ -181,6 +190,7 @@ fn capture_output(
       }
       Ok(()) => {
         // priming frame, no desktop content yet: release and retry
+        priming += 1;
         drop(resource);
         // SAFETY: pairs the successful AcquireNextFrame
         unsafe { dupl.ReleaseFrame() }.context("ReleaseFrame")?;
@@ -191,6 +201,7 @@ fn capture_output(
     }
   };
 
+  tracing::trace!(priming, ?rotation, "duplication presented a desktop frame");
   let picture = read_texture(device, context, &source, rotation);
   // SAFETY: pairs the successful AcquireNextFrame that produced `source`
   let released = unsafe { dupl.ReleaseFrame() };
@@ -337,6 +348,14 @@ impl DuplicationStream {
     let desc = unsafe { dupl.GetDesc() };
     let (width, height) = rotated_size(desc.ModeDesc.Width, desc.ModeDesc.Height, desc.Rotation);
     let refresh_hz = output_refresh_hz(&output);
+    tracing::debug!(
+      monitor_id = format_args!("{monitor_id:#x}"),
+      width,
+      height,
+      refresh_hz,
+      rotation = ?desc.Rotation,
+      "duplication stream opened",
+    );
     Ok(Self {
       device,
       context,
@@ -398,10 +417,14 @@ impl DuplicationStream {
       match pumped? {
         Pump::Frame => {
           self.map_staging()?;
+          tracing::trace!("duplication frame converted");
           return Ok(true);
         }
-        Pump::NoPresent => {}
-        Pump::Timeout => return Ok(false),
+        Pump::NoPresent => tracing::trace!("duplication update without a present"),
+        Pump::Timeout => {
+          tracing::trace!("duplication frame deadline passed");
+          return Ok(false);
+        }
         Pump::AccessLost => tracing::debug!("duplication access lost, re-duplicating the output"),
       }
     }
@@ -456,6 +479,7 @@ impl DuplicationStream {
         Ok(Some(dupl))
       }
       Err(e) if e.code() == E_ACCESSDENIED || e.code() == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE => {
+        tracing::trace!("output not available to duplicate yet: {e}");
         Ok(None)
       }
       Err(e) => Err(e).context("DuplicateOutput after access loss"),
@@ -611,6 +635,7 @@ fn rotate_rgba(
 fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
   // SAFETY: output is a live DXGI output
   let Ok(desc) = (unsafe { output.GetDesc() }) else {
+    tracing::debug!("output description unavailable, assuming 60 Hz");
     return 60;
   };
   let mut dm = DEVMODEW {
@@ -630,6 +655,10 @@ fn output_refresh_hz(output: &IDXGIOutput1) -> u32 {
   if ok.as_bool() && dm.dmDisplayFrequency > 1 {
     dm.dmDisplayFrequency
   } else {
+    tracing::debug!(
+      frequency = dm.dmDisplayFrequency,
+      "display refresh rate unknown, assuming 60 Hz",
+    );
     60
   }
 }

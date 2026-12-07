@@ -22,7 +22,15 @@ use crate::Picture;
 pub(super) fn capture_window(hwnd: HWND) -> Result<Picture> {
   let wr = window_rect(hwnd)?;
   // the visible frame with no drop shadow, matching the picker highlight
-  let fb = frame_bounds(hwnd).unwrap_or(wr);
+  let fb = frame_bounds(hwnd).unwrap_or_else(|| {
+    tracing::debug!("no dwm frame bounds, cropping to the window rect");
+    wr
+  });
+  tracing::debug!(
+    window = ?(wr.left, wr.top, wr.right, wr.bottom),
+    frame = ?(fb.left, fb.top, fb.right, fb.bottom),
+    "PrintWindow capture",
+  );
   let ww = wr.right - wr.left;
   let wh = wr.bottom - wr.top;
   if ww <= 0 || wh <= 0 {

@@ -34,6 +34,7 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
     return;
   }
   if ci.flags.0 & CURSOR_SHOWING.0 == 0 || ci.hCursor.is_invalid() {
+    tracing::debug!("cursor hidden, nothing to draw");
     return;
   }
 
@@ -45,8 +46,10 @@ pub(super) fn composite(pic: &mut Picture, info: &OutputInfo) {
   // still draws its visible part, so keep a cursor-sized margin
   const MARGIN: i32 = 128;
   if rel_x < -MARGIN || rel_y < -MARGIN || rel_x >= w + MARGIN || rel_y >= h + MARGIN {
+    tracing::trace!(monitor = ?info.name, "cursor not over this monitor");
     return;
   }
+  tracing::debug!(monitor = ?info.name, x = rel_x, y = rel_y, "drawing the cursor");
 
   // DrawIconEx positions the icon's top-left, and the cursor's hotspot sits
   // at the reported position, so offset back by it. GetIconInfo also
