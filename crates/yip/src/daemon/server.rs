@@ -260,11 +260,6 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   Ok(())
 }
 
-#[cfg(not(any(unix, windows)))]
-fn install_shutdown_signals(_tx: Sender<DaemonMsg>) -> Result<()> {
-  Ok(())
-}
-
 pub(crate) fn run(verbose: u8) -> Result<()> {
   // clients pass their own -v per request; this only controls the
   // daemon's logs. `RUST_LOG` overrides when set
