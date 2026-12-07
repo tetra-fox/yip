@@ -456,39 +456,37 @@ fn hinter(font: &Font, ppem: f32) -> HintingInstance {
 
 impl Shape {
   fn draw(font: &Font, id: GlyphId, ppem: f32, hinter: &HintingInstance) -> Self {
+    const IN_FONT: &str = "Font::glyph ids are in the font";
+    let glyph = font.outlines.get(id).expect(IN_FONT);
     let linear = || {
       font
         .face
         .glyph_metrics(Size::new(ppem), LocationRef::default())
         .advance_width(id)
-        // every glyph in the embedded subset has metrics. zero only for an
-        // id the font lacks, which `text` already asserts against
-        .unwrap_or_default()
-    };
-    let Some(glyph) = font.outlines.get(id) else {
-      return Self {
-        path: None,
-        advance: linear().round(),
-      };
+        .expect(IN_FONT)
     };
     let mut pen = PathPen(PathBuilder::new());
-    let advance = match glyph.draw(DrawSettings::hinted(hinter, false), &mut pen) {
-      Ok(metrics) => metrics.advance_width.unwrap_or_else(linear),
-      Err(e) => {
-        tracing::warn!("hinting ui glyph {id} at {ppem} ppem: {e}");
+    let drawn = glyph
+      .draw(DrawSettings::hinted(hinter, false), &mut pen)
+      .or_else(|e| {
+        tracing::warn!("hinting ui glyph {id} at {ppem} ppem, drawing it unhinted: {e}");
+        // a failed draw can leave part of the outline in the pen
         pen = PathPen(PathBuilder::new());
-        // unhinted at the same size, so the text stays readable
         let unhinted = DrawSettings::unhinted(Size::new(ppem), LocationRef::default());
-        glyph
-          .draw(unhinted, &mut pen)
-          .ok()
-          .and_then(|m| m.advance_width)
-          .unwrap_or_else(linear)
+        glyph.draw(unhinted, &mut pen)
+      });
+    match drawn {
+      Ok(metrics) => Self {
+        path: pen.0.finish(),
+        advance: metrics.advance_width.unwrap_or_else(linear),
+      },
+      Err(e) => {
+        tracing::warn!("drawing ui glyph {id} at {ppem} ppem, leaving it blank: {e}");
+        Self {
+          path: None,
+          advance: linear().round(),
+        }
       }
-    };
-    Self {
-      path: pen.0.finish(),
-      advance,
     }
   }
 }
