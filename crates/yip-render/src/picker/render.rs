@@ -82,7 +82,7 @@ impl TooltipTexture {
 
   /// draws `lines` at `scale` and uploads them, unless they're already up
   ///
-  /// returns the tooltip's size in physical px
+  /// returns the tooltip's size in physical px and whether it was redrawn
   fn update(
     &mut self,
     device: &wgpu::Device,
@@ -90,13 +90,13 @@ impl TooltipTexture {
     layout: &wgpu::BindGroupLayout,
     lines: &[String],
     scale: f32,
-  ) -> (u32, u32) {
+  ) -> ((u32, u32), bool) {
     if self
       .drawn
       .as_ref()
       .is_some_and(|(l, s)| l.as_slice() == lines && *s == scale)
     {
-      return self.size;
+      return (self.size, false);
     }
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
     let tip = crate::ui::tooltip(&refs, scale);
@@ -134,7 +134,7 @@ impl TooltipTexture {
     );
     self.drawn = Some((lines.to_vec(), scale));
     self.size = (tip.width, tip.height);
-    self.size
+    (self.size, true)
   }
 }
 
@@ -243,6 +243,7 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
     let sel = sel_rect.and_then(|r| local_uv_for_selection(r, placement));
 
     let mut uniforms = Uniforms::empty(pixel_size, state.freeze);
+    let mut tooltip_redrawn = false;
     uniforms.fade = fade;
     if let Some(sel) = sel {
       uniforms.selection_min = sel.min_uv.into();
@@ -269,13 +270,14 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
         state.tooltip_space,
       ) {
         let scale = placement.physical_per_logical().0 as f32;
-        let size = win.tooltip.update(
+        let (size, redrawn) = win.tooltip.update(
           &state.device,
           &state.queue,
           &state.tooltip_layout,
           &lines,
           scale,
         );
+        tooltip_redrawn = redrawn;
         place_tooltip(&mut uniforms, size, cv, placement, pixel_size, chrome_clear);
       }
       if state.freeze || state.live_mag {
@@ -289,14 +291,18 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
         );
       }
     }
-    if win.last_uniforms == Some(uniforms) {
-      continue;
+    let uniforms_changed = win.last_uniforms != Some(uniforms);
+    if uniforms_changed {
+      win.last_uniforms = Some(uniforms);
+      state
+        .queue
+        .write_buffer(&win.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
     }
-    win.last_uniforms = Some(uniforms);
-    state
-      .queue
-      .write_buffer(&win.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
-    mark_window_dirty(&mut state.dirty, i);
+    // a tooltip clamped at the monitor edge keeps its place while its text
+    // changes, so new text can come with equal uniforms
+    if uniforms_changed || tooltip_redrawn {
+      mark_window_dirty(&mut state.dirty, i);
+    }
   }
 }
 
@@ -475,19 +481,7 @@ pub(crate) fn build_picker_resources(
   stitch_layout: &wgpu::BindGroupLayout,
   cache: Option<&wgpu::PipelineCache>,
 ) -> PickerResources {
-  let tooltip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-    label: Some("tooltip"),
-    entries: &[wgpu::BindGroupLayoutEntry {
-      binding: 0,
-      visibility: wgpu::ShaderStages::FRAGMENT,
-      ty: wgpu::BindingType::Texture {
-        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-        view_dimension: wgpu::TextureViewDimension::D2,
-        multisampled: false,
-      },
-      count: None,
-    }],
-  });
+  let tooltip_layout = tooltip_bind_group_layout(device);
   let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
     label: Some("picker"),
     bind_group_layouts: &[Some(stitch_layout), Some(&tooltip_layout)],
@@ -510,6 +504,23 @@ pub(crate) fn build_picker_resources(
     tooltip_layout,
     pipeline,
   }
+}
+
+/// creates the bind group layout of the tooltip texture
+fn tooltip_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+  device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    label: Some("tooltip"),
+    entries: &[wgpu::BindGroupLayoutEntry {
+      binding: 0,
+      visibility: wgpu::ShaderStages::FRAGMENT,
+      ty: wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+      },
+      count: None,
+    }],
+  })
 }
 
 fn build_picker_pipeline(
@@ -899,8 +910,8 @@ pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
 /// draws and presents one window, returning whether it presented
 ///
 /// a frame the surface can't take right now goes back on the dirty queue:
-/// its uniforms are already written and the dedupe in `refresh_uniforms`
-/// won't queue it again
+/// its uniforms and tooltip are already written and the dedupe in
+/// `refresh_uniforms` won't queue it again
 pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<bool> {
   let Some(surface_texture) = acquire_texture(&state.windows[idx], &state.device)? else {
     mark_window_dirty(&mut state.dirty, idx);
@@ -978,5 +989,35 @@ mod tests {
     let wgsl: Vec<_> = wgsl.iter().map(|(n, o)| (n.as_str(), *o)).collect();
     assert_eq!(wgsl, rust);
     assert_eq!(span, size_of::<Uniforms>());
+  }
+
+  #[test]
+  fn tooltip_text_change_at_the_edge_redraws_with_equal_uniforms() {
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let layout = tooltip_bind_group_layout(&device);
+    let mut tooltip = TooltipTexture::new(&device, &layout, (1, 1));
+    let placements = [OutputCapture::for_test(0, 0, 1920, 1080, 1.0)];
+    let mon = &placements[0];
+    let pixel_size = [1.0 / 1920.0, 1.0 / 1080.0];
+    let mut frame = |cursor: (f64, f64)| {
+      let lines = tooltip_lines(
+        cursor,
+        None,
+        mon,
+        &placements,
+        yip_capture::CoordinateSpace::Logical,
+      )
+      .expect("cursor is on the monitor");
+      let (size, redrawn) = tooltip.update(&device, &queue, &layout, &lines, 1.0);
+      let mut uniforms = Uniforms::empty(pixel_size, false);
+      place_tooltip(&mut uniforms, size, cursor, mon, pixel_size, 0.0);
+      (uniforms, redrawn)
+    };
+    // the tooltip clamps against the right edge here, so a one-pixel move
+    // changes only its text
+    let (before, _) = frame((1900.0, 500.0));
+    let (after, redrawn) = frame((1901.0, 500.0));
+    assert!(before == after);
+    assert!(redrawn);
   }
 }

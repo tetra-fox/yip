@@ -237,8 +237,8 @@ pub(crate) fn tick_tween(state: &mut PickerState) {
 
 /// marks every window's uniforms for recomputing at the next render
 ///
-/// input only changes picker state. the uniforms and the tooltip they carry
-/// are derived once per rendered frame, however many events came before it
+/// input only changes picker state. the uniforms and the tooltip texture are
+/// derived once per rendered frame, however many events came before it
 pub(crate) fn invalidate(state: &mut PickerState) {
   for win in &mut state.windows {
     win.stale = true;
