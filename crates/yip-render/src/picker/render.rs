@@ -961,6 +961,8 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<bool>
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::picker::app::handle_picker_input;
+  use crate::picker::input::PickerInput;
 
   #[test]
   fn uniforms_match_the_shader_struct() {
@@ -1016,33 +1018,138 @@ mod tests {
     assert_eq!(size_line(tall), "400 x 2");
   }
 
+  /// builds a live picker without a magnifier source on the wgpu noop backend
+  fn noop_live_picker(captures: Vec<OutputCapture>) -> PickerState {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+      backends: wgpu::Backends::NOOP,
+      backend_options: wgpu::BackendOptions {
+        noop: wgpu::NoopBackendOptions::enabled(),
+        ..Default::default()
+      },
+      ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter =
+      pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("noop backend is enabled");
+    let (device, queue) =
+      pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        .expect("noop adapter has a device");
+    let stitch = crate::stitch::build_stitch_resources(&device, None);
+    let resources = build_picker_resources(&device, &stitch.bind_group_layout, None);
+    let (placements, screenshot_views, live_textures) =
+      upload_screenshots(&device, &queue, captures, &stitch, false).expect("shm upload");
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+    let windows = screenshot_views
+      .iter()
+      .zip(&placements)
+      .enumerate()
+      .map(|(placement_index, (view, p))| {
+        // SAFETY: the noop backend never reads the handles, and wgpu-core
+        // only checks that a display handle is present
+        let surface = unsafe {
+          instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(RawDisplayHandle::Web(
+              raw_window_handle::WebDisplayHandle::new(),
+            )),
+            raw_window_handle: RawWindowHandle::Web(raw_window_handle::WebWindowHandle::new(1)),
+          })
+        }
+        .expect("noop surface");
+        // noop surfaces offer no formats, so the config is never applied
+        let config = wgpu::SurfaceConfiguration {
+          usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+          format: PREWARMED_SURFACE_FORMAT,
+          color_space: wgpu::SurfaceColorSpace::Auto,
+          width: p.physical_size.0,
+          height: p.physical_size.1,
+          present_mode: wgpu::PresentMode::AutoVsync,
+          alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+          view_formats: vec![],
+          desired_maximum_frame_latency: 1,
+        };
+        let uniforms = Uniforms::empty(surface_pixel_size(&config), false);
+        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+          label: None,
+          contents: bytemuck::cast_slice(&[uniforms]),
+          usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+          label: None,
+          layout: &stitch.bind_group_layout,
+          entries: &[
+            wgpu::BindGroupEntry {
+              binding: 0,
+              resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+              binding: 1,
+              resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+            wgpu::BindGroupEntry {
+              binding: 2,
+              resource: uniform_buffer.as_entire_binding(),
+            },
+          ],
+        });
+        WindowState {
+          surface,
+          config,
+          bind_group,
+          uniform_buffer,
+          placement_index,
+          last_uniforms: Some(uniforms),
+          stale: false,
+          tooltip: TooltipTexture::new(&device, &resources.tooltip_layout, (1, 1)),
+        }
+      })
+      .collect();
+    PickerState {
+      staging_pool: std::sync::Arc::new(crate::gpu::StagingBufferPool::new(device.clone())),
+      device,
+      queue,
+      pipeline: resources.pipeline,
+      windows,
+      placements,
+      tooltip_space: yip_capture::CoordinateSpace::Logical,
+      tooltip_layout: resources.tooltip_layout,
+      screenshot_views,
+      live_textures,
+      live_mag: false,
+      stitch_pipeline: stitch.stitch_pipeline,
+      stitch_sampler: stitch.stitch_sampler,
+      bind_group_layout: stitch.bind_group_layout,
+      drag_start: None,
+      cursor_vd: None,
+      modifiers: Modifiers::default(),
+      toplevels: Vec::new(),
+      mode: PickerMode::Drag,
+      freeze: false,
+      hud_visible: true,
+      drag_clamp: None,
+      window_mode_hint_shown: false,
+      cursor_warp: None,
+      magnifier_viewport_pixels: DEFAULT_MAGNIFIER_VIEWPORT,
+      last_window_rect: None,
+      tween: None,
+      fade_start: None,
+      dirty: Vec::new(),
+    }
+  }
+
   #[test]
   fn tooltip_text_change_at_the_edge_redraws_with_equal_uniforms() {
-    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-    let layout = tooltip_bind_group_layout(&device);
-    let mut tooltip = TooltipTexture::new(&device, &layout, (1, 1));
-    let placements = [OutputCapture::for_test(0, 0, 1920, 1080, 1.0)];
-    let mon = &placements[0];
-    let pixel_size = [1.0 / 1920.0, 1.0 / 1080.0];
-    let mut frame = |cursor: (f64, f64)| {
-      let lines = tooltip_lines(
-        cursor,
-        None,
-        mon,
-        &placements,
-        yip_capture::CoordinateSpace::Logical,
-      )
-      .expect("cursor is on the monitor");
-      let (size, redrawn) = tooltip.update(&device, &queue, &layout, &lines, 1.0);
-      let mut uniforms = Uniforms::empty(pixel_size, false);
-      place_tooltip(&mut uniforms, size, cursor, mon, pixel_size, 0.0);
-      (uniforms, redrawn)
+    let mut state = noop_live_picker(vec![OutputCapture::for_test(0, 0, 1920, 1080, 1.0)]);
+    let move_to = |state: &mut PickerState, position: (f64, f64)| {
+      handle_picker_input(state, PickerInput::PointerMoved { position });
+      refresh_uniforms(state, |_| true);
     };
     // the tooltip clamps against the right edge here, so a one-pixel move
     // changes only its text
-    let (before, _) = frame((1900.0, 500.0));
-    let (after, redrawn) = frame((1901.0, 500.0));
-    assert!(before == after);
-    assert!(redrawn);
+    move_to(&mut state, (1900.0, 500.0));
+    let before = state.windows[0].last_uniforms;
+    state.dirty.clear();
+    move_to(&mut state, (1901.0, 500.0));
+    assert!(state.windows[0].last_uniforms == before);
+    assert_eq!(state.dirty, [0]);
   }
 }
