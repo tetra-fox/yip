@@ -249,8 +249,8 @@ impl PickerState {
   /// bounds the drag rect and its anchor stay inside
   ///
   /// `(min_x, min_y, max_x, max_y)`: the press monitor's clamp when
-  /// recording, else the desktop. a frozen rect past the desktop would pad the PNG with pixels the
-  /// overlay never showed
+  /// recording, else the desktop. a frozen rect past the desktop would pad
+  /// the PNG with pixels the overlay never showed
   pub(super) fn drag_bounds(&self) -> (f64, f64, f64, f64) {
     self
       .drag_clamp

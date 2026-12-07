@@ -102,9 +102,9 @@ pub fn pick_for_recording(
 ///
 /// returns the selected rect and the stitch resources on release, `Ok(None)`
 /// on cancel. `tooltip_space` sets the cursor/size readout's space (logical
-/// or physical max-scale). `toplevels` is the capturer's snapshot of mapped wayland toplevels
-/// (empty without ext-foreign-toplevel-list-v1), used to attach an
-/// identifier to each window-mode rect and ignored in display mode
+/// or physical max-scale). `toplevels` is the capturer's snapshot of mapped
+/// wayland toplevels (empty without ext-foreign-toplevel-list-v1), used to
+/// attach an identifier to each window-mode rect and ignored in display mode
 pub fn pick(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
