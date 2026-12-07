@@ -58,9 +58,6 @@ mod wayland {
     pub handles: [DmabufHandle; STREAM_BUFFERS],
     pub conv: FrameConverter,
     pub warmed: &'cap Prewarmed,
-    /// the encoder's fixed dimensions, the letterbox target after
-    /// any resize
-    pub target: (u32, u32),
   }
 
   impl FrameSource for WaylandFrameSource<'_> {
@@ -84,7 +81,7 @@ mod wayland {
           let mut conv = FrameConverter::new_fit(
             self.warmed,
             (self.stream.width, self.stream.height),
-            self.target,
+            self.conv.size(),
           );
           // carry the last real frame across the rebuild (the target
           // never changes size): resize animations renegotiate every

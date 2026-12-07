@@ -177,7 +177,7 @@ fn area_crop(
 #[allow(clippy::large_enum_variant)]
 enum Video<'cap> {
   Wayland(OutputStream<'cap>),
-  Pipewire(PipewireFrameSource),
+  Pipewire(PipewireFrameSource<'cap>),
 }
 
 impl<'cap> Video<'cap> {
@@ -189,12 +189,11 @@ impl<'cap> Video<'cap> {
     }
   }
 
-  /// let frames flow into `conv`. `target` is the encoder's size
+  /// let frames flow into `conv`, whose output size is the encoder's
   fn start(
     self,
     conv: FrameConverter,
     warmed: &'cap gpu::Prewarmed,
-    target: (u32, u32),
   ) -> Result<Box<dyn FrameSource + 'cap>> {
     match self {
       Self::Wayland(mut stream) => {
@@ -204,7 +203,6 @@ impl<'cap> Video<'cap> {
           handles,
           conv,
           warmed,
-          target,
         };
         source.stream.arm(0)?;
         Ok(Box::new(source))
@@ -350,7 +348,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
       let (video, screencast) = match capturer.open_output_feed(&output, &query, !rec.no_cursor)? {
         OutputFeed::Ext(stream) => (Video::Wayland(stream), None),
         OutputFeed::Pipewire(cast) => (
-          Video::Pipewire(PipewireFrameSource::connect(cast.node, &query, fps)?),
+          Video::Pipewire(PipewireFrameSource::connect(cast.node, &warmed, fps)?),
           Some(cast),
         ),
       };
@@ -449,7 +447,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     fps,
     max_frames: rec.duration.map(|secs| i64::from(secs) * i64::from(fps)),
   };
-  let mut source = video.start(conv, &warmed, (width, height))?;
+  let mut source = video.start(conv, &warmed)?;
   let result = session::run_recording(
     source.as_mut(),
     params,

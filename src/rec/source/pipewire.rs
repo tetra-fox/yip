@@ -12,7 +12,12 @@
 //! PipeWire negotiates a format only for an active stream, so the stream
 //! connects active and pauses as soon as the producer has fixated one. that
 //! settles the frame size before the countdown, and nothing flows until
-//! [`PipewireFrameSource::start`] reactivates it
+//! [`PipewireFrameSource::start`] reactivates it.
+//!
+//! a producer may renegotiate the size mid-recording (a cast window
+//! resizing). the encoder keeps the size it started at, so
+//! [`FrameSource::next_frame`] rebuilds the converter to letterbox the new
+//! size into it, the same as the wayland source
 
 use std::cell::RefCell;
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -36,6 +41,7 @@ use spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, SpaTypes};
 use super::FrameSource;
 use crate::capture::ModifierQuery;
 use crate::capture::dmabuf::{DmabufHandle, FOURCC_PREFERENCE};
+use crate::gpu::Prewarmed;
 use crate::rec::frames::FrameConverter;
 
 /// SPA's name for each DRM fourcc. SPA names bytes in memory order, DRM names
@@ -66,10 +72,12 @@ struct Negotiated {
 /// borrow held
 #[derive(Default)]
 struct Shared {
+  /// the newest fixated format. its size moves when the producer
+  /// renegotiates
   format: Option<Negotiated>,
-  /// set by [`PipewireFrameSource::start`]. frames from before that are
-  /// handed straight back
-  conv: Option<FrameConverter>,
+  /// set by [`PipewireFrameSource::start`], with the source size it was
+  /// built for. frames from before that are handed straight back
+  conv: Option<(FrameConverter, (u32, u32))>,
   /// a frame landed in `conv.rgba` since the last `next_frame`
   fresh: bool,
   /// why the stream can't deliver frames any more. the first one wins
@@ -82,25 +90,30 @@ impl Shared {
   }
 }
 
-pub struct PipewireFrameSource {
+pub struct PipewireFrameSource<'w> {
   // fields drop in order: the listener unregisters before the stream goes,
   // and the stream before the loop it runs on
   _listener: StreamListener<()>,
   stream: StreamRc,
   mainloop: pw::main_loop::MainLoopRc,
   shared: Rc<RefCell<Shared>>,
-  /// the newest frame, swapped out of the converter after each convert
+  /// rebuilds the converter when the size changes
+  warmed: &'w Prewarmed,
+  /// the newest frame, swapped out of the converter after each convert. it
+  /// stays the last frame across a converter rebuild, so a resize shows no
+  /// black frames
   rgba: Vec<u8>,
+  /// the size at connect, which the first converter is built for
   pub width: u32,
   pub height: u32,
 }
 
-impl PipewireFrameSource {
-  /// connect to `node` and negotiate a dmabuf format with at most `fps`
-  /// frames a second. returns once the producer has fixated one, with the
-  /// stream paused
-  pub fn connect(node: u32, modifier_query: ModifierQuery<'_>, fps: u32) -> Result<Self> {
-    let formats = format_pods(modifier_query, fps)?;
+impl<'w> PipewireFrameSource<'w> {
+  /// connect to `node` and negotiate a dmabuf format the `warmed` device
+  /// imports, with at most `fps` frames a second. returns once the producer
+  /// has fixated one, with the stream paused
+  pub fn connect(node: u32, warmed: &'w Prewarmed, fps: u32) -> Result<Self> {
+    let formats = format_pods(&crate::gpu::dmabuf_modifier_query(warmed), fps)?;
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None).context("pipewire main loop")?;
     let context = pw::context::ContextRc::new(&mainloop, None).context("pipewire context")?;
@@ -200,16 +213,18 @@ impl PipewireFrameSource {
       stream,
       mainloop,
       shared,
+      warmed,
       rgba: Vec::new(),
       width: format.width,
       height: format.height,
     })
   }
 
-  /// hand over the converter and let frames flow
+  /// hand over the converter, built for the size at connect, and let frames
+  /// flow
   pub fn start(&mut self, conv: FrameConverter) -> Result<()> {
     self.rgba = vec![0u8; conv.rgba.len()];
-    self.shared.borrow_mut().conv = Some(conv);
+    self.shared.borrow_mut().conv = Some((conv, (self.width, self.height)));
     self
       .stream
       .set_active(true)
@@ -217,7 +232,7 @@ impl PipewireFrameSource {
   }
 }
 
-impl FrameSource for PipewireFrameSource {
+impl FrameSource for PipewireFrameSource<'_> {
   fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
     loop {
       if self.take_frame()? {
@@ -230,6 +245,7 @@ impl FrameSource for PipewireFrameSource {
         .mainloop
         .loop_()
         .iterate(pw::loop_::Timeout::Finite(left));
+      self.refit()?;
       if left.is_zero() {
         return self.take_frame();
       }
@@ -241,7 +257,30 @@ impl FrameSource for PipewireFrameSource {
   }
 }
 
-impl PipewireFrameSource {
+impl PipewireFrameSource<'_> {
+  /// rebuild the converter when the producer renegotiated a new size, then
+  /// convert the frame [`on_process`] left queued for it. the new size
+  /// letterboxes into the converter's output, which is the encoder's size
+  fn refit(&mut self) -> Result<()> {
+    {
+      let mut s = self.shared.borrow_mut();
+      let format = s.format.expect("connect waited for a format");
+      let size = (format.width, format.height);
+      let (conv, src) = s.conv.as_mut().expect("frames flow only after start");
+      if *src == size {
+        return Ok(());
+      }
+      tracing::info!(
+        width = size.0,
+        height = size.1,
+        "source resized; letterboxing into the original canvas",
+      );
+      *conv = FrameConverter::new_fit(self.warmed, size, conv.size());
+      *src = size;
+    }
+    on_process(&self.stream, &self.shared)
+  }
+
   /// move a frame the callbacks converted into `self.rgba`. false when none
   /// landed since the last call
   fn take_frame(&mut self) -> Result<bool> {
@@ -252,7 +291,7 @@ impl PipewireFrameSource {
     if !std::mem::take(&mut s.fresh) {
       return Ok(false);
     }
-    let conv = s.conv.as_mut().expect("frames flow only after start");
+    let (conv, _) = s.conv.as_mut().expect("frames flow only after start");
     std::mem::swap(&mut self.rgba, &mut conv.rgba);
     Ok(true)
   }
@@ -375,21 +414,10 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
     width: info.size().width,
     height: info.size().height,
   };
-  {
-    let mut s = shared.borrow_mut();
-    if let Some(prev) = s.format
-      && (prev.width, prev.height) != (format.width, format.height)
-    {
-      bail!(
-        "the stream changed from {}x{} to {}x{}; a recording keeps one size",
-        prev.width,
-        prev.height,
-        format.width,
-        format.height
-      );
-    }
-    s.format = Some(format);
+  if format.width == 0 || format.height == 0 {
+    bail!("the producer fixated a zero-sized format");
   }
+  shared.borrow_mut().format = Some(format);
   let buffers = serialize(Object {
     type_: SpaTypes::ObjectParamBuffers.as_raw(),
     id: ParamType::Buffers.as_raw(),
@@ -410,8 +438,19 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
 }
 
 /// convert the newest queued frame. older ones go straight back to the
-/// producer, and the newest goes back when this returns
+/// producer, and the newest goes back when this returns. after a resize the
+/// frames stay queued until [`PipewireFrameSource::refit`] has a converter
+/// for the new size and calls this again
 fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<()> {
+  {
+    let s = shared.borrow();
+    let format = s.format.expect("buffers flow only after a format");
+    if let Some((_, src)) = &s.conv
+      && *src != (format.width, format.height)
+    {
+      return Ok(());
+    }
+  }
   let mut newest = None;
   while let Some(mut buffer) = stream.dequeue_buffer() {
     // a corrupted chunk carries no video, only metadata
@@ -429,7 +468,7 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
     return Ok(());
   };
   let s = &mut *shared.borrow_mut();
-  let Some(conv) = s.conv.as_mut() else {
+  let Some((conv, _)) = s.conv.as_mut() else {
     tracing::debug!("dropping a frame from before the recording started");
     return Ok(());
   };

@@ -157,6 +157,11 @@ impl FrameConverter {
     }
   }
 
+  /// the output frame's size, which stays the encoder's across a rebuild
+  pub const fn size(&self) -> (u32, u32) {
+    (self.width, self.height)
+  }
+
   /// render `frame`, a dmabuf of `src_size`, into the RGBA target and
   /// read it back into `self.rgba`. synchronous: when this returns, the
   /// gpu is done with the source buffer and its producer may reuse it
