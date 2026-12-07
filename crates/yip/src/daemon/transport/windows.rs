@@ -18,8 +18,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{
-  ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
-  INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
+  ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
+  HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
   ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -73,11 +73,14 @@ impl Read for Stream {
     }
     let mut read = 0u32;
     // SAFETY: handle is a live pipe end, buf is a valid slice and read is a
-    // valid out-param. a broken or closed peer surfaces as an Err, which
-    // read_exact turns into a failed request, same as a socket reset
-    unsafe { ReadFile(self.raw(), Some(buf), Some(&mut read), None) }
-      .map(|()| read as usize)
-      .map_err(os_error)
+    // valid out-param
+    match unsafe { ReadFile(self.raw(), Some(buf), Some(&mut read), None) } {
+      Ok(()) => Ok(read as usize),
+      // a closed peer reads as EOF, the way std's pipes and unix sockets
+      // report it. a probe that hangs up unsent is then a hangup, not an error
+      Err(e) if WIN32_ERROR::from_error(&e) == Some(ERROR_BROKEN_PIPE) => Ok(0),
+      Err(e) => Err(os_error(e)),
+    }
   }
 }
 
@@ -413,10 +416,28 @@ fn check_server_user(pipe: HANDLE) -> io::Result<()> {
 mod tests {
   use super::*;
   use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+  use windows::Win32::System::Pipes::CreatePipe;
 
   #[test]
   fn access_denied_keeps_its_kind() {
     let e = windows::core::Error::from_hresult(ERROR_ACCESS_DENIED.to_hresult());
     assert_eq!(os_error(e).kind(), io::ErrorKind::PermissionDenied);
+  }
+
+  #[test]
+  fn closed_peer_reads_as_eof() {
+    let (mut read, mut write) = (HANDLE::default(), HANDLE::default());
+    // SAFETY: both out-params are valid. the handles are owned below
+    unsafe { CreatePipe(&raw mut read, &raw mut write, None, 0) }.expect("anonymous pipe created");
+    // SAFETY: fresh handles that nothing else owns
+    let (read, write) = unsafe {
+      (
+        OwnedHandle::from_raw_handle(read.0),
+        OwnedHandle::from_raw_handle(write.0),
+      )
+    };
+    let mut stream = Stream { handle: read };
+    drop(write);
+    assert_eq!(stream.read(&mut [0u8; 1]).expect("a closed peer is EOF"), 0);
   }
 }
