@@ -1,11 +1,15 @@
-//! tracing-subscriber init. one entry point so the env-var vs -v
-//! precedence and formatter config live in one place
+//! tracing-subscriber init
+//!
+//! one entry point so the env-var vs -v precedence and formatter config
+//! live in one place
 
 use tracing_subscriber::EnvFilter;
 
-/// install the global tracing subscriber. `RUST_LOG` wins if set (allows
-/// per-crate filtering like `RUST_LOG=yip_capture=trace`). otherwise
-/// the `-v` count picks the level:
+/// installs the global tracing subscriber
+///
+/// `RUST_LOG` wins if set (allows per-crate filtering like
+/// `RUST_LOG=yip_capture=trace`). otherwise the `-v` count picks the
+/// level:
 ///
 /// - 0 (default): warn
 /// - 1 (-v):      info
