@@ -65,11 +65,7 @@ impl DuplicationStream {
   /// the id matches [`crate::OutputInfo::id`]. errors if that monitor is not
   /// among the DXGI outputs
   pub fn new(monitor_id: u64) -> Result<Self> {
-    let target = Duplicator::new()?
-      .monitors
-      .into_iter()
-      .find(|m| m.hmonitor == monitor_id)
-      .context("requested monitor is not among the DXGI outputs")?;
+    let target = Duplicator::new()?.into_target(monitor_id)?;
     let MonitorTarget {
       device,
       context,

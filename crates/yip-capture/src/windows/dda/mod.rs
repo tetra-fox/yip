@@ -129,12 +129,23 @@ impl Duplicator {
     fields(monitor_id = format_args!("{monitor_id:#x}"))
   )]
   pub(super) fn capture(&self, monitor_id: u64) -> Result<Picture> {
-    let t = self
+    let t = &self.monitors[self.position(monitor_id)?];
+    capture_output(&t.device, &t.context, &t.output)
+  }
+
+  /// takes the target of the monitor whose HMONITOR id is `monitor_id`
+  fn into_target(mut self, monitor_id: u64) -> Result<MonitorTarget> {
+    let i = self.position(monitor_id)?;
+    Ok(self.monitors.swap_remove(i))
+  }
+
+  /// returns the index of the monitor whose HMONITOR id is `monitor_id`
+  fn position(&self, monitor_id: u64) -> Result<usize> {
+    self
       .monitors
       .iter()
-      .find(|m| m.hmonitor == monitor_id)
-      .context("requested monitor is not among the DXGI outputs")?;
-    capture_output(&t.device, &t.context, &t.output)
+      .position(|m| m.hmonitor == monitor_id)
+      .with_context(|| format!("monitor {monitor_id:#x} is not among the DXGI outputs"))
   }
 }
 
