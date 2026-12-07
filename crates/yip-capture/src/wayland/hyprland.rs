@@ -19,11 +19,8 @@ use super::dmabuf::allocate_wl_buffer;
 use super::{HyprSessionState, WaylandCapturer, shm};
 
 impl WaylandCapturer {
-  /// Hyprland-native capture via `hyprland-toplevel-export-v1`, `handle`
-  /// being the truncated-to-u32 address from [`parse_hyprland_address`].
-  /// dmabuf first when the caller can import one; shm when it can't,
-  /// when the compositor offers no dmabuf layout, or when it rejects
-  /// our buffer at copy time
+  /// Hyprland-native capture of the window at `handle`, the
+  /// truncated-to-u32 address from [`parse_hyprland_address`]
   pub(super) fn capture_hyprland_toplevel(
     &mut self,
     handle: u32,
@@ -42,7 +39,7 @@ impl WaylandCapturer {
 
   /// dmabuf attempt for the hyprland path. `Ok(None)` means fall back
   /// to shm (no known DRM device, no dmabuf offer, unimportable format,
-  /// allocation failure, or the compositor rejected the buffer);
+  /// allocation failure, or the compositor rejected the buffer).
   /// protocol-level failures are `Err`
   fn hyprland_toplevel_dmabuf(
     &mut self,
@@ -50,9 +47,7 @@ impl WaylandCapturer {
     query: ModifierQuery<'_>,
     include_cursor: bool,
   ) -> Result<Option<OutputCapture>> {
-    // the export protocol never names a DRM device; allocate on the
-    // one the preceding output capture negotiated. none seen on this
-    // connection yet means shm
+    // no DRM device seen on this connection yet means shm
     let Some(dev) = self.state.last_dmabuf_dev else {
       return Ok(None);
     };
@@ -81,10 +76,6 @@ impl WaylandCapturer {
       if !fourcc_importable(fourcc) {
         return Ok(None);
       }
-      // no compositor modifier list either; offer everything our
-      // driver can sample and let the compositor's copy reject the
-      // buffer if its renderer can't write that layout (failed
-      // event, recovered below as the shm fallback)
       let modifiers = query(fourcc);
       if modifiers.is_empty() {
         return Ok(None);
@@ -161,13 +152,7 @@ impl WaylandCapturer {
     Ok(())
   }
 
-  /// shm driver for the hyprland path. flow:
-  /// 1. `capture_toplevel(handle)` creates a frame proxy
-  /// 2. compositor sends `buffer` / `linux_dmabuf` / `buffer_done`; we
-  ///    wait for buffer_done before allocating
-  /// 3. allocate a memfd-backed wl_shm buffer matching the announced
-  ///    format/size and call `frame.copy(buffer, ignore_damage=1)`
-  /// 4. wait for `ready` (or `failed`) and decode the buffer to RGBA
+  /// shm driver for the hyprland path
   fn hyprland_toplevel_shm(&mut self, handle: u32, include_cursor: bool) -> Result<Picture> {
     use std::os::fd::AsFd;
 
