@@ -270,8 +270,8 @@ impl OutputCapture {
 
 /// backend-neutral output metadata
 ///
-/// placement is in compositor logical pixels, the mode size in physical
-/// pixels
+/// placement is in compositor logical pixels, the current mode's on-screen
+/// size in physical pixels
 #[derive(Clone, Debug)]
 pub struct OutputInfo {
   /// opaque id, stable for the session
@@ -284,14 +284,16 @@ pub struct OutputInfo {
   pub logical_y: i32,
   pub logical_width: i32,
   pub logical_height: i32,
-  /// mode width in physical pixels
+  /// on-screen width of the current mode in physical pixels
   ///
-  /// zero when the backend reports no current mode. the scale is then
-  /// unknown, so scale-dependent optimizations don't apply
+  /// a 90 or 270 degree transform swaps the mode's sides. zero when the
+  /// backend reports no current mode. the scale is then unknown, so
+  /// scale-dependent optimizations don't apply
   pub physical_width: u32,
-  /// mode height in physical pixels
+  /// on-screen height of the current mode in physical pixels
   ///
-  /// zero when the backend reports no current mode
+  /// a 90 or 270 degree transform swaps the mode's sides. zero when the
+  /// backend reports no current mode
   pub physical_height: u32,
 }
 
