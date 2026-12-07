@@ -129,7 +129,7 @@ impl KwinScreenshot {
   }
 }
 
-/// a session bus connection, once something owns `service` on it
+/// connects to the session bus if something owns `service` on it
 ///
 /// KWin's services are only there under KWin, so this doubles as KWin
 /// detection
@@ -250,7 +250,7 @@ impl RawFrame {
   }
 }
 
-/// one entry of a KWin `a{sv}` reply as `T`
+/// reads one entry of a KWin `a{sv}` reply as `T`
 pub fn field<'a, T>(results: &'a HashMap<String, OwnedVariant>, key: &str) -> Result<T>
 where
   T: TryFrom<&'a OwnedVariant, Error = zbus::Error>,

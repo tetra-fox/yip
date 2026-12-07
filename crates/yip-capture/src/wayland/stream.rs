@@ -100,7 +100,7 @@ pub enum Feed<'a> {
 }
 
 impl WaylandCapturer {
-  /// open a recording feed on `output`
+  /// opens a recording feed on `output`
   ///
   /// the one place that picks the ext session or KWin's screencast for an
   /// output
@@ -122,7 +122,7 @@ impl WaylandCapturer {
     }
   }
 
-  /// open a recording feed on the window `handle` names
+  /// opens a recording feed on the window `handle` names
   ///
   /// by the route its compositor keys that handle to
   pub fn open_window_feed<'a>(
@@ -408,7 +408,7 @@ impl OutputStream<'_> {
     self.handles.take().expect("take_handles called once")
   }
 
-  /// request the next frame into buffer `index`
+  /// requests the next frame into buffer `index`
   ///
   /// the compositor writes it and signals ready. exactly one frame may be
   /// armed at a time
@@ -434,7 +434,7 @@ impl OutputStream<'_> {
     Ok(())
   }
 
-  /// pump events until the armed frame completes or `deadline` passes
+  /// pumps events until the armed frame completes or `deadline` passes
   ///
   /// the socket is drained with a zero timeout even when the
   /// deadline has already passed: a consumer running slower than the
@@ -524,7 +524,7 @@ impl OutputStream<'_> {
 }
 
 impl OutputStream<'_> {
-  /// reallocate the buffer pair after the source changed size
+  /// reallocates the buffer pair after the source changed size
   ///
   /// the session's new constraint batch may name another device or
   /// format. returns fresh import descriptions, and the caller rebuilds

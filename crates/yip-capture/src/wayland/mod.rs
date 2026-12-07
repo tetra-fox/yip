@@ -390,7 +390,7 @@ pub struct WaylandCapturer {
 }
 
 impl WaylandCapturer {
-  /// connect, bind globals, and roundtrip until outputs are advertised
+  /// connects, binds globals, and roundtrips until outputs are advertised
   pub fn new() -> Result<Self> {
     let conn = Connection::connect_to_env().context("connecting to the wayland compositor")?;
     let (bindings, state, event_queue, toplevel_list) = setup::setup(&conn)?;
