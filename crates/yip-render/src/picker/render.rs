@@ -8,6 +8,7 @@ use wgpu::util::DeviceExt;
 use crate::gpu::Prewarmed;
 use yip_capture::OutputCapture;
 
+use super::app::mark_window_dirty;
 use super::geom::{Modifiers, selection_corners};
 use crate::stitch::{StitchResources, upload_screenshots};
 
@@ -785,6 +786,38 @@ pub(super) const MAX_MAGNIFIER_VIEWPORT: u32 = 41;
 /// and the magnifier box can't be captured into their own zoom
 pub(crate) const MAGNIFIER_REGION_PAD: u32 = 8;
 
+/// the window's next swapchain texture, or `None` when it can't take a
+/// frame yet
+fn acquire_texture(
+  win: &WindowState,
+  device: &wgpu::Device,
+) -> Result<Option<wgpu::SurfaceTexture>> {
+  let mut reconfigured = false;
+  loop {
+    match win.surface.get_current_texture() {
+      wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+        return Ok(Some(t));
+      }
+      // hidden, or the compositor still holds every buffer. the next
+      // pump after an event tries again
+      wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+        return Ok(None);
+      }
+      // the swapchain no longer matches the surface. configure it again
+      // from the current config, once per frame so a surface that stays
+      // outdated can't spin here
+      wgpu::CurrentSurfaceTexture::Outdated if !reconfigured => {
+        win.surface.configure(device, &win.config);
+        reconfigured = true;
+      }
+      wgpu::CurrentSurfaceTexture::Outdated => return Ok(None),
+      wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Validation => {
+        bail!("picker surface lost");
+      }
+    }
+  }
+}
+
 /// apply the current `config` to the wgpu surface. the backend mutates
 /// `windows[idx].config` first
 pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
@@ -792,17 +825,15 @@ pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
   win.surface.configure(&state.device, &win.config);
 }
 
+/// draw and present one window. a frame the surface can't take right now
+/// goes back on the dirty queue: its uniforms are already written and the
+/// dedupe in `update_uniforms_and_redraw` won't queue it again
 pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
-  let win = &state.windows[idx];
-  let surface_texture = match win.surface.get_current_texture() {
-    wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-    wgpu::CurrentSurfaceTexture::Timeout
-    | wgpu::CurrentSurfaceTexture::Occluded
-    | wgpu::CurrentSurfaceTexture::Outdated => return Ok(()),
-    wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Validation => {
-      bail!("surface lost or invalid; recreate required");
-    }
+  let Some(surface_texture) = acquire_texture(&state.windows[idx], &state.device)? else {
+    mark_window_dirty(state, idx);
+    return Ok(());
   };
+  let win = &state.windows[idx];
   let view = surface_texture
     .texture
     .create_view(&wgpu::TextureViewDescriptor::default());

@@ -165,6 +165,9 @@ pub(crate) fn run(
   // the frozen desktop (== the live desktop), not an empty swapchain
   picker.fade_start = Some(std::time::Instant::now());
   update_uniforms_and_redraw(&mut picker);
+  // the reveal below renders every window itself. a frame it can't present
+  // goes back on the queue for the event loop
+  picker.dirty.clear();
 
   // reveal each overlay and immediately present its first frame. the overlays
   // were created hidden so the slow setup above (upload, pipeline) doesn't
@@ -176,7 +179,6 @@ pub(crate) fn run(
     reconfigure_surface(&mut picker, idx);
     render_window(&mut picker, idx)?;
   }
-  picker.dirty.clear();
 
   // pull keyboard focus to an overlay so key events (esc/arrows/space/tab)
   // arrive regardless of which monitor the pointer is over
