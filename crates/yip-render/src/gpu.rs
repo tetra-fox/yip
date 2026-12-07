@@ -1,8 +1,9 @@
-//! cross-cutting wgpu state. owned by the daemon across requests and by
-//! one-shot invocations for the lifetime of a single capture. the picker
-//! consumes `Prewarmed` to build its UI pipeline; the stitch paths
-//! consume it to build their offscreen render target; the capture backend
-//! gets queried for dmabuf modifier support through `dmabuf_modifier_query`
+//! the warmed wgpu device and the pipelines built on it
+//!
+//! the daemon keeps one [`Prewarmed`] across requests, a one-shot invocation
+//! keeps it for a single capture. the picker builds its UI pipeline from it, the
+//! stitch paths build their offscreen render target, and the capture backend
+//! queries dmabuf modifier support through [`dmabuf_modifier_query`]
 
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -12,34 +13,39 @@ use anyhow::{Context, Result, anyhow};
 use crate::picker::render::{PICKER_SHADER, PickerResources, build_picker_resources};
 use crate::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
 
-/// windowless wgpu state. the inner handles are cheap to clone (wgpu is
-/// Arc-backed); the daemon keeps one for the process lifetime so picker
-/// invocations skip the vulkan-loader + adapter-select walk
+/// windowless wgpu device, queue and prebuilt pipelines
+///
+/// the inner handles are Arc-backed, so cloning them is cheap. the daemon keeps
+/// one for the process lifetime so picker invocations skip the vulkan-loader +
+/// adapter-select walk
 pub struct Prewarmed {
   pub(crate) instance: wgpu::Instance,
   pub(crate) adapter: wgpu::Adapter,
   pub(crate) device: wgpu::Device,
   pub(crate) queue: wgpu::Queue,
-  /// persisted driver pipeline cache; `None` if unsupported or unwritable
+  /// driver pipeline cache persisted across runs
+  ///
+  /// `None` when the device lacks `PIPELINE_CACHE` or there is no cache path
   pub(crate) pipeline_cache: Option<wgpu::PipelineCache>,
-  /// shared stitch pipeline + BGL + sampler, built once so per-request
-  /// paths (create_stitch, create_picker_state) clone handles instead of
-  /// rebuilding
+  /// stitch layouts, pipeline and sampler, built once and cloned per request
   pub(crate) stitch_resources: StitchResources,
-  /// shared picker shader + render pipeline pre-built against the
-  /// prewarmed surface format, so create_picker_state clones a handle
-  /// instead of building. `None` on the one-shot stitch paths that don't
-  /// open the picker; create_picker_state then builds it on demand
+  /// picker shader and pipeline for the prewarmed surface format
+  ///
+  /// `None` on the one-shot stitch paths that don't open the picker.
+  /// create_picker_state then builds them on demand
   pub(crate) picker_resources: Option<PickerResources>,
-  /// staging buffers (`MAP_READ | COPY_DST`) recycled across stitches.
+  /// staging buffers recycled across stitches
+  ///
   /// a repeating-shape workload (the daemon serving the same full-desktop
   /// screenshot) reuses the buffer instead of re-mmapping ~96 MB
   pub(crate) staging_pool: Arc<StagingBufferPool>,
 }
 
-/// pool of `MAP_READ | COPY_DST` staging buffers. acquire takes the
-/// smallest free buffer at least as large as the request, so the buffers a
-/// full-desktop stitch leaves behind also serve later, smaller picker drags
+/// pool of `MAP_READ | COPY_DST` staging buffers
+///
+/// acquire takes the smallest free buffer at least as large as the request, so
+/// the buffers a full-desktop stitch leaves behind also serve later, smaller
+/// picker drags
 pub(crate) struct StagingBufferPool {
   device: wgpu::Device,
   /// oldest release first
@@ -47,8 +53,10 @@ pub(crate) struct StagingBufferPool {
 }
 
 impl StagingBufferPool {
-  /// the stitch keeps at most two tiles in flight (one renders while the
-  /// other is copied out), so two free buffers cover a whole stitch
+  /// free buffers kept, one per tile in flight
+  ///
+  /// the stitch keeps at most two tiles in flight (one renders while the other
+  /// is copied out)
   const CAPACITY: usize = 2;
 
   pub(crate) const fn new(device: wgpu::Device) -> Self {
@@ -58,8 +66,9 @@ impl StagingBufferPool {
     }
   }
 
-  /// pull a buffer of at least `size` bytes, falling back to a fresh
-  /// allocation if none in the pool is large enough. callers map only
+  /// takes the smallest pooled buffer of at least `size` bytes
+  ///
+  /// allocates a fresh one when none is large enough. callers map only
   /// `..size` of it
   pub(crate) fn acquire(&self, size: u64) -> wgpu::Buffer {
     {
@@ -82,8 +91,10 @@ impl StagingBufferPool {
     })
   }
 
-  /// return a buffer to the pool. caller must have called `unmap()`
-  /// already so the next acquire gets a buffer in COPY_DST state
+  /// returns a buffer to the pool
+  ///
+  /// the caller must have called `unmap()` already so the next acquire gets a
+  /// buffer in COPY_DST state
   pub(crate) fn release(&self, buf: wgpu::Buffer) {
     let mut free = self.free.lock().expect("staging pool mutex");
     // a full pool drops its oldest buffer, so the pool follows the sizes
@@ -192,20 +203,22 @@ impl Prewarm {
   }
 }
 
-/// spawn wgpu init on a background thread so the vulkan-loader + adapter
-/// selection overlaps with capture-backend setup. `needs_picker` gates
-/// building the picker render pipeline: `true` for the picker plan and the
-/// daemon (which serves any later request), `false` for one-shot stitch
+/// starts wgpu init on a background thread
+///
+/// the vulkan loader and adapter selection then overlap with capture-backend
+/// setup. `needs_picker` gates building the picker render pipeline: `true` for
+/// the picker plan and the daemon (which serves any later request), `false` for
+/// one-shot stitch
 pub fn start_prewarm(needs_picker: bool) -> Prewarm {
   Prewarm {
     handle: std::thread::spawn(move || prewarm(needs_picker)),
   }
 }
 
-/// build the modifier-query closure a `GpuPreferred` capture request
-/// carries, from the wgpu device. lives here so the capture trait stays
-/// free of wgpu types. on non-linux backends nobody calls it, so the
-/// closure returns an empty list
+/// builds the dmabuf modifier query a `GpuPreferred` capture request carries
+///
+/// lives here so the capture trait stays free of wgpu types. off linux no
+/// backend imports dmabufs, so the closure returns an empty list
 pub fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u64> + use<> {
   #[cfg(target_os = "linux")]
   {
@@ -219,9 +232,11 @@ pub fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u64> + u
   }
 }
 
-/// stable per-(adapter, shader-set) cache file. `None` if no cache dir.
-/// bump the `"v1"` tag below when pipeline create-info (formats, blend,
-/// topology) changes in a way that invalidates the on-disk cache
+/// returns the pipeline cache file for this adapter and shader set
+///
+/// `None` when the adapter has no cache key (every backend but Vulkan) or there
+/// is no cache dir. bump the `"v1"` tag below when pipeline create-info
+/// (formats, blend, topology) changes in a way that invalidates the on-disk cache
 fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
   use std::hash::{Hash, Hasher};
   let adapter_key = wgpu::util::pipeline_cache_key(&adapter.get_info())?;
@@ -239,9 +254,11 @@ fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
   )))
 }
 
-/// the user's cache dir from `XDG_CACHE_HOME` and `HOME`. the XDG base
-/// directory spec says to ignore a relative or empty `XDG_CACHE_HOME`, and
-/// a relative `HOME` would put the cache under the cwd just the same
+/// returns the user's cache dir from `XDG_CACHE_HOME` and `HOME`
+///
+/// the XDG base directory spec says to ignore a relative or empty
+/// `XDG_CACHE_HOME`, and a relative `HOME` would put the cache under the cwd
+/// just the same
 fn cache_home(
   xdg_cache_home: Option<std::ffi::OsString>,
   home: Option<std::ffi::OsString>,
@@ -258,9 +275,10 @@ fn cache_home(
     })
 }
 
-/// try to build a `PipelineCache` from a previously-saved file. returns
-/// `None` if the feature isn't enabled, the file doesn't exist or can't be
-/// read, or `create_pipeline_cache` rejects it
+/// builds the driver pipeline cache, seeded from the file a previous run saved
+///
+/// `None` when the device lacks `PIPELINE_CACHE` or there is no cache path. a
+/// missing, unreadable or mismatched file gives an empty cache
 fn load_pipeline_cache(
   device: &wgpu::Device,
   adapter: &wgpu::Adapter,
@@ -270,10 +288,10 @@ fn load_pipeline_cache(
   }
   let path = pipeline_cache_path(adapter)?;
   let data = std::fs::read(&path).ok();
-  // SAFETY: `data` is either bytes we wrote ourselves via `get_data()` in
-  // a previous run on this machine, or `None`. wgpu/Vulkan validates the
-  // header internally and falls back to an empty cache on mismatch (we
-  // pass `fallback: true`); the worst case is a wasted load attempt
+  // SAFETY: `data` is either bytes we wrote via `get_data()` in a previous run
+  // on this machine, or `None`. wgpu/Vulkan validates the header and, with
+  // `fallback: true`, falls back to an empty cache on mismatch. the worst case
+  // is a wasted load attempt
   let cache = unsafe {
     device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
       label: Some("yip-pipeline-cache"),
@@ -284,13 +302,13 @@ fn load_pipeline_cache(
   Some(cache)
 }
 
-/// best-effort save. `get_data` runs synchronously on the caller's
-/// thread; the disk write detaches to a worker so prewarm doesn't pay the
-/// I/O. the worker does no driver work, only `fs::write`, so it can
-/// outlive prewarm and die with the process (no NVIDIA cleanup race, see
-/// [[nvidia-prewarm-hang]]). a partial write from a mid-flight exit is
-/// recovered next start: `create_pipeline_cache` falls back to empty on
-/// bad data
+/// saves the cache to disk without blocking prewarm
+///
+/// `get_data` runs on the caller's thread and the disk write detaches to a
+/// worker. the worker does no driver work, only `fs::write`, so it can outlive
+/// prewarm and die with the process without racing NVIDIA's driver cleanup. a
+/// partial write from a mid-flight exit is recovered next start:
+/// `create_pipeline_cache` falls back to empty on bad data
 pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::Adapter) {
   let Some(data) = cache.get_data() else { return };
   let Some(path) = pipeline_cache_path(adapter) else {
@@ -301,7 +319,7 @@ pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::A
       .parent()
       .map_or(Ok(()), std::fs::create_dir_all)
       .and_then(|()| std::fs::write(&path, &data));
-    // the cache only speeds up the next start, so a failed write is logged, not fatal
+    // the cache only speeds up the next start, so a failed write only logs
     if let Err(e) = written {
       tracing::debug!("saving pipeline cache to {}: {e}", path.display());
     }
