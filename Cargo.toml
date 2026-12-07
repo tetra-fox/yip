@@ -167,3 +167,8 @@ panic = "abort"
 inherits = "release"
 debug = true
 strip = false
+
+# dependencies build without debuginfo, half of a cold `just ci` target dir.
+# yip's own crates keep it for stepping and backtraces
+[profile.dev.package."*"]
+debug = false
