@@ -114,8 +114,9 @@ pub(crate) fn serve() -> Result<()> {
 
   use wl_clipboard_rs::copy::{MimeType, Options, Source};
   // detach from the launching session so signals aimed at that
-  // terminal's jobs can't kill the clipboard later. a freshly spawned
-  // child is never a process-group leader, so this can't fail
+  // terminal's jobs can't kill the clipboard later
+  // SAFETY: setsid takes no arguments and touches no memory. a freshly
+  // spawned child is never a process-group leader, so it can't fail
   unsafe { libc::setsid() };
   let picture = read_payload(&mut std::io::stdin().lock())?;
   // encode here rather than letting a clipboard crate do it: the parent

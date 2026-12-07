@@ -137,6 +137,9 @@ fn tune_allocator_for_repeating_large_buffers() {
   }
   // 200 MiB: above the 96 MB output buffer and any plausible single
   // mtpng / wgpu / arboard alloc, below i32::MAX (mallopt takes c_int)
+  // SAFETY: mallopt only adjusts glibc's allocator tunables. it runs at
+  // daemon startup before any other thread exists, and both params are
+  // valid for it
   unsafe {
     mallopt(M_MMAP_THRESHOLD, 200 * 1024 * 1024);
     mallopt(M_TRIM_THRESHOLD, 200 * 1024 * 1024);
@@ -187,10 +190,11 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
   let [read_fd, write_fd] = fds;
   SIGNAL_WRITE_FD.store(write_fd, Ordering::Release);
 
-  // SAFETY: `signal(2)` is safe to call; handler only does write+load.
-  // the `as *const ()` step satisfies the strict-provenance pointer
-  // cast lint (sighandler_t is `usize` on this glibc)
+  // the `as *const ()` step satisfies the strict-provenance pointer cast
+  // lint (sighandler_t is `usize` on this glibc)
   let handler_ptr = shutdown_signal_handler as *const () as libc::sighandler_t;
+  // SAFETY: the handler is an extern "C" fn that only does an atomic load
+  // and write(2), both async-signal-safe
   unsafe {
     libc::signal(libc::SIGINT, handler_ptr);
     libc::signal(libc::SIGTERM, handler_ptr);

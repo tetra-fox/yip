@@ -19,6 +19,7 @@ fn endpoint_path() -> PathBuf {
   if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
     return PathBuf::from(dir).join(format!("{NAME}.sock"));
   }
+  // SAFETY: getuid takes no arguments and always succeeds
   let uid = unsafe { libc::getuid() };
   PathBuf::from(format!("/tmp/{NAME}-{uid}.sock"))
 }
