@@ -338,9 +338,13 @@ fn tooltip_lines(
   lines.extend(sel.map(|sel| {
     let size_scale = match tooltip_space {
       yip_capture::CoordinateSpace::Logical => 1.0,
-      yip_capture::CoordinateSpace::Physical => {
-        intended_output(all_placements, sel).map_or(global_scale, |plan| plan.max_scale)
-      }
+      yip_capture::CoordinateSpace::Physical => match intended_output(all_placements, sel) {
+        Some(plan) => plan.max_scale,
+        // a drag level with its anchor has no area and covers no monitor. it
+        // lies on the one under the cursor
+        None if sel.width() == 0.0 || sel.height() == 0.0 => placement.physical_per_logical().0,
+        None => global_scale,
+      },
     };
     let w = (sel.width() * size_scale).round() as i64;
     let h = (sel.height() * size_scale).round() as i64;
@@ -989,6 +993,27 @@ mod tests {
     let wgsl: Vec<_> = wgsl.iter().map(|(n, o)| (n.as_str(), *o)).collect();
     assert_eq!(wgsl, rust);
     assert_eq!(span, size_of::<Uniforms>());
+  }
+
+  #[test]
+  fn flat_drag_reads_its_size_at_the_monitor_scale() {
+    let placements = [OutputCapture::for_test(0, 0, 1920, 1080, 2.0)];
+    let size_line = |sel: Rect| {
+      tooltip_lines(
+        (300.0, 100.0),
+        Some(sel),
+        &placements[0],
+        &placements,
+        yip_capture::CoordinateSpace::Physical,
+      )
+      .expect("cursor is on the monitor")
+      .pop()
+      .expect("a selection adds its size line")
+    };
+    let flat = Rect::from_corners((100.0, 100.0), (300.0, 100.0));
+    let tall = Rect::from_corners((100.0, 100.0), (300.0, 101.0));
+    assert_eq!(size_line(flat), "400 x 0");
+    assert_eq!(size_line(tall), "400 x 2");
   }
 
   #[test]
