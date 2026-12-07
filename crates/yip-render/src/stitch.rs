@@ -6,7 +6,7 @@
 //! and explicit-region capture (`-r` / `-R`, may span monitors).
 //!
 //! picker-only state (windows, surfaces, render pipeline) lives in
-//! [`crate::picker::render`]; this file is the stitch logic plus the
+//! `picker::render`; this file is the stitch logic plus the
 //! shared resources both paths need
 
 use std::io::Write;
@@ -44,7 +44,7 @@ pub struct StitchCtx<'a> {
 
 /// owned bundle of stitch-relevant GPU + capture state. built by
 /// [`create_stitch`] for the full-desktop/explicit-region paths, or moved
-/// out of a [`crate::picker::render::PickerState`] via `into_stitch_assets`
+/// out of a `PickerState` via `into_stitch_assets`
 /// after the picker UI drops
 pub struct Stitch {
   pub(crate) device: wgpu::Device,

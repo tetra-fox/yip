@@ -93,7 +93,7 @@ pub(crate) fn default_bindings() -> Vec<Binding> {
   ]
 }
 
-/// ctrl+shift+<key>, the shared shape of the defaults
+/// `ctrl+shift+<key>`, the shared shape of the defaults
 const fn chord(key: Key) -> Chord {
   Chord {
     ctrl: true,
