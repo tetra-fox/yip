@@ -1,3 +1,5 @@
+//! the yip command: screenshots, `yip rec` and the warm capture daemon
+
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
