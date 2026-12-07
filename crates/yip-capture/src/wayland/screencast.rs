@@ -46,12 +46,14 @@ impl WaylandCapturer {
     include_cursor: bool,
   ) -> Result<Screencast> {
     let OutputPath::Kwin { screencast, .. } = &self.bindings.output_path else {
-      bail!("this compositor offers ext-image-copy-capture, not KWin's screencast");
+      bail!(
+        "KWin's screencast is missing, and recording on this compositor goes through ext-image-copy-capture"
+      );
     };
     // a proxy is a refcounted handle. the clone lets the request go out while
     // the reply wait borrows the capturer mutably
     let manager: ZkdeScreencastUnstableV1 = screencast.clone().context(
-      "KWin doesn't expose zkde_screencast_unstable_v1 to yip; \
+      "KWin doesn't expose zkde_screencast_unstable_v1 to yip. \
        Plasma before 6.8 only lets apps allowlisted in a .desktop file record",
     )?;
     let pointer = u32::from(if include_cursor {
