@@ -88,17 +88,23 @@ impl StagingBufferPool {
 
 pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
     pollster::block_on(async {
-        let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        let instance_desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         #[cfg(target_os = "windows")]
-        if std::env::var_os("WGPU_BACKEND").is_none() {
-            instance_desc.backends = wgpu::Backends::DX12;
-        }
-        // release builds drop the d3d12 debug/validation layers, which slow
-        // wgpu's per-adapter device probing inside request_adapter
-        #[cfg(all(target_os = "windows", not(debug_assertions)))]
-        {
-            instance_desc.flags = wgpu::InstanceFlags::empty();
-        }
+        let instance_desc = wgpu::InstanceDescriptor {
+            backends: if std::env::var_os("WGPU_BACKEND").is_none() {
+                wgpu::Backends::DX12
+            } else {
+                instance_desc.backends
+            },
+            // release builds drop the d3d12 debug/validation layers, which slow
+            // wgpu's per-adapter device probing inside request_adapter
+            flags: if cfg!(debug_assertions) {
+                instance_desc.flags
+            } else {
+                wgpu::InstanceFlags::empty()
+            },
+            ..instance_desc
+        };
         let instance = wgpu::Instance::new(instance_desc);
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {

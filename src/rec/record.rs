@@ -261,10 +261,13 @@ fn pick_recording_area(
 
 pub fn record(rec: &RecCli) -> Result<()> {
     let target = rec.target();
+    // TODO(linux): default fps to the wayland output's refresh rate like the
+    // windows path does (DuplicationStream::refresh_hz); 60 until that's wired
+    let fps = rec.fps.unwrap_or(60);
     // fail fast on encoder availability before any capture setup or
     // countdown. the real open happens after the countdown, so a
     // cancelled countdown leaves no file behind
-    let codec = encoder::pick(rec.encoder, rec.fps)?;
+    let codec = encoder::pick(rec.encoder, fps)?;
 
     // the interactive recording target resolves through the picker overlay
     let prewarm = gpu::start_prewarm(true);
@@ -348,8 +351,7 @@ pub fn record(rec: &RecCli) -> Result<()> {
     }
 
     eprintln!(
-        "recording {output_name} ({width}x{height} @ {}fps, {codec}); Ctrl-C to stop",
-        rec.fps,
+        "recording {output_name} ({width}x{height} @ {fps}fps, {codec}); Ctrl-C to stop",
     );
     install_stop_handler();
 
@@ -383,9 +385,6 @@ pub fn record(rec: &RecCli) -> Result<()> {
 
     let handles = stream.take_handles();
     let conv = FrameConverter::new(&warmed, handles, (stream.width, stream.height), crop);
-    // TODO(linux): default fps to the wayland output's refresh rate like the
-    // windows path does (DuplicationStream::refresh_hz); 60 until that's wired
-    let fps = rec.fps.unwrap_or(60);
     // capture starts after the countdown so no countdown-time audio
     // leaks in; from here both clocks (video ticks, audio samples)
     // count from the same start
