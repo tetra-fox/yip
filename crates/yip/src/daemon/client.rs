@@ -30,6 +30,22 @@ pub(crate) fn try_dispatch(cli: &Cli) -> Result<Option<i32>> {
   Ok(Some(resp.exit_code))
 }
 
+/// `yip daemon status`: print whether a daemon accepts a connection at the
+/// endpoint, and return whether one did
+pub(crate) fn status() -> bool {
+  let endpoint = transport::endpoint_display();
+  match transport::connect() {
+    Ok(_) => {
+      println!("running at {endpoint}");
+      true
+    }
+    Err(e) => {
+      println!("not running ({endpoint}: {e})");
+      false
+    }
+  }
+}
+
 /// ask a running daemon to shut down (`yip daemon stop`). a no-op with a
 /// note when nothing is running, so it's safe to call unconditionally
 pub(crate) fn stop() -> Result<()> {

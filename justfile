@@ -63,8 +63,7 @@ daemon-restart: daemon-stop daemon
 
 # check whether a daemon is running and where its socket lives
 daemon-status:
-    @pgrep -af "[y]ip daemon" || echo "no daemon process"
-    @ls -la "${XDG_RUNTIME_DIR:-/tmp}/yip.sock" 2>/dev/null || ls -la "/tmp/yip-$(id -u).sock" 2>/dev/null || echo "no daemon socket"
+    -@cargo run --quiet -- daemon status
 
 # sampling profiler (samply). Pass-through args, e.g. `just profile -r -c`
 profile *ARGS: profile-build

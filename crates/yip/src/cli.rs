@@ -232,6 +232,10 @@ pub(crate) enum DaemonAction {
   },
   /// stop the running daemon
   Stop,
+  /// show whether a daemon is running and where it listens
+  ///
+  /// exits 0 when a daemon accepts a connection, 1 otherwise
+  Status,
   /// (windows) start the daemon now and register it to run at every logon
   #[cfg(windows)]
   Install,

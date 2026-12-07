@@ -151,6 +151,13 @@ fn run() -> Result<ExitCode> {
         daemon::server::run(verbose)
       }
       cli::DaemonAction::Stop => daemon::client::stop(),
+      cli::DaemonAction::Status => {
+        return Ok(if daemon::client::status() {
+          ExitCode::SUCCESS
+        } else {
+          ExitCode::FAILURE
+        });
+      }
       #[cfg(windows)]
       cli::DaemonAction::Install => daemon::autostart::install(),
       #[cfg(windows)]
