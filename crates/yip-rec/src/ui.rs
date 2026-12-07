@@ -607,8 +607,6 @@ struct UiState {
 
   spec: UiSpec,
   control: Arc<UiControl>,
-  countdown_started: Instant,
-  recording_started: Option<Instant>,
 
   layer: Option<LayerSurface>,
   viewport: Option<WpViewport>,
@@ -669,6 +667,27 @@ struct UiState {
 impl UiState {
   fn phase(&self) -> u8 {
     self.control.phase.load(Ordering::Acquire)
+  }
+
+  /// time left in the countdown on the session's clock, the whole
+  /// countdown until the session starts it
+  fn countdown_left(&self) -> Duration {
+    let whole = Duration::from_secs(self.spec.countdown.into());
+    self
+      .control
+      .countdown_end
+      .get()
+      .map_or(whole, |end| end.saturating_duration_since(Instant::now()))
+  }
+
+  /// time since the instant video frame 0 stands for, zero until the
+  /// encoder starts
+  fn recording_elapsed(&self) -> Duration {
+    self
+      .control
+      .recording_start
+      .get()
+      .map_or(Duration::ZERO, Instant::elapsed)
   }
 
   /// the chrome has nothing left to show: the recording ended, or it
@@ -786,8 +805,6 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     pool,
     spec,
     control,
-    countdown_started: Instant::now(),
-    recording_started: None,
     layer: None,
     viewport: None,
     geom: None,
@@ -852,9 +869,6 @@ fn show(
 
   while !state.finished() {
     let phase = state.phase();
-    if phase == PHASE_RECORDING && state.recording_started.is_none() {
-      state.recording_started = Some(Instant::now());
-    }
     // track at the display's paint cadence: a moving window causes
     // paints, each paint fires our frame callback, and we re-poll
     // its geometry then. the TICK wait below still bounds
@@ -896,16 +910,15 @@ fn show(
   Ok(())
 }
 
-/// animation step for redraw dedup: countdown ticks at 10hz (ring lerp
-/// + digit), recording at 10hz (elapsed readout)
+/// animation step for redraw dedup: one per TICK of the countdown (ring
+/// lerp and digit) or of the recording (elapsed readout)
 fn anim_step(state: &UiState, phase: u8) -> u32 {
-  match phase {
-    PHASE_COUNTDOWN => (state.countdown_started.elapsed().as_millis() / 100) as u32,
-    PHASE_RECORDING => state
-      .recording_started
-      .map_or(0, |t| (t.elapsed().as_millis() / 100) as u32),
-    _ => 0,
-  }
+  let clock = match phase {
+    PHASE_COUNTDOWN => state.countdown_left(),
+    PHASE_RECORDING => state.recording_elapsed(),
+    _ => Duration::ZERO,
+  };
+  (clock.as_millis() / TICK.as_millis()) as u32
 }
 
 fn redraw(state: &mut UiState, phase: u8) -> bool {
@@ -954,14 +967,14 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
     }
   }
   let clear_rects = std::mem::take(&mut state.clear_rects);
+  let countdown_left = state.countdown_left();
+  let elapsed = state.recording_elapsed();
   let UiState {
     pool,
     spec,
     buffer,
     geom,
     layer,
-    countdown_started,
-    recording_started,
     panel_pointer,
     ..
   } = state;
@@ -970,8 +983,8 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   let canvas = buffer
     .canvas(pool)
     .context("buffer canvas unavailable after release check")?;
-  let countdown = spec.countdown;
-  let countdown_left = 0.max(i64::from(countdown) - countdown_started.elapsed().as_secs() as i64);
+  // the digit counts whole seconds down to 1, like the terminal's
+  let digit = countdown_left.as_secs_f64().ceil() as u64;
 
   if fresh {
     fill(canvas, 0x0000_0000);
@@ -993,7 +1006,8 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
       // recording
       let ring_color = match phase {
         PHASE_COUNTDOWN => {
-          let t = (countdown_started.elapsed().as_secs_f32() / (countdown.max(1) as f32)).min(1.0);
+          let len = spec.countdown.max(1) as f32;
+          let t = 1.0 - (countdown_left.as_secs_f32() / len).min(1.0);
           lerp_color(COLOR_WHITE, COLOR_LIGHT_BLUE, t)
         }
         _ => COLOR_GREEN,
@@ -1019,13 +1033,12 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         if phase == PHASE_COUNTDOWN {
           // the digit alone, larger: it's the whole message
           let font = geom.px(3.0);
-          let text = format!("{countdown_left}");
+          let text = digit.to_string();
           let tx = panel.x as u32 + area.saturating_sub(text_width(&text, font)) / 2;
           let ty = panel.y as u32 + (panel.h.saturating_sub(7 * font)) / 2;
           p.text(&text, tx, ty, font, COLOR_TEXT);
         } else {
-          let e = recording_started.map_or(Duration::ZERO, |t| t.elapsed());
-          let total = e.as_secs();
+          let total = elapsed.as_secs();
           // tenths read well early and crowd the buttons past
           // ten minutes, where they stop meaning anything
           let text = if total >= 600 {
@@ -1035,7 +1048,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
               "{}:{:02}.{}",
               total / 60,
               total % 60,
-              e.subsec_millis() / 100
+              elapsed.subsec_millis() / 100
             )
           };
           let font = geom.px(2.0);
@@ -1048,7 +1061,7 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
           let total_w = 2 * dot_r + dot_gap + tw;
           let x0 = panel.x as u32 + area.saturating_sub(total_w) / 2;
           let cy = panel.y as u32 + panel.h / 2;
-          let pulse = (e.as_secs_f32() * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+          let pulse = (elapsed.as_secs_f32() * std::f32::consts::TAU).sin() * 0.5 + 0.5;
           p.circle(
             x0 + dot_r,
             cy,
@@ -1105,12 +1118,12 @@ fn draw(state: &mut UiState, phase: u8) -> Result<()> {
         h: ov.h - 2,
       };
       p.rounded_rect(&inner, corner.saturating_sub(1), COLOR_PANEL_BG);
-      let digit = format!("{countdown_left}");
+      let text = digit.to_string();
       let dfont = geom.px(8.0);
       let hfont = geom.px(2.0);
       let pad = geom.px(8.0);
-      let dx = ov.x as u32 + ov.w.saturating_sub(text_width(&digit, dfont)) / 2;
-      p.text(&digit, dx, ov.y as u32 + pad, dfont, COLOR_TEXT);
+      let dx = ov.x as u32 + ov.w.saturating_sub(text_width(&text, dfont)) / 2;
+      p.text(&text, dx, ov.y as u32 + pad, dfont, COLOR_TEXT);
       let hint = "CTRL-C TO STOP";
       let hx = ov.x as u32 + ov.w.saturating_sub(text_width(hint, hfont)) / 2;
       p.text(

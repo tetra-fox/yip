@@ -18,6 +18,7 @@
 //! consume it; a platform without chrome still shares the flags
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread;
@@ -44,6 +45,10 @@ pub(crate) struct UiControl {
   pub stop: AtomicBool,
   /// recording-phase abort button: finalize, then delete the file
   pub abort: AtomicBool,
+  /// when the countdown ends, set as it starts
+  pub countdown_end: OnceLock<Instant>,
+  /// the instant video frame 0 stands for, set as the encoder starts
+  pub recording_start: OnceLock<Instant>,
 }
 
 impl UiControl {
@@ -53,6 +58,8 @@ impl UiControl {
       cancel: AtomicBool::new(false),
       stop: AtomicBool::new(false),
       abort: AtomicBool::new(false),
+      countdown_end: OnceLock::new(),
+      recording_start: OnceLock::new(),
     }
   }
 }
@@ -60,7 +67,9 @@ impl UiControl {
 /// tick the countdown, watching every way out (signal, esc, abort).
 /// errors mean cancelled: the encoder isn't open yet, no file exists
 pub(crate) fn countdown(secs: u32, control: &UiControl, hard_stop: &AtomicBool) -> Result<()> {
-  let end = Instant::now() + Duration::from_secs(u64::from(secs));
+  let end = *control
+    .countdown_end
+    .get_or_init(|| Instant::now() + Duration::from_secs(u64::from(secs)));
   let mut next_print = secs;
   loop {
     let now = Instant::now();
@@ -278,7 +287,7 @@ fn encode_loop(
 
   let frame_dur = Duration::from_secs_f64(1.0 / f64::from(params.fps));
   // the instant video frame 0 stands for, and the origin audio lines up to
-  let start = Instant::now();
+  let start = *control.recording_start.get_or_init(Instant::now);
   let mut audio_align = AudioAlign::new(start);
   let mut current: Option<Vec<u8>> = None;
 
@@ -646,6 +655,13 @@ mod tests {
       record_unattended("static", FakeSource::new(1, After::Idle), Some(3), None);
     result.expect("recording");
     assert!(has_trailer(&bytes), "no trailer written");
+  }
+
+  #[test]
+  fn countdown_publishes_its_end_to_the_chrome() {
+    let control = UiControl::new();
+    countdown(0, &control, &AtomicBool::new(false)).unwrap();
+    assert!(control.countdown_end.get().is_some());
   }
 
   const NANOS_PER_FRAME: f64 = 1e9 / RATE as f64;
