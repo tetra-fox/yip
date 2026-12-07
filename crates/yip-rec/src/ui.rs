@@ -18,8 +18,9 @@
 //! destination and the input region, which the protocol requires.
 //!
 //! full-monitor recordings have no outside space for a ring, so they
-//! get a transient centered countdown overlay instead, torn down when
-//! the phase flips to recording, before the encoder ingests a frame.
+//! get a transient centered countdown overlay instead.
+//! [`UiHandle::begin_recording`] waits for it to be torn down, so capture
+//! starts without it.
 //!
 //! chrome failure is never fatal: a compositor without layer-shell
 //! records fine, it just gets no on-screen controls (ctrl-c stops)
@@ -109,9 +110,23 @@ pub(crate) struct UiSpec {
 pub(crate) struct UiHandle {
   pub control: Arc<UiControl>,
   thread: Option<std::thread::JoinHandle<()>>,
+  /// the chrome is the fullscreen countdown overlay, which sits inside the
+  /// recorded area
+  overlay: bool,
 }
 
 impl UiHandle {
+  /// enter the recording phase. with the fullscreen countdown overlay this
+  /// waits for the ui thread to exit, which it does once the compositor has
+  /// processed the overlay's destroy, so no frame composited after this
+  /// returns shows it
+  pub(crate) fn begin_recording(&mut self) {
+    self.control.phase.store(PHASE_RECORDING, Ordering::Release);
+    if self.overlay {
+      self.join();
+    }
+  }
+
   /// signal the thread to tear down and wait for it. also runs on
   /// drop; this exists for eager teardown at a known point
   pub(crate) fn shutdown(mut self) {
@@ -120,6 +135,10 @@ impl UiHandle {
 
   fn finish(&mut self) {
     self.control.phase.store(PHASE_DONE, Ordering::Release);
+    self.join();
+  }
+
+  fn join(&mut self) {
     if let Some(t) = self.thread.take() {
       // a panic in the ui thread is discarded since chrome failure is
       // never fatal
@@ -137,6 +156,7 @@ impl Drop for UiHandle {
 pub(crate) fn spawn(spec: UiSpec) -> UiHandle {
   let control = Arc::new(UiControl::new());
   let thread_control = control.clone();
+  let overlay = matches!(spec.mode, UiMode::Fullscreen);
   let thread = std::thread::Builder::new()
     .name("rec-ui".into())
     .spawn(move || {
@@ -151,7 +171,11 @@ pub(crate) fn spawn(spec: UiSpec) -> UiHandle {
       None
     }
   };
-  UiHandle { control, thread }
+  UiHandle {
+    control,
+    thread,
+    overlay,
+  }
 }
 
 // ui element sizes in logical units so apparent size holds across
@@ -647,6 +671,17 @@ impl UiState {
     self.control.phase.load(Ordering::Acquire)
   }
 
+  /// the chrome has nothing left to show: the recording ended, or it
+  /// started and the chrome is the countdown overlay, which would be in
+  /// the frames
+  fn finished(&self) -> bool {
+    match self.phase() {
+      PHASE_DONE => true,
+      PHASE_RECORDING => matches!(self.spec.mode, UiMode::Fullscreen),
+      _ => false,
+    }
+  }
+
   /// esc cancels during the countdown and stops (saves) while recording
   fn request_cancel_or_stop(&self) {
     match self.phase() {
@@ -736,7 +771,6 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let host = Host::detect(&globals);
   let pool = SlotPool::new(4096, &shm).context("shm pool")?;
 
-  let is_region = matches!(spec.mode, UiMode::Region { .. } | UiMode::Window { .. });
   // only window mode asks, and detecting can cost a D-Bus round trip
   let desk = matches!(spec.mode, UiMode::Window { .. })
     .then(crate::compositor::detect)
@@ -782,11 +816,29 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   event_queue.roundtrip(&mut state)?;
 
   state.viewporter = viewporter;
-  rehome_surface(&mut state, &qh, current_output)?;
+  let shown = show(&mut event_queue, &mut state, &qh);
+  drop_surface(&mut state);
+  // begin_recording returns when this thread exits and promises the
+  // overlay is gone, so wait for the compositor to process the destroy
+  let torn_down = event_queue
+    .roundtrip(&mut state)
+    .context("tearing down the chrome");
+  shown?;
+  torn_down?;
+  Ok(())
+}
+
+/// create the chrome surface and run it until the chrome is finished
+fn show(
+  event_queue: &mut EventQueue<UiState>,
+  state: &mut UiState,
+  qh: &QueueHandle<UiState>,
+) -> Result<()> {
+  rehome_surface(state, qh, state.current_output)?;
 
   // pump until the first configure builds geometry, then draw
   let deadline = Instant::now() + CONFIGURE_TIMEOUT;
-  while state.geom.is_none() {
+  while state.geom.is_none() && !state.finished() {
     if state.layer.is_none() {
       anyhow::bail!("the compositor closed the chrome surface before configuring it");
     }
@@ -794,20 +846,12 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     if left.is_zero() {
       anyhow::bail!("layer surface never configured");
     }
-    dispatch_within(&mut event_queue, &mut state, left)?;
+    dispatch_within(event_queue, state, left)?;
   }
-  apply_input_region(&mut state)?;
+  apply_input_region(state)?;
 
-  loop {
+  while !state.finished() {
     let phase = state.phase();
-    if phase == PHASE_DONE {
-      break;
-    }
-    // the fullscreen overlay must be gone before the encoder ingests
-    // its first frame; recording-phase entry is that signal
-    if phase == PHASE_RECORDING && !is_region {
-      break;
-    }
     if phase == PHASE_RECORDING && state.recording_started.is_none() {
       state.recording_started = Some(Instant::now());
     }
@@ -817,10 +861,10 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     // the readout tick when the screen is static
     let tracking = matches!(state.spec.mode, UiMode::Window { .. }) && state.desk.is_some();
     if tracking && std::mem::take(&mut state.frame_due) {
-      track_window(&mut state, &qh);
+      track_window(state, qh);
       if state.input_region_stale {
         // best effort: a failed region rebuild leaves the old one
-        if let Err(e) = apply_input_region(&mut state) {
+        if let Err(e) = apply_input_region(state) {
           tracing::warn!("moving panel input region: {e:#}");
         }
       }
@@ -830,7 +874,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
       && let Some(layer) = &state.layer
     {
       let surface = layer.wl_surface();
-      surface.frame(&qh, surface.clone());
+      surface.frame(qh, surface.clone());
       state.frame_requested = true;
       // the callback latches on the next commit; redraw commits
       // when content changed, and the empty commit covers the
@@ -839,7 +883,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     }
     // keep while the server still holds them; drop frees the region
     state.retired.retain(|b| b.slot().has_active_buffers());
-    let drew = redraw(&mut state, phase);
+    let drew = redraw(state, phase);
     if std::mem::take(&mut state.needs_commit) && !drew {
       // nothing repainted; an empty commit still latches the
       // pending frame request
@@ -847,7 +891,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
         layer.wl_surface().commit();
       }
     }
-    dispatch_within(&mut event_queue, &mut state, TICK)?;
+    dispatch_within(event_queue, state, TICK)?;
   }
   Ok(())
 }
@@ -1552,6 +1596,31 @@ mod tests {
       },
       countdown: 3,
     }
+  }
+
+  #[test]
+  fn begin_recording_waits_for_the_overlay_teardown() {
+    let control = Arc::new(UiControl::new());
+    let torn_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread = {
+      let (control, torn_down) = (control.clone(), torn_down.clone());
+      // stands in for the ui thread: it tears the overlay down some time
+      // after it sees the recording phase
+      std::thread::spawn(move || {
+        while control.phase.load(Ordering::Acquire) == PHASE_COUNTDOWN {
+          std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        torn_down.store(true, Ordering::Release);
+      })
+    };
+    let mut handle = UiHandle {
+      control,
+      thread: Some(thread),
+      overlay: true,
+    };
+    handle.begin_recording();
+    assert!(torn_down.load(Ordering::Acquire));
   }
 
   #[test]

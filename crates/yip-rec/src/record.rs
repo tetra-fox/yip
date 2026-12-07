@@ -411,7 +411,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     .iter()
     .position(|o| o.id == output.id)
     .expect("the recorded output was picked from this list");
-  let chrome = ui::spawn(ui::UiSpec {
+  let mut chrome = ui::spawn(ui::UiSpec {
     outputs,
     primary,
     mode: ui_mode,
@@ -419,10 +419,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   });
 
   session::countdown(rec.countdown, &chrome.control, &STOP)?;
-  chrome
-    .control
-    .phase
-    .store(session::PHASE_RECORDING, Ordering::Release);
+  chrome.begin_recording();
 
   let conv = FrameConverter::new(&warmed, video.size(), crop);
   // capture starts after the countdown so no countdown-time audio
