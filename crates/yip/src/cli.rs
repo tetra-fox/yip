@@ -182,7 +182,7 @@ pub(crate) struct Cli {
   /// verbosity: -v info, -vv debug, -vvv trace (default warn)
   ///
   /// `RUST_LOG` overrides this when set, e.g.
-  /// `RUST_LOG=yip::capture=trace` for per-module filtering
+  /// `RUST_LOG=yip_capture=trace` for per-crate filtering
   #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
   #[serde(default)]
   pub verbose: u8,

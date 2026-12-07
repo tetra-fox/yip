@@ -4,7 +4,7 @@
 use tracing_subscriber::EnvFilter;
 
 /// install the global tracing subscriber. `RUST_LOG` wins if set (allows
-/// per-module filtering like `RUST_LOG=yip::capture=trace`); otherwise
+/// per-crate filtering like `RUST_LOG=yip_capture=trace`). otherwise
 /// the `-v` count picks the level:
 ///
 /// - 0 (default): warn
@@ -12,8 +12,9 @@ use tracing_subscriber::EnvFilter;
 /// - 2 (-vv):     debug
 /// - 3+ (-vvv+):  trace
 ///
-/// the filter is scoped to this crate so dependencies don't dump their
-/// own logs into our stderr
+/// the `yip` directive keeps dependencies' logs out of stderr. it also
+/// covers yip_capture, yip_render and yip_rec, since EnvFilter matches
+/// targets by prefix
 pub(crate) fn init(verbosity: u8) {
   let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
     let level = match verbosity {
