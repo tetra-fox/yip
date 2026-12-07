@@ -49,7 +49,7 @@ pub(crate) fn start() -> Result<()> {
 /// it goes over the transport. a screenshot carries the parsed Cli.
 /// Shutdown asks the daemon to exit (`yip daemon stop`). variant order is
 /// wire format: Shutdown encodes as the single byte 1 in every build, so
-/// any build can stop any daemon
+/// builds with this header can stop each other's daemons
 #[derive(Serialize, Deserialize, Schema, Debug)]
 pub(crate) enum ClientMessage {
   Screenshot(Cli),
@@ -104,16 +104,16 @@ impl Response {
 
 /// writes `msg` behind the [`VERSION`] and [`LAYOUT`] header
 ///
-/// the header's shape is fixed across builds so every build can read
-/// another's
+/// the header's shape is the same in every build that sends it, so each
+/// can read another's
 pub(crate) fn write_request<W: Write>(stream: &mut W, msg: &ClientMessage) -> Result<()> {
   write_msg(stream, &(VERSION, LAYOUT, msg))
 }
 
 /// reads a request frame written by [`write_request`]
 ///
-/// a Shutdown is accepted from any build, everything else only from one
-/// with this [`LAYOUT`]
+/// a Shutdown is accepted with any layout, everything else only with this
+/// [`LAYOUT`]
 pub(crate) fn read_request<R: Read>(stream: &mut R) -> Result<Incoming> {
   let Some(frame) = read_frame(stream)? else {
     return Ok(Incoming::Hangup);
@@ -301,7 +301,7 @@ mod tests {
   }
 
   #[test]
-  fn shutdown_from_any_build_is_accepted() {
+  fn shutdown_with_another_layout_is_accepted() {
     let mut buf = Vec::new();
     write_msg(
       &mut buf,
