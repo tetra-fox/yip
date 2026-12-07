@@ -534,10 +534,9 @@ fn apply_input_region(state: &mut UiState) -> Result<()> {
   Ok(())
 }
 
-/// follow the recorded window: poll its geometry (hyprland ipc or KWin's
-/// D-Bus) and glide the panel along. a failed poll keeps the last known
-/// spot, so a closed window or a compositor without that ipc degrades to
-/// the stationary panel
+/// moves the chrome along with the recorded window's geometry
+///
+/// the geometry comes from Hyprland ipc or KWin's D-Bus
 fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   let UiMode::Window { handle, .. } = &state.spec.mode else {
     return;
@@ -545,8 +544,6 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   let Some(desk) = &state.desk else {
     return;
   };
-  // rate-limit the ipc query; the frame callback can fire at 60hz+
-  // but a geometry poll costs the compositor real work per call
   if state
     .last_track_poll
     .is_some_and(|t| t.elapsed() < Duration::from_millis(30))
@@ -557,8 +554,8 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   if state.geom.is_none() {
     return;
   }
-  // errors mean the window closed or the compositor can't say; both
-  // leave the panel where it was
+  // an error means the window closed or the compositor can't say. the chrome
+  // stays where it was
   let Ok((wx, wy, ww, wh)) = desk.window_rect(handle) else {
     return;
   };
@@ -665,10 +662,11 @@ struct UiState {
   frame_requested: bool,
   /// a queued frame request still needs a commit to latch
   needs_commit: bool,
-  /// last window-geometry poll; queries are rate-limited so a 60hz
-  /// frame cadence doesn't hammer the compositor's ipc socket (each
-  /// query serializes every client; unthrottled polling starves other
-  /// ipc users, including our own)
+  /// last window-geometry poll, for rate-limiting
+  ///
+  /// the frame callback can fire at 60 Hz or more, and each query serializes
+  /// every client of the compositor's ipc socket. unthrottled polling starves
+  /// other ipc users, this thread included
   last_track_poll: Option<Instant>,
   /// index into spec.outputs of the surface's current home
   current_output: usize,
