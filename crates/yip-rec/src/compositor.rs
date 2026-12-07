@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use zbus::OwnedVariant;
 
 use yip_capture::{OutputInfo, WindowHandle};
+use yip_render::picker::HyprlandSource;
 
 pub(crate) trait CompositorInfo {
   /// the output the user is on: the one under the pointer on hyprland,
@@ -30,8 +31,13 @@ pub(crate) trait CompositorInfo {
 /// the running compositor's introspection impl, or `None` when it has
 /// no known ipc for these questions
 pub(crate) fn detect() -> Option<Box<dyn CompositorInfo>> {
-  if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok() {
-    return Some(Box::new(Hyprland));
+  match HyprlandSource::from_env() {
+    Ok(Some(ipc)) => return Some(Box::new(Hyprland { ipc })),
+    Ok(None) => {}
+    Err(e) => {
+      tracing::debug!("no compositor introspection: {e:#}");
+      return None;
+    }
   }
   match Kwin::connect() {
     Ok(kwin) => Some(Box::new(kwin)),
@@ -42,11 +48,13 @@ pub(crate) fn detect() -> Option<Box<dyn CompositorInfo>> {
   }
 }
 
-struct Hyprland;
+struct Hyprland {
+  ipc: HyprlandSource,
+}
 
 impl CompositorInfo for Hyprland {
   fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
-    let (x, y) = yip_render::picker::cursor_pos()?;
+    let (x, y) = self.ipc.cursor_pos()?;
     outputs
       .iter()
       .find(|o| {
@@ -60,7 +68,7 @@ impl CompositorInfo for Hyprland {
 
   fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)> {
     match handle {
-      WindowHandle::Hyprland { address, .. } => yip_render::picker::client_rect(address),
+      WindowHandle::Hyprland { address, .. } => self.ipc.client_rect(address),
       WindowHandle::Kwin { .. } => bail!("a KWin window has no hyprland address"),
     }
   }

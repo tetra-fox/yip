@@ -42,21 +42,25 @@ impl HyprClient {
   }
 }
 
-struct HyprlandSource {
+/// the running hyprland instance's command socket
+pub struct HyprlandSource {
   socket_path: PathBuf,
 }
 
 impl HyprlandSource {
-  /// the socket of the hyprland instance this process runs under
-  fn from_env() -> Result<Self> {
-    let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
-      .context("HYPRLAND_INSTANCE_SIGNATURE not set")?;
+  /// the instance this process runs under, or `None` outside hyprland.
+  /// errs under hyprland when `XDG_RUNTIME_DIR` is unset, since the socket
+  /// lives there
+  pub fn from_env() -> Result<Option<Self>> {
+    let Ok(instance) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") else {
+      return Ok(None);
+    };
     let xrd = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR not set")?;
     let path = PathBuf::from(xrd)
       .join("hypr")
       .join(instance)
       .join(".socket.sock");
-    Ok(Self { socket_path: path })
+    Ok(Some(Self { socket_path: path }))
   }
 
   fn query(&self, cmd: &str) -> Result<Vec<u8>> {
@@ -107,37 +111,39 @@ impl WindowSource for HyprlandSource {
   }
 }
 
-/// current geometry of the window with hyprland address `address`, in
-/// global logical coords. recording's window-follow panel polls this;
-/// no portable protocol reports toplevel geometry, so non-hyprland
-/// compositors keep a stationary panel
-pub fn client_rect(address: &str) -> Result<(f64, f64, f64, f64)> {
-  HyprlandSource::from_env()?
-    .clients()?
-    .iter()
-    .find(|c| c.address == address)
-    .map(HyprClient::vd_rect)
-    .ok_or_else(|| anyhow::anyhow!("window {address} is gone"))
-}
-
-/// current cursor position in compositor logical pixels via
-/// `j/cursorpos`. no portable protocol exposes the pointer without a
-/// surface, so recording's --fullscreen asks hyprland's IPC
-pub fn cursor_pos() -> Result<(f64, f64)> {
-  #[derive(Deserialize)]
-  struct Pos {
-    x: f64,
-    y: f64,
+impl HyprlandSource {
+  /// current geometry of the window with hyprland address `address`, in
+  /// global logical coords. recording's window-follow panel polls this
+  pub fn client_rect(&self, address: &str) -> Result<(f64, f64, f64, f64)> {
+    self
+      .clients()?
+      .iter()
+      .find(|c| c.address == address)
+      .map(HyprClient::vd_rect)
+      .ok_or_else(|| anyhow::anyhow!("window {address} is gone"))
   }
-  let raw = HyprlandSource::from_env()?
-    .query("j/cursorpos")
-    .context("hyprctl j/cursorpos")?;
-  let pos: Pos = serde_json::from_slice(&raw).context("parse cursorpos JSON")?;
-  Ok((pos.x, pos.y))
+
+  /// current cursor position in compositor logical pixels via
+  /// `j/cursorpos`. no portable protocol exposes the pointer without a
+  /// surface, so recording's --fullscreen asks hyprland's IPC
+  pub fn cursor_pos(&self) -> Result<(f64, f64)> {
+    #[derive(Deserialize)]
+    struct Pos {
+      x: f64,
+      y: f64,
+    }
+    let raw = self.query("j/cursorpos").context("hyprctl j/cursorpos")?;
+    let pos: Pos = serde_json::from_slice(&raw).context("parse cursorpos JSON")?;
+    Ok((pos.x, pos.y))
+  }
 }
 
 pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
-  HyprlandSource::from_env()
-    .ok()
-    .map(|s| Box::new(s) as Box<dyn WindowSource>)
+  match HyprlandSource::from_env() {
+    Ok(source) => source.map(|s| Box::new(s) as Box<dyn WindowSource>),
+    Err(e) => {
+      tracing::debug!("hyprland window list unavailable: {e:#}");
+      None
+    }
+  }
 }

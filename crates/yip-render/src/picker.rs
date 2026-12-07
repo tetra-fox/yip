@@ -20,7 +20,7 @@ pub(crate) mod toplevels;
 
 /// hyprland IPC queries the recording panel uses to follow a window
 #[cfg(target_os = "linux")]
-pub use toplevels::hyprland::{client_rect, cursor_pos};
+pub use toplevels::hyprland::HyprlandSource;
 
 // `cfg(target_os = "linux")` stands in for `cfg(wayland)`; Rust has no
 // Wayland cfg and X11 is out of scope
