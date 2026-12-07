@@ -58,7 +58,7 @@ use crate::{OutputCapture, OutputInfo, ToplevelInfo};
 /// session id (u32) is also the user-data key on the inner protocol
 /// proxies, so it indexes [`State::sessions`].
 ///
-/// output captures use the `wl_output` global_name as the id; toplevel
+/// output captures use the `wl_output` global_name as the id. toplevel
 /// captures use [`TOPLEVEL_SESSION_ID`]. capture calls run sequentially
 /// and clear the map at teardown, so the two never collide
 pub(super) type CaptureSession = (u32, ExtImageCaptureSourceV1, ExtImageCopyCaptureSessionV1);
@@ -126,7 +126,7 @@ impl ExtCapture {
   }
 }
 
-/// event-queue state. module-private; outside callers use [`WaylandCapturer`]
+/// event-queue state. module-private, outside callers use [`WaylandCapturer`]
 pub(super) struct State {
   pub(super) sessions: HashMap<u32, SessionState>,
   outputs: HashMap<u32, WaylandOutput>,
@@ -170,7 +170,7 @@ pub(super) struct HyprSessionState {
 
 /// one mapped toplevel as advertised by ext-foreign-toplevel-list-v1.
 /// `identifier` is the compositor-assigned stable string two independent
-/// clients agree on; the picker uses it as the cross-connection key into
+/// clients agree on. the picker uses it as the cross-connection key into
 /// the capturer
 pub(super) struct ToplevelEntry {
   pub(super) handle: ExtForeignToplevelHandleV1,
@@ -372,8 +372,10 @@ pub(super) struct Bindings {
   pub(super) qh: QueueHandle<State>,
 }
 
-/// Wayland [`crate::Capturer`]. owns the connection, event queue,
-/// protocol handles, and per-output state behind the trait
+/// Wayland [`crate::Capturer`]
+///
+/// owns the connection, event queue, protocol handles, and per-output state
+/// behind the trait
 pub struct WaylandCapturer {
   // not dispatched against. recording feeds clone it to flush their teardown
   conn: Connection,
@@ -495,7 +497,7 @@ impl crate::Capturer for WaylandCapturer {
       return Vec::new();
     }
     // flush queued toplevel/closed events so the snapshot is current.
-    // a failure here just reports the older snapshot; the picker still
+    // a failure here just reports the older snapshot. the picker still
     // works with a stale list
     if let Err(e) = self.roundtrip() {
       tracing::warn!("roundtrip during toplevel enumeration: {e}");
