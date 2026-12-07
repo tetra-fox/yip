@@ -557,7 +557,7 @@ impl DuplicationStream {
   }
 }
 
-/// whether the desktop shows the duplicated surface turned
+/// checks whether the desktop shows the duplicated surface turned
 const fn is_rotated(rotation: DXGI_MODE_ROTATION) -> bool {
   matches!(
     rotation,
