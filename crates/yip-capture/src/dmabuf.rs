@@ -224,8 +224,7 @@ pub(crate) fn fourcc_importable(fourcc: u32) -> bool {
   formats_for(fourcc).is_ok()
 }
 
-/// the fourccs [`import_to_wgpu`] samples, most preferred first. the order
-/// matches the shm path
+/// the fourccs [`import_to_wgpu`] samples, most preferred first
 pub const FOURCC_PREFERENCE: [u32; 4] = [
   DrmFourcc::Argb8888 as u32,
   DrmFourcc::Xrgb8888 as u32,

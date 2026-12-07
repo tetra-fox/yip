@@ -8,6 +8,7 @@ use std::ffi::CString;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use anyhow::{Context, Result, bail};
+use drm_fourcc::DrmFourcc;
 use memmap2::MmapMut;
 use rayon::prelude::*;
 use wayland_client::{
@@ -18,6 +19,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 
 use crate::NAME;
 use crate::Picture;
+use crate::dmabuf::FOURCC_PREFERENCE;
 
 use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
 
@@ -207,14 +209,21 @@ struct PerShmCapture {
 }
 
 fn pick_format(offered: &[wl_shm::Format]) -> Option<wl_shm::Format> {
-  [
-    wl_shm::Format::Argb8888,
-    wl_shm::Format::Xrgb8888,
-    wl_shm::Format::Abgr8888,
-    wl_shm::Format::Xbgr8888,
-  ]
-  .into_iter()
-  .find(|p| offered.contains(p))
+  FOURCC_PREFERENCE
+    .into_iter()
+    .map(shm_format)
+    .find(|p| offered.contains(p))
+}
+
+/// wl_shm's code for a drm fourcc. wl_shm reserves 0 and 1 for argb8888
+/// and xrgb8888, every other code is the fourcc itself
+fn shm_format(fourcc: u32) -> wl_shm::Format {
+  let code = match DrmFourcc::try_from(fourcc) {
+    Ok(DrmFourcc::Argb8888) => 0,
+    Ok(DrmFourcc::Xrgb8888) => 1,
+    _ => fourcc,
+  };
+  wl_shm::Format::try_from(code).expect("FOURCC_PREFERENCE holds only wl_shm formats")
 }
 
 pub(super) fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
