@@ -79,8 +79,7 @@ impl Capturer for WindowsCapturer {
 
   fn capture_outputs(&mut self, request: OutputRequest<'_>) -> Result<Vec<OutputCapture>> {
     // windows produces only shm (cpu rgba); a GpuPreferred request takes
-    // the same path and downstream uploads it. DDA excludes the cursor, so
-    // include_cursor has no effect yet
+    // the same path and downstream uploads it
     let request_ids: Vec<u64> = request.outputs.iter().map(|o| o.id).collect();
     if let Some(p) = self.pending.take() {
       // the prefetch is reusable only if it captured the same outputs and

@@ -27,7 +27,7 @@ struct RawMonitor {
   name: String,
   /// monitor rect in virtual-desktop coords (physical px under pmv2)
   rect: RECT,
-  /// native mode resolution from `DEVMODE`; the pixel size WGC will yield
+  /// native mode resolution from `DEVMODE`, the pixel size DDA captures at
   physical: (u32, u32),
   /// effective dpi (96 == 100%), for the coordinate-space audit log line
   dpi: u32,

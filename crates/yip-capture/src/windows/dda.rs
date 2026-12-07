@@ -1,11 +1,10 @@
 //! desktop capture via DXGI Desktop Duplication. unlike Windows.Graphics.
-//! Capture it draws no on-screen security border. we capture whole monitors
-//! and the shared stitch path crops, so DDA's monitor-only scope is not a
-//! limitation.
+//! Capture it draws no on-screen security border. capture takes whole
+//! monitors and the shared stitch path crops, so DDA's monitor-only scope
+//! costs nothing.
 //!
-//! DDA does not composite the OS cursor into the frame, so screenshots never
-//! include it. an opt-in cursor would draw the pointer shape from the frame's
-//! pointer info; not wired up yet
+//! DDA leaves the OS cursor out of the frame. screenshots taken with
+//! `--cursor` get it drawn on by `cursor.rs`, and recordings go without it
 
 use std::time::{Duration, Instant};
 
