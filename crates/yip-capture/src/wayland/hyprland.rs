@@ -1,12 +1,13 @@
-//! Hyprland-native per-window capture via `hyprland-toplevel-export-v1`,
-//! addressed by the hyprctl window address (no metadata-matching
-//! ambiguity), preferred over the ext path in `toplevel.rs` whenever the
-//! picker resolved an address. dmabuf first when the caller passes a
-//! modifier query, shm otherwise. the export protocol names neither a
-//! DRM device nor a modifier list, so the dmabuf attempt allocates on
-//! the device remembered from the preceding output capture with every
-//! modifier our driver can sample, and a compositor rejection at copy
-//! time drops to shm
+//! Hyprland-native window capture by hyprctl address
+//!
+//! per-window capture via `hyprland-toplevel-export-v1`, addressed by the
+//! hyprctl window address (no metadata-matching ambiguity), preferred over
+//! the ext path in `toplevel.rs` whenever the picker resolved an address.
+//! dmabuf first when the caller passes a modifier query, shm otherwise. the
+//! export protocol names neither a DRM device nor a modifier list, so the
+//! dmabuf attempt allocates on the device remembered from the preceding
+//! output capture with every modifier the driver can sample, and a
+//! compositor rejection at copy time drops to shm
 
 use anyhow::{Context, Result};
 use wayland_client::protocol::{wl_buffer, wl_shm, wl_shm_pool};
@@ -19,8 +20,10 @@ use super::dmabuf::allocate_wl_buffer;
 use super::{HyprSessionState, WaylandCapturer, shm};
 
 impl WaylandCapturer {
-  /// Hyprland-native capture of the window at `handle`, the
-  /// truncated-to-u32 address from [`parse_hyprland_address`]
+  /// captures the Hyprland window at `handle`
+  ///
+  /// Hyprland-native capture. `handle` is the truncated-to-u32 address from
+  /// [`parse_hyprland_address`]
   pub(super) fn capture_hyprland_toplevel(
     &mut self,
     handle: u32,
@@ -37,10 +40,11 @@ impl WaylandCapturer {
       .map(OutputCapture::from_toplevel_frame)
   }
 
-  /// dmabuf attempt for the hyprland path. `Ok(None)` means fall back
-  /// to shm (no known DRM device, no dmabuf offer, unimportable format,
-  /// allocation failure, or the compositor rejected the buffer).
-  /// protocol-level failures are `Err`
+  /// tries the dmabuf path for a Hyprland window
+  ///
+  /// `Ok(None)` means fall back to shm (no known DRM device, no dmabuf offer,
+  /// unimportable format, allocation failure, or the compositor rejected the
+  /// buffer). protocol-level failures are `Err`
   fn hyprland_toplevel_dmabuf(
     &mut self,
     handle: u32,
@@ -134,8 +138,9 @@ impl WaylandCapturer {
     Ok(out.map(|(handle, transform)| OutputCapture::from_toplevel_dmabuf(handle, transform)))
   }
 
-  /// block until the hyprland frame announces its buffer layout, or fail
-  /// when the compositor rejected the window address
+  /// blocks until the Hyprland frame announces its buffer layout
+  ///
+  /// fails when the compositor rejected the window address
   fn await_hyprland_buffer_done(&mut self, handle: u32) -> Result<()> {
     while {
       let s = self.state.hypr_session.as_ref().unwrap();
@@ -231,9 +236,11 @@ impl WaylandCapturer {
   }
 }
 
-/// the byte size of the shm pool for the layout the compositor announced,
-/// checked before anything is sized from it. decode reads `width * 4` bytes
-/// from each stride-spaced row, and `wl_shm.create_pool` takes an i32
+/// returns the shm pool's byte size for the announced layout
+///
+/// the compositor announces the layout, and it's checked before anything is
+/// sized from it. decode reads `width * 4` bytes from each stride-spaced
+/// row, and `wl_shm.create_pool` takes an i32
 fn shm_pool_size(width: u32, height: u32, stride: u32) -> Result<i32> {
   if width == 0 || height == 0 {
     anyhow::bail!("compositor advertised a {width}x{height} buffer for hyprland export");
@@ -248,10 +255,11 @@ fn shm_pool_size(width: u32, height: u32, stride: u32) -> Result<i32> {
   })
 }
 
-/// parse a hyprctl `address` string (hex, optional `0x` prefix) and
-/// truncate to the low 32 bits `hyprland-toplevel-export-v1` uses: Hyprland
-/// casts its CWindow pointer to `uint32_t` and the protocol's `uint` arg
-/// passes that verbatim
+/// parses a hyprctl `address` into the protocol's u32 handle
+///
+/// the string is hex with an optional `0x` prefix. it's truncated to the low
+/// 32 bits `hyprland-toplevel-export-v1` uses: Hyprland casts its CWindow
+/// pointer to `uint32_t` and the protocol's `uint` arg passes that verbatim
 pub(super) fn parse_hyprland_address(s: &str) -> Result<u32> {
   let trimmed = s.strip_prefix("0x").unwrap_or(s);
   let full =
