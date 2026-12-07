@@ -72,32 +72,35 @@ impl CompositorInfo for Hyprland {
 
 const KWIN_SERVICE: &str = "org.kde.KWin";
 
+/// the calls yip makes on KWin's `org.kde.KWin` interface at `/KWin`
+#[zbus::proxy(interface = "org.kde.KWin", default_path = "/KWin")]
+trait KwinDbus {
+  /// returns the wl_output name of KWin's active output
+  #[zbus(name = "activeOutputName")]
+  fn active_output_name(&self) -> zbus::Result<String>;
+
+  /// returns the properties of the window KWin knows by `uuid`
+  #[zbus(name = "getWindowInfo")]
+  fn get_window_info(&self, uuid: &str) -> zbus::Result<KwinWindowInfo>;
+}
+
 struct Kwin {
-  conn: zbus::Connection,
+  proxy: KwinDbusProxy<'static>,
 }
 
 impl Kwin {
   fn connect() -> Result<Self> {
-    Ok(Self {
-      conn: yip_capture::kwin::session_bus_with(KWIN_SERVICE)?,
-    })
+    let conn = yip_capture::kwin::session_bus_with(KWIN_SERVICE)?;
+    let proxy =
+      zbus::block_on(KwinDbusProxy::new(&conn, KWIN_SERVICE)).context("creating the KWin proxy")?;
+    Ok(Self { proxy })
   }
 }
 
 impl CompositorInfo for Kwin {
   fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
-    let reply = zbus::block_on(self.conn.call_method(
-      Some(KWIN_SERVICE),
-      "/KWin",
-      Some(KWIN_SERVICE),
-      "activeOutputName",
-      &(),
-    ))
-    .context("asking KWin for its active output")?;
-    let name: String = reply
-      .body()
-      .deserialize()
-      .context("decoding KWin's active output name")?;
+    let name = zbus::block_on(self.proxy.active_output_name())
+      .context("asking KWin for its active output")?;
     outputs
       .iter()
       .find(|o| o.name.as_deref() == Some(name.as_str()))
@@ -108,18 +111,8 @@ impl CompositorInfo for Kwin {
     let WindowHandle::Kwin { uuid } = handle else {
       bail!("a hyprland window has no KWin uuid");
     };
-    let reply = zbus::block_on(self.conn.call_method(
-      Some(KWIN_SERVICE),
-      "/KWin",
-      Some(KWIN_SERVICE),
-      "getWindowInfo",
-      &(uuid.as_str(),),
-    ))
-    .context("asking KWin for the window's geometry")?;
-    let info: KwinWindowInfo = reply
-      .body()
-      .deserialize()
-      .context("decoding KWin's window info")?;
+    let info = zbus::block_on(self.proxy.get_window_info(uuid))
+      .context("asking KWin for the window's geometry")?;
     match info {
       KwinWindowInfo {
         x: Some(x),
