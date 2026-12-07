@@ -44,9 +44,9 @@ use crate::picker::app::{
 use crate::picker::geom::Modifiers;
 use crate::picker::input::{PickerButton, PickerInput, PickerKey, WheelSteps};
 use crate::picker::render::{
-  BackendSurface, OsCursorWarp, PickerBase, PickerMode, PickerState, create_picker_state,
-  reconfigure_surface, render_window,
+  BackendSurface, PickerBase, create_picker_state, reconfigure_surface, render_window,
 };
+use crate::picker::state::{OsCursorWarp, PickerMode, PickerState};
 use yip_capture::{OutputCapture, ToplevelInfo};
 
 /// warps the OS pointer to keep it under the picker's arrow-key nudges

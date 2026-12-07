@@ -77,10 +77,8 @@ use super::app::{
 };
 use super::geom::Modifiers;
 use super::input::{PickerButton, PickerInput, PickerKey, WheelSteps};
-use super::render::{
-  BackendSurface, OsCursorWarp, PickerMode, PickerState, create_picker_state, reconfigure_surface,
-  render_window,
-};
+use super::render::{BackendSurface, create_picker_state, reconfigure_surface, render_window};
+use super::state::{OsCursorWarp, PickerMode, PickerState};
 use yip_capture::ToplevelInfo;
 
 /// how a window maps its logical size to buffer pixels
@@ -517,7 +515,7 @@ fn finish(
   let stitch = state
     .picker
     .take()
-    .map(super::render::PickerState::into_stitch_assets);
+    .map(super::state::PickerState::into_stitch_assets);
   drop(state);
   // force-flush queued destroy requests. otherwise they sit in the send
   // buffer and Hyprland leaves the overlay on-screen until the socket
@@ -604,9 +602,8 @@ fn request_mag_capture(state: &mut AppState) {
   // logical coords snapped outward to integers. fractional scale can
   // shift the upload by under a pixel relative to the true grid. the
   // magnifier is a framing aid and the tooltip's readout stays exact
-  let half_l =
-    f64::from(picker.magnifier_viewport_pixels / 2 + super::render::MAGNIFIER_REGION_PAD)
-      / rx.min(ry);
+  let half_l = f64::from(picker.magnifier_viewport_pixels / 2 + super::state::MAGNIFIER_REGION_PAD)
+    / rx.min(ry);
   let (cx, cy) = (cv.0 - mon.min_x, cv.1 - mon.min_y);
   let square = Rect {
     min_x: (cx - half_l).floor(),

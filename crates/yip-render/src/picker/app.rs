@@ -2,9 +2,10 @@ use yip_capture::{OutputCapture, Rect};
 
 use super::geom::local_uv_for_selection;
 use super::input::{PickerButton, PickerInput, PickerKey};
-use super::render::{
+use super::render::{Uniforms, surface_pixel_size};
+use super::state::{
   DragClamp, MAGNIFIER_REGION_PAD, MAX_MAGNIFIER_VIEWPORT, MIN_MAGNIFIER_VIEWPORT, PickerMode,
-  PickerState, Tween, Uniforms, surface_pixel_size,
+  PickerState, Tween,
 };
 use crate::stitch::{ensure_alloc_fits, intended_output};
 

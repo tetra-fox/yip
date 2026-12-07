@@ -1,15 +1,15 @@
 //! interactive region picker
 //!
-//! backend-neutral state and input handling live in `app`, `geom`, `input`
-//! and `toplevels`. per-platform glue (windowing, event loop, native input)
-//! lives in `wayland` and `windows`. the GPU stitch the picker hands its
+//! backend-neutral state and input handling live in `state`, `app`, `geom`,
+//! `input` and `toplevels`, and the GPU drawing in `render`. per-platform glue
+//! (windowing, event loop, native input) lives in `wayland` and `windows`. the GPU stitch the picker hands its
 //! selection to lives in [`crate::stitch`], shared with the non-picker
 //! capture paths
 
 use anyhow::{Result, bail};
 
 use crate::gpu::Prewarmed;
-use crate::picker::render::PickerMode;
+use crate::picker::state::PickerMode;
 use crate::stitch::Stitch;
 use yip_capture::CoordinateSpace;
 use yip_capture::{OutputCapture, Rect, ToplevelInfo, WindowHandle};
@@ -18,6 +18,7 @@ pub(crate) mod app;
 pub(crate) mod geom;
 pub(crate) mod input;
 pub(crate) mod render;
+pub(crate) mod state;
 pub(crate) mod toplevels;
 
 /// hyprland IPC queries the recording panel uses to follow a window
