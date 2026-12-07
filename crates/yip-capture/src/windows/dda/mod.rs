@@ -60,11 +60,12 @@ impl Duplicator {
     // SAFETY: no preconditions. the factory comes back as an owned interface
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.context("CreateDXGIFactory1")?;
     let mut monitors = Vec::new();
-    let mut ai = 0u32;
-    // SAFETY: factory is live, and an index past the last adapter returns
-    // DXGI_ERROR_NOT_FOUND, which ends the walk
-    while let Ok(adapter) = unsafe { factory.EnumAdapters1(ai) } {
-      ai += 1;
+    for ai in 0u32.. {
+      // SAFETY: factory is live, and an index past the last adapter returns
+      // DXGI_ERROR_NOT_FOUND, which ends the walk
+      let Ok(adapter) = (unsafe { factory.EnumAdapters1(ai) }) else {
+        break;
+      };
       // collect this adapter's attached outputs before creating a device.
       // most adapters DXGI reports own no monitor: WARP, plus the
       // duplicate entries a multi-monitor nvidia driver emits for the one
@@ -73,11 +74,12 @@ impl Duplicator {
       // wgpu prewarm's d3d12 adapter probing on the same driver, so skip
       // adapters that own no output
       let mut outs: Vec<(u64, IDXGIOutput1)> = Vec::new();
-      let mut oi = 0u32;
-      // SAFETY: adapter is live, and an index past the last output returns
-      // DXGI_ERROR_NOT_FOUND, which ends the walk
-      while let Ok(output) = unsafe { adapter.EnumOutputs(oi) } {
-        oi += 1;
+      for oi in 0u32.. {
+        // SAFETY: adapter is live, and an index past the last output returns
+        // DXGI_ERROR_NOT_FOUND, which ends the walk
+        let Ok(output) = (unsafe { adapter.EnumOutputs(oi) }) else {
+          break;
+        };
         let Ok(output1) = output.cast::<IDXGIOutput1>() else {
           continue;
         };
@@ -91,21 +93,20 @@ impl Duplicator {
         outs.push((desc.Monitor.0 as usize as u64, output1));
       }
       if outs.is_empty() {
-        tracing::trace!(adapter = ai - 1, "skipping adapter without desktop outputs");
+        tracing::trace!(adapter = ai, "skipping adapter without desktop outputs");
         continue;
       }
       let (device, context) = match create_device(&adapter) {
         Ok(dc) => dc,
         Err(e) => {
-          tracing::debug!("skipping adapter {ai}: {e}");
+          tracing::debug!(
+            adapter = ai,
+            "skipping adapter, d3d11 device creation failed: {e}"
+          );
           continue;
         }
       };
-      tracing::debug!(
-        adapter = ai - 1,
-        outputs = outs.len(),
-        "d3d11 device created"
-      );
+      tracing::debug!(adapter = ai, outputs = outs.len(), "d3d11 device created");
       for (hmonitor, output) in outs {
         monitors.push(MonitorTarget {
           hmonitor,
