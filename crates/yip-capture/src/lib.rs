@@ -1,6 +1,10 @@
-//! screen capture abstraction. backends impl [`Capturer`] under a private
-//! module per platform. callers talk to the trait, the types below and the
-//! recording [`stream`] surface
+//! screen capture behind [`Capturer`], one private backend per platform
+//!
+//! the wayland backend falls back to KWin's ScreenShot2 and screencast
+//! interfaces where ext-image-copy-capture is missing. the windows backend uses
+//! DXGI desktop duplication, and PrintWindow for single windows. callers use
+//! the trait, the types below, the recording [`stream`] surface and the
+//! [`kwin`] D-Bus session
 
 use anyhow::Result;
 
