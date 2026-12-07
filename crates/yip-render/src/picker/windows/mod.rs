@@ -1,8 +1,8 @@
 //! windows picker backend. one opaque, borderless, topmost overlay HWND per
 //! monitor, each hosting a wgpu surface that shows the frozen capture. win32
-//! messages translate into the backend-neutral [`PickerInput`]; the shared
-//! `app`/`render` code does the rest. on a selection we drop the overlays
-//! and hand the stitch assets back for the pipeline to finish.
+//! messages translate into the backend-neutral [`PickerInput`] for the
+//! shared `app`/`render` code. on a selection the overlays drop and the
+//! stitch assets go back for the pipeline to finish.
 //!
 //! per-monitor-v2 dpi awareness is established by the capture backend
 //! (yip-capture's windows backend) earlier in the process, so CreateWindowExW here
@@ -157,14 +157,14 @@ pub(crate) fn run(
     });
   }
 
-  // screenshots freeze the captured desktop; the live/recording base isn't
-  // ported yet, but keep the branch honest
+  // screenshots freeze the captured desktop. the live base for recording
+  // isn't ported to windows yet
   let base = if freeze {
     PickerBase::Frozen
   } else {
     PickerBase::Live { magnifier: false }
   };
-  // enumerate toplevels for window mode; each rect carries its bounds so the
+  // enumerate toplevels for window mode. each rect carries its bounds so the
   // picker can highlight the hovered window and crop it from the desktop
   let toplevels = match crate::picker::toplevels::detect() {
     Some(src) => src.list().unwrap_or_else(|e| {
@@ -359,7 +359,7 @@ fn create_overlay(hinstance: HINSTANCE, x: i32, y: i32, w: u32, h: u32) -> Resul
       WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
       w!("yip_picker_overlay"),
       w!("yip"),
-      // created hidden; the caller shows it after its surface is
+      // created hidden. the caller shows it after its surface is
       // (re)configured, so the slow setup doesn't flash a black window
       WS_POPUP,
       x,
