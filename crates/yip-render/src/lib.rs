@@ -1,5 +1,11 @@
-//! everything yip draws or encodes: the warmed wgpu device, the interactive
-//! picker, the stitch that composites captures into one image, and PNG output
+//! yip's gpu and output side, shared by screenshots and recording
+//!
+//! - [`gpu`]: the warmed wgpu device
+//! - [`picker`]: the interactive picker
+//! - [`stitch`]: composites captures into one image
+//! - [`frames`]: per-tick frame conversion for recording
+//! - [`overlay`]: what the layer-shell overlays need from the compositor
+//! - [`png`] and [`output`]: PNG encoding, and where an image or recording goes
 
 #[cfg(target_os = "linux")]
 pub mod frames;

@@ -1,6 +1,6 @@
 [package]
 name = "yip-render"
-description = "yip's gpu device, picker, stitch and image output"
+description = "yip's gpu device, picker, stitch, frame conversion and output"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
