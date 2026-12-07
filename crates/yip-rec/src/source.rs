@@ -14,16 +14,17 @@ use std::time::Instant;
 use anyhow::Result;
 
 pub(crate) trait FrameSource {
-  /// wait up to `deadline` for the next frame. on one arriving, convert it
-  /// (readable via [`Self::rgba`]) and return Ok(true); on the deadline with
-  /// none, return Ok(false). the capture producer calls this in a tight
-  /// loop, so it returns as soon as one frame is ready rather than draining
-  /// to the deadline
+  /// waits up to `deadline` for the next frame and converts it
+  ///
+  /// true once a frame is readable through [`Self::rgba`], false on the
+  /// deadline with none. the capture producer calls this in a tight loop, so
+  /// it returns as soon as one frame is ready
   fn next_frame(&mut self, deadline: Instant) -> Result<bool>;
 
-  /// the newest converted frame, tightly packed rgba at the dimensions the
-  /// encoder was opened with. all zeros until the first `next_frame` returns
-  /// true
+  /// the newest converted frame, tightly packed rgba
+  ///
+  /// at the dimensions the encoder was opened with. all zeros until the
+  /// first `next_frame` returns true
   fn rgba(&self) -> &[u8];
 }
 
@@ -42,24 +43,27 @@ mod wayland {
   use yip_render::frames::FrameConverter;
   use yip_render::gpu::Prewarmed;
 
-  /// the wayland pair: a continuous dmabuf stream and the gpu
-  /// converter reading it. arming the other buffer before converting
-  /// lets the compositor's next copy overlap the conversion.
+  /// a continuous dmabuf stream and the gpu converter reading it
+  ///
+  /// arming the other buffer before converting lets the compositor's next
+  /// copy overlap the conversion
   ///
   /// a source resize (recorded window toggled floating, user resized
   /// it) renegotiates the stream's buffers, and a frame with a new
   /// transform (output rotated mid-recording) keeps them. both rebuild
   /// the converter to letterbox the new on-screen size into the fixed
-  /// encoder dimensions; the loop above never notices
+  /// encoder dimensions. the loop above never notices
   pub(crate) struct WaylandFrameSource<'cap> {
     pub stream: OutputStream<'cap>,
-    /// import descriptions for the stream's buffer pair, in arm-index
-    /// order. each convert imports a dup of the ready one
+    /// import descriptions for the stream's buffer pair, in arm-index order
+    ///
+    /// each convert imports a dup of the ready one
     pub handles: [DmabufHandle; STREAM_BUFFERS],
     pub conv: FrameConverter,
     pub warmed: &'cap Prewarmed,
-    /// the buffer holding the frame the stream captured at open, until the
-    /// first `next_frame` hands it out
+    /// the buffer holding the frame captured at open
+    ///
+    /// cleared once the first `next_frame` hands it out
     pub first_frame: Option<usize>,
   }
 
@@ -109,8 +113,9 @@ mod wayland {
   }
 
   impl WaylandFrameSource<'_> {
-    /// rebuild the converter for the stream's current buffer turned by
-    /// `transform`, letterboxing the whole source into the encoder's fixed size
+    /// rebuilds the converter for the current buffer turned by `transform`
+    ///
+    /// letterboxes the whole source into the encoder's fixed size
     fn refit(&mut self, transform: BufferTransform) {
       let mut conv = FrameConverter::new_fit(
         self.warmed,
