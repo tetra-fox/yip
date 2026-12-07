@@ -1060,27 +1060,10 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<bool>
 #[cfg(test)]
 mod tests {
   use super::*;
-  use wgpu::naga;
 
   #[test]
   fn uniforms_match_the_shader_struct() {
-    let module = naga::front::wgsl::parse_str(PICKER_SHADER).expect("the picker shader parses");
-    naga::valid::Validator::new(
-      naga::valid::ValidationFlags::all(),
-      naga::valid::Capabilities::all(),
-    )
-    .validate(&module)
-    .expect("the picker shader validates");
-    let (members, span) = module
-      .types
-      .iter()
-      .find_map(|(_, ty)| match &ty.inner {
-        naga::TypeInner::Struct { members, span } if ty.name.as_deref() == Some("Uniforms") => {
-          Some((members.clone(), *span))
-        }
-        _ => None,
-      })
-      .expect("the shader declares Uniforms");
+    let (wgsl, span) = crate::shader_layout::uniforms(PICKER_SHADER);
     macro_rules! offsets {
       ($($field:ident),* $(,)?) => {
         [$((stringify!($field), std::mem::offset_of!(Uniforms, $field))),*]
@@ -1106,11 +1089,8 @@ mod tests {
       border_color,
       dim_color,
     );
-    let wgsl: Vec<_> = members
-      .iter()
-      .map(|m| (m.name.as_deref().unwrap_or_default(), m.offset as usize))
-      .collect();
+    let wgsl: Vec<_> = wgsl.iter().map(|(n, o)| (n.as_str(), *o)).collect();
     assert_eq!(wgsl, rust);
-    assert_eq!(span as usize, size_of::<Uniforms>());
+    assert_eq!(span, size_of::<Uniforms>());
   }
 }

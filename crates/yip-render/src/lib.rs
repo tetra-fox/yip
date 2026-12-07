@@ -16,5 +16,7 @@ pub mod output;
 pub mod overlay;
 pub mod picker;
 pub mod png;
+#[cfg(test)]
+mod shader_layout;
 pub mod stitch;
 pub mod ui;

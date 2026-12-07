@@ -1036,9 +1036,29 @@ const fn available_memory_bytes() -> Option<u64> {
   None
 }
 
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn uniforms_match_the_shader_struct() {
+    let (wgsl, span) = crate::shader_layout::uniforms(STITCH_SHADER);
+    let wgsl: Vec<_> = wgsl.iter().map(|(n, o)| (n.as_str(), *o)).collect();
+    // the rust struct's trailing padding has no shader member, the span
+    // check covers it
+    let rust = [
+      ("dst_clip", std::mem::offset_of!(StitchUniforms, dst_clip)),
+      ("src_uv", std::mem::offset_of!(StitchUniforms, src_uv)),
+      ("swap_axes", std::mem::offset_of!(StitchUniforms, swap_axes)),
+    ];
+    assert_eq!(wgsl, rust);
+    assert_eq!(span, size_of::<StitchUniforms>());
+  }
+}
+
 // MemAvailable, which the check reads, exists only on linux
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+mod linux_tests {
   use super::*;
 
   #[test]
