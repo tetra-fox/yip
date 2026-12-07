@@ -1,21 +1,21 @@
 //! zero-copy dmabuf capture: allocate dmabuf-backed buffers via gbm on
 //! the compositor's DRM render node ([`Allocator`], [`DmabufHandle`]) and
 //! import a captured dmabuf fd into wgpu as a sampleable `wgpu::Texture`
-//! without touching the pixels CPU-side ([`import_to_wgpu`]).
+//! without touching the pixels CPU-side ([`import_to_wgpu`])
 //!
 //! supported:
 //! - explicit modifiers (LINEAR, Intel X-tile, AMD DCC, NVIDIA
-//!   Block-Linear) through wgpu 30's `texture_from_dmabuf_fd`. needs the
+//!   Block-Linear) through wgpu's `texture_from_dmabuf_fd`. needs the
 //!   `VULKAN_EXTERNAL_MEMORY_DMA_BUF` device feature, which prewarm
 //!   requests whenever the adapter advertises it (wgpu wires up the
 //!   external-memory + drm-format-modifier extensions behind it)
 //! - single-plane RGBA-style formats (XRGB/ARGB/XBGR/ABGR 8888)
 //!
-//! not supported: multi-plane (YUV) formats, compositors that don't
-//! advertise dmabuf, devices without the feature (wgpu imports only
-//! through DRM_FORMAT_MODIFIER_EXT tiling, so the pre-wgpu-30 LINEAR
-//! import on extension-less drivers is gone). every case lands on the
-//! shm fallback.
+//! not supported, each landing on the shm fallback:
+//! - multi-plane (YUV) formats
+//! - compositors that don't advertise dmabuf
+//! - devices without the feature (wgpu imports only through
+//!   DRM_FORMAT_MODIFIER_EXT tiling)
 //!
 //! sync relies on implicit dma-resv: the compositor finishes writing
 //! before signaling `Ready`, and the kernel's per-dmabuf reservation
@@ -33,18 +33,14 @@ use gbm::{BufferObject, BufferObjectFlags, Device as GbmDevice};
 
 /// `DRM_FORMAT_MOD_INVALID`: no explicit modifier, driver picks
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-/// `DRM_FORMAT_MOD_LINEAR == 0`
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
-/// owned, ready-to-import description of a dmabuf the compositor wrote
-/// into. `fd` is consumed by `import_to_wgpu`, which hands it to wgpu-hal
-/// (vulkan takes ownership on success, wgpu-hal closes it on failure).
+/// an owned dmabuf a compositor wrote into, ready for [`import_to_wgpu`]
 ///
-/// no gbm BufferObject is held: dmabufs are kernel-refcounted via their
-/// fds, so once a fd is extracted from the BO the BO's bookkeeping is
-/// irrelevant to liveness. the memory stays alive through the chain of
-/// refs: compositor's wl_buffer dup -> this `fd` -> Vulkan's internal fd,
-/// freed when the wgpu texture drops
+/// [`import_to_wgpu`] consumes `fd`: vulkan takes ownership on success,
+/// wgpu-hal closes it on failure. no gbm buffer object is held. dmabufs are
+/// kernel-refcounted through their fds, so `fd` keeps the memory alive, and
+/// after import vulkan's fd does until the wgpu texture drops
 pub struct DmabufHandle {
   pub fd: OwnedFd,
   pub width: u32,
@@ -56,10 +52,11 @@ pub struct DmabufHandle {
 }
 
 impl DmabufHandle {
-  /// dup the fd into an independent handle for the same memory.
-  /// recording imports the same buffer once per frame (each import's
-  /// layout acquire is what makes a foreign process's newest write
-  /// visible), and every import consumes a handle
+  /// dups the fd into an independent handle for the same memory
+  ///
+  /// recording imports the same buffer once per frame (each import's layout
+  /// acquire makes a foreign process's newest write visible), and every
+  /// import consumes a handle
   pub fn try_clone(&self) -> Result<Self> {
     Ok(Self {
       fd: self.fd.try_clone().context("dup dmabuf fd")?,
@@ -143,9 +140,9 @@ impl Allocator {
       Err(e) => Err(anyhow!("gbm `{name}` failed: {e}")),
     };
 
-    // modifier-aware API first, with then without the RENDERING flag.
-    // the first attempt to return a usable bo wins; otherwise the last
-    // attempt's error carries the failure detail
+    // modifier-aware API first, with then without the RENDERING flag. the
+    // first usable bo wins. otherwise the last attempt's error carries the
+    // detail
     if let Ok(bo) = check(
       "with_modifiers2(modifiers, RENDERING)",
       self.gbm.create_buffer_object_with_modifiers2::<()>(
@@ -191,8 +188,9 @@ fn render_node_for_dev(dev: u64) -> Result<PathBuf> {
   bail!("no /dev/dri entry has rdev {dev:#x}")
 }
 
-/// map a DRM fourcc to the `(wgpu_format, vk_format)` pair that reads the
-/// dmabuf's byte layout correctly.
+/// maps a DRM fourcc to its `(wgpu_format, vk_format)` pair
+///
+/// the pair reads the dmabuf's byte layout
 ///
 /// memory byte order per DRM format (little-endian word, LSB first):
 /// - `XR24 / AR24` (XRGB8888 / ARGB8888): B, G, R, [X|A]
@@ -232,15 +230,15 @@ pub const FOURCC_PREFERENCE: [u32; 4] = [
   DrmFourcc::Xbgr8888 as u32,
 ];
 
-/// pick a `(fourcc, modifier-intersection)` pair from the compositor's
-/// offered list, given the driver's per-format supported-modifier table.
-/// the intersection is the list passed to gbm, which picks one when
-/// allocating.
+/// picks a `(fourcc, modifier-intersection)` pair from the compositor's offer
 ///
-/// fourccs go in [`FOURCC_PREFERENCE`] order. INVALID is dropped (a
-/// wildcard, not a layout, so it can't go through the explicit-modifier
-/// import); LINEAR is an explicit modifier like any other and stays
-/// eligible
+/// `driver_supported` is the driver's per-format supported-modifier table.
+/// the intersection is the list passed to gbm, which picks one when
+/// allocating
+///
+/// fourccs go in [`FOURCC_PREFERENCE`] order. INVALID is dropped: it is a
+/// wildcard and can't go through the explicit-modifier import. LINEAR is an
+/// explicit modifier like any other and stays eligible
 pub(crate) fn pick_dmabuf_format(
   compositor_offered: &[(u32, Vec<u64>)],
   driver_supported: &dyn Fn(u32) -> Vec<u64>,
@@ -250,7 +248,6 @@ pub(crate) fn pick_dmabuf_format(
       continue;
     };
     let drv = driver_supported(*fourcc);
-    // drop INVALID; it's a wildcard, not a real layout
     let intersection: Vec<u64> = comp_mods
       .iter()
       .filter(|m| **m != DRM_FORMAT_MOD_INVALID)
@@ -269,14 +266,16 @@ pub(crate) fn pick_dmabuf_format(
   None
 }
 
-/// query the driver's supported DRM format modifiers for a fourcc on this
-/// wgpu device. empty when the device lacks the
-/// `VULKAN_EXTERNAL_MEMORY_DMA_BUF` feature, since `texture_from_dmabuf_fd`
-/// would refuse the import anyway; the caller falls back to shm.
+/// returns the driver's sampleable single-plane modifiers for a fourcc
 ///
-/// calls vkGetPhysicalDeviceFormatProperties2 (with
-/// VkDrmFormatModifierPropertiesListEXT chained) twice: first to learn the
-/// count, then to fill the array. wgpu doesn't wrap this query
+/// empty when `device` lacks `VULKAN_EXTERNAL_MEMORY_DMA_BUF` (then
+/// `texture_from_dmabuf_fd` would refuse the import) or isn't vulkan-backed,
+/// or the fourcc isn't importable. the caller then falls back to shm
+///
+/// wgpu doesn't wrap this query, so it calls
+/// vkGetPhysicalDeviceFormatProperties2 (with
+/// VkDrmFormatModifierPropertiesListEXT chained) twice: first for the count,
+/// then to fill the array
 pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64> {
   use wgpu::hal::api::Vulkan;
   if !device
@@ -289,9 +288,9 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
     return Vec::new();
   };
   // SAFETY: `as_hal` requires the caller not to break wgpu's encapsulation
-  // around the returned hal handles. We only call read-only query methods
+  // around the returned hal handles. we only call read-only query methods
   // on the guard and never store the guard or borrowed handles past the
-  // `drop(hal_dev)` below.
+  // `drop(hal_dev)` below
   let Some(hal_dev) = (unsafe { device.as_hal::<Vulkan>() }) else {
     return Vec::new();
   };
@@ -299,28 +298,26 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
   let phys = hal_dev.raw_physical_device();
   drop(hal_dev);
 
-  // First pass: count.
   let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
   let mut props2 = vk::FormatProperties2::default().push_next(&mut list);
   // SAFETY: `instance` is an Arc-cloned ash::Instance still tied to a live
-  // wgpu Device; `phys` is its physical device handle, also live. `props2`
-  // is a fully-initialized output struct; its pNext chain holds `list`,
+  // wgpu Device. `phys` is its physical device handle, also live. `props2`
+  // is a fully-initialized output struct. its pNext chain holds `list`,
   // which ash's TaggedStructure trait verifies is a valid extension at
-  // compile time. First pass: only `drm_format_modifier_count` is written.
+  // compile time. this first pass writes only `drm_format_modifier_count`
   unsafe { instance.get_physical_device_format_properties2(phys, vk_format, &mut props2) };
   let count = list.drm_format_modifier_count as usize;
   if count == 0 {
     return Vec::new();
   }
-  // Second pass: fill.
   let mut buf: Vec<vk::DrmFormatModifierPropertiesEXT> =
     vec![vk::DrmFormatModifierPropertiesEXT::default(); count];
   let mut list =
     vk::DrmFormatModifierPropertiesListEXT::default().drm_format_modifier_properties(&mut buf);
   let mut props2 = vk::FormatProperties2::default().push_next(&mut list);
-  // SAFETY: same invariants as above; `buf` is sized to `count` from the
+  // SAFETY: same invariants as above. `buf` is sized to `count` from the
   // first pass and `list` was rebuilt with a mutable slice pointing at it,
-  // so the driver writes at most `count` entries.
+  // so the driver writes at most `count` entries
   unsafe { instance.get_physical_device_format_properties2(phys, vk_format, &mut props2) };
   buf
     .into_iter()
@@ -335,10 +332,11 @@ pub fn driver_supported_modifiers(device: &wgpu::Device, fourcc: u32) -> Vec<u64
     .collect()
 }
 
-/// import a captured dmabuf fd into wgpu as a sampleable Texture,
-/// consuming `handle.fd`. wgpu-hal owns the vulkan side: image creation
-/// with the explicit modifier layout, memory import, bind, and freeing
-/// both when the Texture drops
+/// imports a captured dmabuf into wgpu as a sampleable texture
+///
+/// consumes `handle`. wgpu-hal owns the vulkan side: image creation with the
+/// explicit modifier layout, memory import, bind, and freeing both when the
+/// texture drops. errors on a device that isn't vulkan-backed
 pub fn import_to_wgpu(
   device: &wgpu::Device,
   handle: DmabufHandle,
@@ -373,13 +371,13 @@ pub fn import_to_wgpu(
   };
 
   // SAFETY: `as_hal` requires the caller not to break wgpu's encapsulation
-  // around the hal device; the guard only lives for the import call below
+  // around the hal device. the guard only lives for the import call below
   let hal_dev = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
     .context("wgpu device is not vulkan-backed; dmabuf import requires the vulkan backend")?;
   // SAFETY: `fd` is a valid dmabuf matching `hal_desc`, and `modifier` /
   // `stride` / `offset` describe its actual layout (all from the gbm
   // allocation the compositor wrote into). fd ownership transfers to
-  // vulkan on success; wgpu-hal closes it on failure
+  // vulkan on success, and wgpu-hal closes it on failure
   let hal_tex = unsafe {
     hal_dev.texture_from_dmabuf_fd(fd, &hal_desc, modifier, stride as u64, offset as u64)
   }
@@ -396,9 +394,9 @@ pub fn import_to_wgpu(
     usage: wgpu::TextureUsages::TEXTURE_BINDING,
     view_formats: &[],
   };
-  // SAFETY: `hal_tex` came from this same device and matches `wgpu_desc`
-  // (size, format, sample count; TEXTURE_BINDING matches the hal RESOURCE
-  // usage). UNINITIALIZED is the fresh VkImage's true state -- it was
+  // SAFETY: `hal_tex` came from this same device and matches `wgpu_desc` in
+  // size, format and sample count, and TEXTURE_BINDING matches the hal
+  // RESOURCE usage. UNINITIALIZED is the fresh VkImage's true state -- it was
   // never layout-transitioned, so the first barrier's oldLayout must be
   // UNDEFINED. drm-modifier images keep their memory contents across that
   // transition, which every wayland dmabuf consumer relies on
