@@ -27,7 +27,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 /// windows console control handler for Ctrl-C / console close. returns TRUE
 /// so windows does not run the default handler, which would terminate the
-/// process before [`session::finalize`] writes the mp4 trailer
+/// process before [`session::run_recording`] writes the mp4 trailer
 unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core::BOOL {
   STOP.store(true, Ordering::Release);
   windows::core::BOOL(1)
@@ -76,7 +76,7 @@ fn resolve_monitor(target: &RecTarget, outputs: &[OutputInfo]) -> Result<OutputI
   }
 }
 
-pub fn record(rec: &RecCli) -> Result<()> {
+pub(crate) fn record(rec: &RecCli) -> Result<()> {
   if rec.audio {
     bail!("--audio is not implemented on windows yet");
   }
