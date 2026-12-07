@@ -28,9 +28,10 @@ mod source;
 #[cfg(target_os = "linux")]
 mod ui;
 
-/// encoder selection for `--encoder`. auto probes nvenc -> software
-/// and takes the first whose codec actually opens; an explicit
-/// choice that fails to open is a hard error, never a silent substitute
+/// encoder for `--encoder`
+///
+/// auto probes nvenc, then software x265, and takes the first that opens and
+/// accepts a probe frame. an explicit choice that fails is an error
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum EncoderChoice {
   Auto,
@@ -137,15 +138,18 @@ pub struct RecCli {
   pub verbose: u8,
 }
 
-/// what the mode flags resolved to. mirrors the screenshot planner's
-/// idea of a plan, scaled down to recording's three shapes
+/// what the mode flags resolved to
+///
+/// the recording counterpart of the screenshot planner's plan
 #[derive(Debug)]
 pub enum RecTarget {
-  /// interactive picker (bare `yip rec`, valueless `-r` or `-R`);
+  /// interactive picker (bare `yip rec`, valueless `-r` or `-R`)
+  ///
   /// the space picks the tooltip's readout units
   Picker(CoordinateSpace),
-  /// the monitor the user is on at launch (`--fullscreen`), the one under
-  /// the cursor where the platform says where that is
+  /// the monitor the user is on at launch (`--fullscreen`)
+  ///
+  /// the one under the cursor where the platform says where that is
   CursorMonitor,
   /// one monitor by selector (`-d`)
   Display(DisplaySelector),
@@ -156,8 +160,9 @@ pub enum RecTarget {
 }
 
 impl RecCli {
-  /// fold the mode flags into one target. clap conflicts guarantee at
-  /// most one is set
+  /// folds the mode flags into one target
+  ///
+  /// clap conflicts guarantee at most one is set
   pub fn target(&self) -> RecTarget {
     if self.fullscreen {
       return RecTarget::CursorMonitor;
@@ -176,11 +181,10 @@ impl RecCli {
   }
 }
 
-/// `yip rec` entry; main's subcommand dispatch hands the parsed flags in
+/// runs `yip rec` with the parsed flags
 pub fn run(mut rec: RecCli) -> Result<()> {
   rec.output = resolve_output_path(&rec.output)?;
-  // recordings are H.265 MP4, full stop; refuse lying extensions
-  // before the picker and countdown burn the user's time. mirrors the
+  // check the extension before the picker and countdown run. mirrors the
   // screenshot side's png-only check
   if rec.output.as_os_str() != yip_render::output::STDOUT_SENTINEL
     && let Some(ext) = rec.output.extension().and_then(|e| e.to_str())
@@ -217,8 +221,8 @@ mod tests {
   #[test]
   fn valueless_r_means_picker() {
     // clap's num_args(0..=1) optional-value handling is the fiddly
-    // part of this grammar: `-r` bare must parse as Some(None) and
-    // resolve to the picker, not eat the next flag as its value
+    // part of this grammar: a bare `-r` must parse as Some(None) and
+    // resolve to the picker
     let cli = parse(&["-o", "a.mp4", "-r"]).unwrap();
     assert!(matches!(cli.target(), RecTarget::Picker(_)));
     assert_eq!(cli.output, PathBuf::from("a.mp4"));
