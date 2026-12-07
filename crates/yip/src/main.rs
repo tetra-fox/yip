@@ -218,9 +218,12 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
     cli.output = Some(yip_render::output::resolve_output_path(p)?);
   }
   // forward to a running daemon if one is up, else fall through to
-  // in-process capture
+  // in-process capture. a daemon logs to its own stderr at its own level,
+  // so -v runs in-process, where the logs go to this process's stderr
   #[cfg(any(unix, windows))]
-  if let Some(code) = daemon::client::try_dispatch(&cli)? {
+  if cli.verbose == 0
+    && let Some(code) = daemon::client::try_dispatch(&cli)?
+  {
     // the daemon sends 0 or 1. anything else still reports failure
     return Ok(u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from));
   }

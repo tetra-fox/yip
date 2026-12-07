@@ -264,8 +264,8 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
 }
 
 pub(crate) fn run(verbose: u8) -> Result<()> {
-  // clients pass their own -v per request; this only controls the
-  // daemon's logs. `RUST_LOG` overrides when set
+  // controls only the daemon's own logs. a client given -v skips the
+  // daemon and logs in-process. `RUST_LOG` overrides when set
   crate::log::init(verbose);
 
   tune_allocator_for_repeating_large_buffers();

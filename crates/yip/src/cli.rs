@@ -182,7 +182,9 @@ pub(crate) struct Cli {
   /// verbosity: -v info, -vv debug, -vvv trace (default warn)
   ///
   /// `RUST_LOG` overrides this when set, e.g.
-  /// `RUST_LOG=yip_capture=trace` for per-crate filtering
+  /// `RUST_LOG=yip_capture=trace` for per-crate filtering. a capture
+  /// with -v runs in-process even when a daemon is up, so its logs go to
+  /// this process's stderr
   #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
   #[serde(default)]
   pub verbose: u8,
