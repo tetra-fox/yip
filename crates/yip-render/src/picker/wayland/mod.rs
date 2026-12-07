@@ -878,8 +878,7 @@ fn apply_scaling_change(state: &mut AppState, idx: usize) {
   }
 }
 
-/// map an xkb keysym to our picker key set. `None` for keys we ignore, so
-/// the repeat machinery doesn't arm a timer for them
+/// maps an xkb keysym to a picker key, `None` for keys the picker ignores
 const fn map_keysym(sym: Keysym) -> Option<PickerKey> {
   match sym {
     Keysym::Escape => Some(PickerKey::Escape),
@@ -959,10 +958,9 @@ impl SeatHandler for AppState {
         }
       }
       Capability::Keyboard if self.keyboard.is_none() => {
-        // get_keyboard_with_repeat installs a calloop timer firing
-        // at the compositor's repeat rate. press_key handles the
-        // initial press, the timer the repeats; both route the same
-        // PickerInput::KeyPressed
+        // get_keyboard_with_repeat installs a calloop timer at the
+        // compositor's repeat rate. press_key, repeat_key and the timer
+        // all route PickerInput::KeyPressed
         let loop_handle = self.loop_handle.clone();
         match self.seat.get_keyboard_with_repeat(
           qh,
@@ -1040,8 +1038,8 @@ impl KeyboardHandler for AppState {
       route_input(self, PickerInput::KeyPressed { key });
     }
   }
-  // sctk split repeat_key out of press_key; we treat them identically so
-  // arrow-key nudging keeps firing at the repeat rate while held
+  // compositor-side key repeats land here, timer repeats in the
+  // get_keyboard_with_repeat callback. both nudge the same way
   fn repeat_key(
     &mut self,
     _: &Connection,
