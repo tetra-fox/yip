@@ -148,6 +148,8 @@ struct Shared {
   ///
   /// its size moves when the producer renegotiates
   format: Option<Negotiated>,
+  /// the converter frames go through, with the source size it was built for
+  ///
   /// set by [`Command::Start`]. frames from before that are handed straight
   /// back
   conv: Option<Fitted>,
@@ -167,7 +169,7 @@ pub(crate) struct PipewireFrameSource<'w> {
   events: Receiver<Event>,
   handoff: Arc<Mutex<Handoff>>,
   commands: pw::channel::Sender<Command>,
-  /// taken by drop to join
+  /// the stream thread, taken by drop to join
   thread: Option<JoinHandle<()>>,
   /// rebuilds the converter when the size changes
   warmed: &'w Prewarmed,
