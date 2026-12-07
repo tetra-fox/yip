@@ -2,7 +2,7 @@
 //!
 //! unlike Windows.Graphics.Capture it draws no on-screen security border.
 //! capture takes whole monitors and the shared stitch path crops, so DDA's
-//! monitor-only scope costs nothing.
+//! monitor-only scope costs nothing
 //!
 //! DDA leaves the OS cursor out of the frame. screenshots taken with
 //! `--cursor` get it drawn on by `cursor.rs`, and recordings go without it

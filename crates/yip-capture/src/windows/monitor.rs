@@ -2,7 +2,7 @@
 //!
 //! `EnumDisplayMonitors` -> one `OutputInfo` per `HMONITOR`, with the rect from
 //! `GetMonitorInfoW`, the native pixel size from the display's `DEVMODE`, and
-//! per-monitor dpi for the log line.
+//! per-monitor dpi for the log line
 //!
 //! coordinate model, pending verification on real mixed-dpi hardware: under
 //! per-monitor-v2 awareness the monitor rect is expected to be in physical
