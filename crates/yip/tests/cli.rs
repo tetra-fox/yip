@@ -207,13 +207,14 @@ fn names_the_step_when_the_daemon_hangs_up() {
     .env("XDG_RUNTIME_DIR", &dir)
     .output()
     .expect("spawn yip");
-  daemon.join().expect("fake daemon thread");
-  std::fs::remove_dir_all(&dir).expect("remove the runtime dir");
-
+  // checked before the join, which blocks forever in accept if the client
+  // never found the fake daemon
   assert!(!out.status.success(), "expected non-zero exit");
   let stderr = String::from_utf8_lossy(&out.stderr);
   assert!(
     stderr.starts_with("yip: reading the daemon's response: "),
     "got: {stderr}"
   );
+  daemon.join().expect("fake daemon thread");
+  std::fs::remove_dir_all(&dir).expect("remove the runtime dir");
 }

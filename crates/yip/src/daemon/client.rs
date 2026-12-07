@@ -86,5 +86,5 @@ fn exchange(
   stdout: &mut impl Write,
 ) -> Result<Response> {
   write_request(stream, msg).context("sending the request to the daemon")?;
-  read_response(stream, stdout).context("reading the daemon's response")
+  read_response(stream, stdout)
 }

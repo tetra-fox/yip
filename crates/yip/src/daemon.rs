@@ -195,6 +195,31 @@ pub(crate) fn read_response<R: Read, W: Write>(
   stream: &mut R,
   stdout_w: &mut W,
 ) -> Result<Response> {
+  // a failed write to the client's own stdout is not the daemon's fault, so
+  // only the socket reads carry this context
+  const READING: &str = "reading the daemon's response";
+  let (exit_code, stderr, stdout_len) = read_response_meta(stream).context(READING)?;
+  // copy socket -> stdout in 64KB chunks so the full PNG never sits in
+  // client memory
+  let mut remaining = stdout_len;
+  let mut buf = vec![0u8; 64 * 1024];
+  while remaining > 0 {
+    let n = remaining.min(buf.len());
+    stream.read_exact(&mut buf[..n]).context(READING)?;
+    stdout_w
+      .write_all(&buf[..n])
+      .context("writing the daemon's output to stdout")?;
+    remaining -= n;
+  }
+  Ok(Response {
+    exit_code,
+    stdout: Vec::new(),
+    stderr,
+  })
+}
+
+/// reads a response's exit code, stderr text and stdout length
+fn read_response_meta<R: Read>(stream: &mut R) -> Result<(i32, String, usize)> {
   let mut i32_buf = [0u8; 4];
   let mut u32_buf = [0u8; 4];
   stream.read_exact(&mut i32_buf)?;
@@ -214,21 +239,7 @@ pub(crate) fn read_response<R: Read, W: Write>(
   if stdout_len > 256 * 1024 * 1024 {
     bail!("oversized stdout: {stdout_len} bytes");
   }
-  // copy socket -> stdout in 64KB chunks so the full PNG never sits in
-  // client memory
-  let mut remaining = stdout_len;
-  let mut buf = vec![0u8; 64 * 1024];
-  while remaining > 0 {
-    let n = remaining.min(buf.len());
-    stream.read_exact(&mut buf[..n])?;
-    stdout_w.write_all(&buf[..n])?;
-    remaining -= n;
-  }
-  Ok(Response {
-    exit_code,
-    stdout: Vec::new(),
-    stderr,
-  })
+  Ok((exit_code, stderr, stdout_len))
 }
 
 #[cfg(test)]
