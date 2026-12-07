@@ -119,6 +119,16 @@ impl WindowSource for KwinSource {
   }
 }
 
+/// kactivitymanagerd's `org.kde.ActivityManager.Activities` interface
+#[zbus::proxy(
+  interface = "org.kde.ActivityManager.Activities",
+  default_path = "/ActivityManager/Activities"
+)]
+trait Activities {
+  /// returns the current activity's id
+  fn current_activity(&self) -> zbus::Result<String>;
+}
+
 /// returns kactivitymanagerd's current activity id
 ///
 /// in the format KWin uses in `activity_entered`
@@ -126,18 +136,12 @@ fn current_activity() -> Result<String> {
   const SERVICE: &str = "org.kde.ActivityManager";
   let conn = yip_capture::kwin::session_bus_with(SERVICE)?;
   zbus::block_on(async {
-    let reply = conn
-      .call_method(
-        Some(SERVICE),
-        "/ActivityManager/Activities",
-        Some("org.kde.ActivityManager.Activities"),
-        "CurrentActivity",
-        &(),
-      )
+    ActivitiesProxy::new(&conn, SERVICE)
+      .await?
+      .current_activity()
       .await
-      .context("asking kactivitymanagerd for the current activity")?;
-    Ok(reply.body().deserialize()?)
   })
+  .context("asking kactivitymanagerd for the current activity")
 }
 
 /// what one `org_kde_plasma_window` reported up to its `initial_state`
