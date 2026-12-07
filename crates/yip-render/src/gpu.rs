@@ -232,13 +232,33 @@ fn pipeline_cache_path(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
     "v1".hash(&mut h);
     h.finish()
   };
-  let cache_dir = std::env::var_os("XDG_CACHE_HOME")
-    .map(std::path::PathBuf::from)
-    .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?
-    .join(yip_capture::NAME);
+  let cache_dir = cache_home(
+    std::env::var_os("XDG_CACHE_HOME"),
+    std::env::var_os("HOME"),
+  )?
+  .join(yip_capture::NAME);
   Some(cache_dir.join(format!(
     "pipeline-cache-{adapter_key}-{shader_hash:016x}.bin"
   )))
+}
+
+/// the user's cache dir from `XDG_CACHE_HOME` and `HOME`. the XDG base
+/// directory spec says to ignore a relative or empty `XDG_CACHE_HOME`, and
+/// a relative `HOME` would put the cache under the cwd just the same
+fn cache_home(
+  xdg_cache_home: Option<std::ffi::OsString>,
+  home: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+  let absolute = |p: &std::path::PathBuf| p.is_absolute();
+  xdg_cache_home
+    .map(std::path::PathBuf::from)
+    .filter(absolute)
+    .or_else(|| {
+      home
+        .map(std::path::PathBuf::from)
+        .filter(absolute)
+        .map(|h| h.join(".cache"))
+    })
 }
 
 /// try to build a `PipelineCache` from a previously-saved file. returns
@@ -289,4 +309,23 @@ pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::A
       tracing::debug!("saving pipeline cache to {}: {e}", path.display());
     }
   });
+}
+
+// the paths in the test are unix-absolute
+#[cfg(all(test, unix))]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn cache_home_ignores_empty_and_relative_xdg() {
+    let home = Some("/home/u".into());
+    let expected = Some(std::path::PathBuf::from("/home/u/.cache"));
+    assert_eq!(cache_home(Some("".into()), home.clone()), expected);
+    assert_eq!(cache_home(Some("rel/cache".into()), home.clone()), expected);
+    assert_eq!(
+      cache_home(Some("/xdg".into()), home),
+      Some(std::path::PathBuf::from("/xdg"))
+    );
+    assert_eq!(cache_home(None, Some("".into())), None);
+  }
 }
