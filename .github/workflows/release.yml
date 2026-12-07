@@ -1,6 +1,6 @@
 # a v* tag makes a draft release with the linux binaries, to be published by hand. run by hand it
 # only builds them and keeps them as the run's artifacts. linux only: windows has no ffmpeg
-# toolchain here and no audio capture yet, see src/rec/audio/mod.rs
+# toolchain here and no audio capture yet, see crates/yip-rec/src/audio/mod.rs
 name: release
 
 on:

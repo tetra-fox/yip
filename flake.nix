@@ -37,7 +37,7 @@
     # binary so users don't need a system ffmpeg. it starts from none of
     # nixpkgs' optional deps, whose own deps have no static archives, and
     # builds the libraries yip links (see Cargo.toml) with the encoders the
-    # recording path names (see src/rec/encoder.rs): libx265 (software hevc,
+    # recording path names (see crates/yip-rec/src/encoder.rs): libx265 (software hevc,
     # the always-present fallback) and nvenc, which is dlopen'd at runtime so
     # it adds no hard NEEDED. aac and the mp4 muxer are ffmpeg's own. vaapi
     # is off for now: it would add a hard NEEDED libva.so, so a box without
