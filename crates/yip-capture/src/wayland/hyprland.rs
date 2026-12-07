@@ -14,7 +14,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1
 
 use crate::Picture;
 use crate::dmabuf::{Allocator, DmabufHandle, fourcc_importable};
-use crate::{ModifierQuery, OutputCapture};
+use crate::{BufferTransform, ModifierQuery, OutputCapture};
 
 use super::{HyprSessionState, WaylandCapturer, shm};
 
@@ -71,7 +71,7 @@ impl WaylandCapturer {
     // fallible flow in a closure so every exit shares the proxy
     // teardown + session-slot reset below, same as the shm driver
     let mut wl_buffer: Option<wl_buffer::WlBuffer> = None;
-    let result = (|| -> Result<Option<(DmabufHandle, bool)>> {
+    let result = (|| -> Result<Option<(DmabufHandle, BufferTransform)>> {
       // phase 1: wait for buffer_done (or failure)
       while {
         let s = self.state.hypr_session.as_ref().unwrap();
@@ -179,7 +179,7 @@ impl WaylandCapturer {
           fourcc,
           modifier,
         },
-        s.y_invert,
+        s.transform,
       )))
     })();
     frame.destroy();
@@ -193,7 +193,7 @@ impl WaylandCapturer {
     // capture error wins over a teardown roundtrip error
     let out = result?;
     roundtrip?;
-    Ok(out.map(|(handle, y_invert)| OutputCapture::from_toplevel_dmabuf(handle, y_invert)))
+    Ok(out.map(|(handle, transform)| OutputCapture::from_toplevel_dmabuf(handle, transform)))
   }
 
   /// shm driver for the hyprland path. flow:
@@ -217,7 +217,7 @@ impl WaylandCapturer {
     // teardown + session-slot reset below. the daemon keeps this
     // connection alive, so a leaked frame would persist for its lifetime
     let mut shm_objects: Option<(wl_buffer::WlBuffer, wl_shm_pool::WlShmPool)> = None;
-    let result = (|| -> Result<(MmapMut, usize, u32, u32, u32, wl_shm::Format, bool)> {
+    let result = (|| -> Result<(MmapMut, usize, u32, u32, u32, wl_shm::Format, BufferTransform)> {
       // phase 1: wait for buffer_done (or failure)
       while {
         let s = self.state.hypr_session.as_ref().unwrap();
@@ -276,7 +276,7 @@ impl WaylandCapturer {
       if s.failed {
         anyhow::bail!("hyprland-toplevel-export-v1 capture failed during copy");
       }
-      Ok((mmap, size, width, height, stride, format, s.y_invert))
+      Ok((mmap, size, width, height, stride, format, s.transform))
     })();
     frame.destroy();
     if let Some((buffer, pool)) = shm_objects {
@@ -288,14 +288,9 @@ impl WaylandCapturer {
     let roundtrip = self.event_queue.roundtrip(&mut self.state);
     self.state.hypr_session = None;
     // capture error wins over a teardown roundtrip error
-    let (mmap, size, width, height, stride, format, y_invert) = result?;
+    let (mmap, size, width, height, stride, format, transform) = result?;
     roundtrip?;
-    let rgba = shm::decode_to_rgba(&mmap[..size], width, height, stride, format, y_invert)?;
-    Ok(Picture {
-      rgba,
-      width,
-      height,
-    })
+    shm::decode_to_rgba(&mmap[..size], width, height, stride, format, transform)
   }
 }
 

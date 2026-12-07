@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
 use crate::png::write_png_streaming;
-use yip_capture::{OutputCapture, OutputSource, Picture};
+use yip_capture::{BufferTransform, OutputCapture, OutputSource, Picture};
 
 use crate::gpu::Prewarmed;
 
@@ -77,9 +77,36 @@ impl Stitch {
 #[derive(Copy, Clone, Pod, Zeroable)]
 pub(crate) struct StitchUniforms {
   /// (clip_x_left, clip_y_top, clip_x_right, clip_y_bottom)
-  pub(crate) dst_clip: [f32; 4],
+  dst_clip: [f32; 4],
   /// (u_left, v_top, u_right, v_bottom) in 0..1
-  pub(crate) src_uv: [f32; 4],
+  src_uv: [f32; 4],
+  /// nonzero samples the source with u and v swapped, for a rotated buffer
+  swap_axes: u32,
+  // uniform structs round up to 16 bytes
+  _pad: [u32; 3],
+}
+
+impl StitchUniforms {
+  pub(crate) const fn new(dst_clip: [f32; 4], src_uv: [f32; 4]) -> Self {
+    Self {
+      dst_clip,
+      src_uv,
+      swap_axes: 0,
+      _pad: [0; 3],
+    }
+  }
+
+  /// a full-target quad that samples a buffer with `transform` upright
+  #[cfg(target_os = "linux")]
+  fn undo_transform(transform: BufferTransform) -> Self {
+    let m = transform.mapping();
+    let (u0, u1) = if m.mirror_x { (1.0, 0.0) } else { (0.0, 1.0) };
+    let (v0, v1) = if m.mirror_y { (1.0, 0.0) } else { (0.0, 1.0) };
+    Self {
+      swap_axes: u32::from(m.swap_axes),
+      ..Self::new([-1.0, 1.0, 1.0, -1.0], [u0, v0, u1, v1])
+    }
+  }
 }
 
 /// GPU resources every stitch path needs: the shared bind-group +
@@ -224,12 +251,11 @@ pub fn create_stitch(captures: Vec<OutputCapture>, warmed: &Prewarmed) -> Result
 }
 
 /// build a sampleable wgpu Texture for each capture. shm sources upload
-/// their bytes; dmabuf sources import zero-copy, and a `y_invert` capture
-/// (compositor `Transform::Flipped180`) gets a one-shot GPU blit with
-/// reversed-V UVs so downstream code sees naturally-oriented views.
+/// their bytes; dmabuf sources import zero-copy, and a rotated or mirrored
+/// capture gets a one-shot GPU blit so downstream code sees upright views.
 /// returns the views (each Arc-holds its texture) plus the placements,
-/// with Shm sources emptied so the original bytes drop and `y_invert`
-/// cleared
+/// with Shm sources emptied so the original bytes drop and `transform`
+/// reset
 /// placements with sources emptied, one view per placement, and the
 /// live-magnifier write targets (Some only for empty-shm placements
 /// allocated at full size)
@@ -334,20 +360,20 @@ pub(crate) fn upload_screenshots(
       #[cfg(target_os = "linux")]
       OutputSource::Dmabuf(handle) => {
         let imported = yip_capture::import_to_wgpu(device, handle, "screenshot-dmabuf")?;
-        if placement.y_invert {
-          let flipped = blit_y_flip(
+        if placement.transform == BufferTransform::Normal {
+          imported.create_view(&wgpu::TextureViewDescriptor::default())
+        } else {
+          let upright = blit_upright(
             device,
             queue,
             &imported,
-            placement.physical_size,
+            &placement,
             stitch_pipeline,
             stitch_sampler,
             bind_group_layout,
           );
-          placement.y_invert = false;
-          flipped.create_view(&wgpu::TextureViewDescriptor::default())
-        } else {
-          imported.create_view(&wgpu::TextureViewDescriptor::default())
+          placement.transform = BufferTransform::Normal;
+          upright.create_view(&wgpu::TextureViewDescriptor::default())
         }
       }
     };
@@ -357,40 +383,36 @@ pub(crate) fn upload_screenshots(
   Ok((placements_out, views, live_targets))
 }
 
-/// blit `source` into a fresh Rgba8UnormSrgb texture with the V coordinate
-/// reversed, undoing a `Transform::Flipped180` capture. reuses the stitch
-/// pipeline; the only difference is the `src_uv` rect, which runs 1->0 in
-/// V instead of 0->1
+/// blit `source` into a fresh Rgba8UnormSrgb texture of the placement's
+/// on-screen size, undoing its `transform`. reuses the stitch pipeline
+/// with mirrored and swapped UVs
 #[cfg(target_os = "linux")]
-fn blit_y_flip(
+fn blit_upright(
   device: &wgpu::Device,
   queue: &wgpu::Queue,
   source: &wgpu::Texture,
-  physical_size: (u32, u32),
+  placement: &OutputCapture,
   stitch_pipeline: &wgpu::RenderPipeline,
   stitch_sampler: &wgpu::Sampler,
   bind_group_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::Texture {
   let dest = rgba8_texture(
     device,
-    "screenshot-dmabuf-flipped",
-    physical_size.0,
-    physical_size.1,
+    "screenshot-dmabuf-upright",
+    placement.physical_size.0,
+    placement.physical_size.1,
     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
   );
   let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
   let dest_view = dest.create_view(&wgpu::TextureViewDescriptor::default());
-  let uniforms = StitchUniforms {
-    dst_clip: [-1.0, 1.0, 1.0, -1.0],
-    src_uv: [0.0, 1.0, 1.0, 0.0],
-  };
+  let uniforms = StitchUniforms::undo_transform(placement.transform);
   let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-    label: Some("y-flip-uniforms"),
+    label: Some("upright-uniforms"),
     contents: bytemuck::cast_slice(&[uniforms]),
     usage: wgpu::BufferUsages::UNIFORM,
   });
   let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-    label: Some("y-flip-bg"),
+    label: Some("upright-bg"),
     layout: bind_group_layout,
     entries: &[
       wgpu::BindGroupEntry {
@@ -408,11 +430,11 @@ fn blit_y_flip(
     ],
   });
   let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-    label: Some("y-flip"),
+    label: Some("upright"),
   });
   {
     let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-      label: Some("y-flip"),
+      label: Some("upright"),
       color_attachments: &[Some(wgpu::RenderPassColorAttachment {
         view: &dest_view,
         resolve_target: None,
@@ -753,15 +775,15 @@ fn submit_tile(
     let v_top = (iy0 - cy) / ch;
     let v_bot = (iy1 - cy) / ch;
 
-    let uniforms = StitchUniforms {
-      dst_clip: [
+    let uniforms = StitchUniforms::new(
+      [
         clip_x_left as f32,
         clip_y_top as f32,
         clip_x_right as f32,
         clip_y_bot as f32,
       ],
-      src_uv: [u_left as f32, v_top as f32, u_right as f32, v_bot as f32],
-    };
+      [u_left as f32, v_top as f32, u_right as f32, v_bot as f32],
+    );
     let buf = ctx
       .device
       .create_buffer_init(&wgpu::util::BufferInitDescriptor {

@@ -16,6 +16,74 @@ pub enum OutputSource {
   Dmabuf(DmabufHandle),
 }
 
+/// how a capture's buffer is rotated or mirrored against the image as it
+/// shows on screen, with wl_output.transform's meaning: the buffer holds the
+/// on-screen image with this transform applied
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BufferTransform {
+  #[default]
+  Normal,
+  /// 90 degrees counter-clockwise
+  Rotate90,
+  Rotate180,
+  Rotate270,
+  /// mirrored around the vertical axis
+  Flipped,
+  /// mirrored, then rotated 90 degrees counter-clockwise
+  Flipped90,
+  Flipped180,
+  Flipped270,
+}
+
+/// a [`BufferTransform`] as the steps that take an on-screen pixel to its
+/// buffer pixel: swap x and y, then mirror the buffer's x, then its y
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferMapping {
+  pub swap_axes: bool,
+  pub mirror_x: bool,
+  pub mirror_y: bool,
+}
+
+impl BufferTransform {
+  pub const fn mapping(self) -> BufferMapping {
+    let (swap_axes, mirror_x, mirror_y) = match self {
+      Self::Normal => (false, false, false),
+      Self::Rotate90 => (true, false, true),
+      Self::Rotate180 => (false, true, true),
+      Self::Rotate270 => (true, true, false),
+      Self::Flipped => (false, true, false),
+      Self::Flipped90 => (true, false, false),
+      Self::Flipped180 => (false, false, true),
+      Self::Flipped270 => (true, true, true),
+    };
+    BufferMapping {
+      swap_axes,
+      mirror_x,
+      mirror_y,
+    }
+  }
+
+  /// the on-screen size of a buffer of `size`
+  pub const fn screen_size(self, size: (u32, u32)) -> (u32, u32) {
+    if self.mapping().swap_axes {
+      (size.1, size.0)
+    } else {
+      size
+    }
+  }
+
+  /// the buffer pixel that shows at on-screen pixel `(x, y)`, for a buffer
+  /// of `buffer_size`
+  pub const fn buffer_pixel(self, x: u32, y: u32, buffer_size: (u32, u32)) -> (u32, u32) {
+    let m = self.mapping();
+    let (a, b) = if m.swap_axes { (y, x) } else { (x, y) };
+    (
+      if m.mirror_x { buffer_size.0 - 1 - a } else { a },
+      if m.mirror_y { buffer_size.1 - 1 - b } else { b },
+    )
+  }
+}
+
 pub struct OutputCapture {
   /// capture buffer dimensions in physical pixels
   pub physical_size: (u32, u32),
@@ -25,12 +93,10 @@ pub struct OutputCapture {
   pub logical_size: (u32, u32),
   pub name: Option<String>,
   pub source: OutputSource,
-  /// true if the underlying buffer is y-inverted relative to the
-  /// compositor's logical orientation. shm captures flip CPU-side during
-  /// decode, so this is only set on the dmabuf path. `upload_screenshots`
-  /// blits a flipped copy so downstream code sees a naturally-oriented
-  /// texture
-  pub y_invert: bool,
+  /// how the buffer in `source` is rotated or mirrored against the screen.
+  /// shm captures undo it CPU-side during decode, so only the dmabuf path
+  /// sets it. `physical_size` is already the on-screen size
+  pub transform: BufferTransform,
 }
 
 impl OutputCapture {
@@ -41,20 +107,24 @@ impl OutputCapture {
       logical_size: (info.logical_width as u32, info.logical_height as u32),
       name: info.name.clone(),
       source: OutputSource::Shm(frame.rgba),
-      y_invert: false,
+      transform: BufferTransform::Normal,
     }
   }
 
   /// linux-only because dmabufs are
   #[cfg(target_os = "linux")]
-  pub(crate) fn from_dmabuf(info: &OutputInfo, handle: DmabufHandle, y_invert: bool) -> Self {
+  pub(crate) fn from_dmabuf(
+    info: &OutputInfo,
+    handle: DmabufHandle,
+    transform: BufferTransform,
+  ) -> Self {
     Self {
-      physical_size: (handle.width, handle.height),
+      physical_size: transform.screen_size((handle.width, handle.height)),
       logical_origin: (info.logical_x, info.logical_y),
       logical_size: (info.logical_width as u32, info.logical_height as u32),
       name: info.name.clone(),
       source: OutputSource::Dmabuf(handle),
-      y_invert,
+      transform,
     }
   }
 
@@ -68,22 +138,26 @@ impl OutputCapture {
       logical_size: (frame.width, frame.height),
       name: None,
       source: OutputSource::Shm(frame.rgba),
-      y_invert: false,
+      transform: BufferTransform::Normal,
     }
   }
 
-  /// like [`Self::from_toplevel_frame`] for the dmabuf path. `y_invert`
+  /// like [`Self::from_toplevel_frame`] for the dmabuf path. `transform`
   /// comes from the frame's flags/transform and is undone by the gpu
   /// blit at upload
   #[cfg(target_os = "linux")]
-  pub(crate) const fn from_toplevel_dmabuf(handle: DmabufHandle, y_invert: bool) -> Self {
+  pub(crate) const fn from_toplevel_dmabuf(
+    handle: DmabufHandle,
+    transform: BufferTransform,
+  ) -> Self {
+    let size = transform.screen_size((handle.width, handle.height));
     Self {
-      physical_size: (handle.width, handle.height),
+      physical_size: size,
       logical_origin: (0, 0),
-      logical_size: (handle.width, handle.height),
+      logical_size: size,
       name: None,
       source: OutputSource::Dmabuf(handle),
-      y_invert,
+      transform,
     }
   }
 
@@ -188,7 +262,7 @@ impl OutputCapture {
       logical_size: (w, h),
       name: None,
       source: OutputSource::Shm(Vec::new()),
-      y_invert: false,
+      transform: BufferTransform::Normal,
     }
   }
 }
@@ -263,6 +337,46 @@ mod tests {
       physical_height: 1080,
     };
     assert_eq!(OutputCapture::info_global_scale(&[info]), Some(0.5));
+  }
+
+  #[test]
+  fn buffer_pixel_matches_wlroots() {
+    // wlroots maps output-local coords to buffer coords with
+    // wlr_box_transform(invert(transform)). this is that table for a 1x1 box
+    let (w, h) = (4, 3);
+    let wlroots = |t: BufferTransform, x: u32, y: u32| match t {
+      BufferTransform::Normal => (x, y),
+      BufferTransform::Rotate90 => (y, w - 1 - x),
+      BufferTransform::Rotate180 => (w - 1 - x, h - 1 - y),
+      BufferTransform::Rotate270 => (h - 1 - y, x),
+      BufferTransform::Flipped => (w - 1 - x, y),
+      BufferTransform::Flipped90 => (y, x),
+      BufferTransform::Flipped180 => (x, h - 1 - y),
+      BufferTransform::Flipped270 => (h - 1 - y, w - 1 - x),
+    };
+    for t in [
+      BufferTransform::Normal,
+      BufferTransform::Rotate90,
+      BufferTransform::Rotate180,
+      BufferTransform::Rotate270,
+      BufferTransform::Flipped,
+      BufferTransform::Flipped90,
+      BufferTransform::Flipped180,
+      BufferTransform::Flipped270,
+    ] {
+      let swapped = t.mapping().swap_axes;
+      let buffer_size = if swapped { (h, w) } else { (w, h) };
+      assert_eq!(t.screen_size(buffer_size), (w, h));
+      for y in 0..h {
+        for x in 0..w {
+          assert_eq!(
+            t.buffer_pixel(x, y, buffer_size),
+            wlroots(t, x, y),
+            "{t:?} ({x}, {y})"
+          );
+        }
+      }
+    }
   }
 
   #[test]

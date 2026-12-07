@@ -13,8 +13,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use wayland_client::protocol::wl_shm;
 use zbus::{Connection, Fd, OwnedVariant, Variant};
 
-use crate::OutputInfo;
 use crate::Picture;
+use crate::{BufferTransform, OutputInfo};
 
 use super::shm;
 
@@ -229,15 +229,14 @@ impl RawFrame {
         _ => {}
       }
     }
-    let rgba = shm::decode_to_rgba(
+    shm::decode_to_rgba(
       &data,
       self.width,
       self.height,
       self.stride,
       self.format,
-      false,
-    )?;
-    Ok(self.picture(rgba))
+      BufferTransform::Normal,
+    )
   }
 
   const fn picture(&self, rgba: Vec<u8>) -> Picture {

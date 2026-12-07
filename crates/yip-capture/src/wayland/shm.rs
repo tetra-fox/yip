@@ -13,13 +13,13 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 use wayland_client::{
   EventQueue,
-  protocol::{wl_buffer, wl_output, wl_shm, wl_shm_pool},
+  protocol::{wl_buffer, wl_shm, wl_shm_pool},
 };
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
 
 use crate::NAME;
-use crate::Picture;
 use crate::dmabuf::FOURCC_PREFERENCE;
+use crate::{BufferTransform, Picture};
 
 use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
 
@@ -158,37 +158,29 @@ impl Bindings {
     // pre-check failures serially so we can bail with the right session
     // id, then decode in parallel on rayon's pool. per_capture is built
     // in `outputs` order, so the slice index is the output index
-    let y_inverts: Vec<bool> = per_capture
+    let transforms: Vec<BufferTransform> = per_capture
       .iter()
       .map(|p| {
         let s = &state.sessions[&p.id];
         if let Some(reason) = s.failed {
           bail!("capture for session {} failed: {reason:?}", p.id);
         }
-        Ok(matches!(
-          s.transform,
-          Some(wl_output::Transform::Flipped180)
-        ))
+        Ok(s.buffer_transform())
       })
       .collect::<Result<_>>()?;
 
     per_capture
       .par_iter()
-      .zip(y_inverts.par_iter())
-      .map(|(p, &y_invert)| -> Result<Picture> {
-        let rgba = decode_to_rgba(
+      .zip(transforms.par_iter())
+      .map(|(p, &transform)| {
+        decode_to_rgba(
           &p.mmap[..p.size],
           p.width,
           p.height,
           p.stride,
           p.format,
-          y_invert,
-        )?;
-        Ok(Picture {
-          rgba,
-          width: p.width,
-          height: p.height,
-        })
+          transform,
+        )
       })
       .collect::<Result<Vec<_>>>()
   }
@@ -246,11 +238,48 @@ pub(super) fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
   Ok(fd)
 }
 
-/// convert a compositor shm buffer to RGBA. wl_shm formats are
-/// little-endian, so the in-memory byte order reverses the format name
-/// (Argb8888 -> B, G, R, A in memory). the format branch is hoisted out
-/// of the per-pixel loop so each inner loop auto-vectorizes
+/// convert a compositor shm buffer to RGBA as it shows on screen, undoing
+/// `transform`
 pub(super) fn decode_to_rgba(
+  data: &[u8],
+  width: u32,
+  height: u32,
+  stride: u32,
+  format: wl_shm::Format,
+  transform: BufferTransform,
+) -> Result<Picture> {
+  let m = transform.mapping();
+  // a bare y-mirror only reorders rows, which the row decode does for free
+  if !m.swap_axes && !m.mirror_x {
+    let rgba = decode_rows(data, width, height, stride, format, m.mirror_y)?;
+    return Ok(Picture {
+      rgba,
+      width,
+      height,
+    });
+  }
+  let buffer = decode_rows(data, width, height, stride, format, false)?;
+  let buffer_px = buffer.as_chunks::<4>().0;
+  let (sw, sh) = transform.screen_size((width, height));
+  let mut rgba = vec![0u8; buffer.len()];
+  for (i, d) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    let (x, y) = (i as u32 % sw, i as u32 / sw);
+    let (bx, by) = transform.buffer_pixel(x, y, (width, height));
+    *d = buffer_px[(by * width + bx) as usize];
+  }
+  Ok(Picture {
+    rgba,
+    width: sw,
+    height: sh,
+  })
+}
+
+/// convert shm rows to RGBA in buffer orientation, bottom row first when
+/// `y_invert`. wl_shm formats are little-endian, so the in-memory byte
+/// order reverses the format name (Argb8888 -> B, G, R, A in memory). the
+/// format branch is hoisted out of the per-pixel loop so each inner loop
+/// auto-vectorizes
+fn decode_rows(
   data: &[u8],
   width: u32,
   height: u32,
@@ -306,4 +335,38 @@ pub(super) fn decode_to_rgba(
     other => bail!("unsupported shm format: {other:?}"),
   }
   Ok(rgba)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  // a 2x1 Abgr8888 buffer passes bytes through, so each pixel is its tag
+  const A: [u8; 4] = [1, 1, 1, 1];
+  const B: [u8; 4] = [2, 2, 2, 2];
+
+  fn decode(transform: BufferTransform) -> Picture {
+    let data = [A, B].concat();
+    decode_to_rgba(&data, 2, 1, 8, wl_shm::Format::Abgr8888, transform).unwrap()
+  }
+
+  #[test]
+  fn rotated_buffer_decodes_upright() {
+    // the buffer is the screen turned 90 degrees counter-clockwise, so the
+    // screen is one column with the buffer's left pixel on top
+    let p = decode(BufferTransform::Rotate90);
+    assert_eq!((p.width, p.height), (1, 2));
+    assert_eq!(p.rgba, [A, B].concat());
+
+    let p = decode(BufferTransform::Rotate270);
+    assert_eq!((p.width, p.height), (1, 2));
+    assert_eq!(p.rgba, [B, A].concat());
+  }
+
+  #[test]
+  fn mirrored_buffer_decodes_unmirrored() {
+    let p = decode(BufferTransform::Flipped);
+    assert_eq!((p.width, p.height), (2, 1));
+    assert_eq!(p.rgba, [B, A].concat());
+  }
 }

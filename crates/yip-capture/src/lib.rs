@@ -18,7 +18,7 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 pub use dmabuf::{DmabufHandle, FOURCC_PREFERENCE, driver_supported_modifiers, import_to_wgpu};
-pub use output::{OutputCapture, OutputSource};
+pub use output::{BufferMapping, BufferTransform, OutputCapture, OutputSource};
 pub use select::{CoordinateSpace, DisplaySelector, Region};
 
 /// continuous capture for recording, as opposed to the one-shot [`Capturer`]

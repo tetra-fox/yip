@@ -111,10 +111,7 @@ impl FrameConverter {
       } else {
         (crop.y as f32 / src_h, (crop.y + crop.h) as f32 / src_h)
       };
-      StitchUniforms {
-        dst_clip,
-        src_uv: [u0, v_top, u1, v_bottom],
-      }
+      StitchUniforms::new(dst_clip, [u0, v_top, u1, v_bottom])
     };
     let uniform = |y_invert: bool| {
       device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

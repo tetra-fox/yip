@@ -11,25 +11,22 @@
 use std::os::fd::{AsFd, OwnedFd};
 
 use anyhow::{Result, anyhow, bail};
-use wayland_client::{
-  EventQueue,
-  protocol::{wl_buffer, wl_output},
-};
+use wayland_client::{EventQueue, protocol::wl_buffer};
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
   zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 
+use crate::BufferTransform;
 use crate::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
 
 use super::{Bindings, CaptureSession, State};
 
 /// per-output result of a successful dmabuf capture: the dmabuf handle
-/// plus the frame's transform, so the picker can flip y-inverted captures
-/// like the shm path does
+/// plus the frame's transform, which the gpu upload undoes
 pub(crate) struct DmabufCapture {
   pub handle: DmabufHandle,
-  pub y_invert: bool,
+  pub transform: BufferTransform,
 }
 
 impl Bindings {
@@ -306,10 +303,7 @@ impl Bindings {
     // caller's teardown loop has nothing left to do
     let mut results: Vec<DmabufCapture> = Vec::with_capacity(per_capture.len());
     for p in per_capture.drain(..) {
-      let y_invert = matches!(
-        state.sessions[&p.id].transform,
-        Some(wl_output::Transform::Flipped180)
-      );
+      let transform = state.sessions[&p.id].buffer_transform();
       p.frame.destroy();
       p.buffer.destroy();
       results.push(DmabufCapture {
@@ -322,7 +316,7 @@ impl Bindings {
           fourcc: p.fourcc,
           modifier: p.modifier,
         },
-        y_invert,
+        transform,
       });
     }
     Ok(Some(results))

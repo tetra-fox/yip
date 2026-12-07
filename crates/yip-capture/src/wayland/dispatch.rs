@@ -41,6 +41,7 @@ use wayland_protocols_plasma::screencast::v1::client::{
 };
 
 use super::{State, ToplevelEntry};
+use crate::BufferTransform;
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
   fn event(
@@ -364,7 +365,11 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
       hyprland_toplevel_export_frame_v1::Event::Flags {
         flags: WEnum::Value(f),
       } => {
-        s.y_invert = f.contains(hyprland_toplevel_export_frame_v1::Flags::YInvert);
+        s.transform = if f.contains(hyprland_toplevel_export_frame_v1::Flags::YInvert) {
+          BufferTransform::Flipped180
+        } else {
+          BufferTransform::Normal
+        };
       }
       hyprland_toplevel_export_frame_v1::Event::Ready { .. } => {
         s.ready = true;

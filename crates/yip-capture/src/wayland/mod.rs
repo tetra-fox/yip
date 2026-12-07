@@ -51,7 +51,7 @@ mod shm;
 pub(crate) mod stream;
 mod toplevel;
 
-use crate::Picture;
+use crate::{BufferTransform, Picture};
 use crate::{OutputCapture, OutputInfo, ToplevelInfo};
 
 /// in-flight capture session held by both shm and dmabuf paths. the
@@ -160,7 +160,9 @@ pub(super) struct HyprSessionState {
   /// `None` when the compositor offered no dmabuf layout
   pub(super) dmabuf: Option<(u32, u32, u32)>,
   pub(super) buffer_done: bool,
-  pub(super) y_invert: bool,
+  /// Flipped180 when the frame's flags say y-invert. the protocol has no
+  /// other transform
+  pub(super) transform: BufferTransform,
   pub(super) ready: bool,
   pub(super) failed: bool,
 }
@@ -259,6 +261,29 @@ pub(super) struct SessionState {
   pub(super) transform: Option<wl_output::Transform>,
   pub(super) ready: bool,
   pub(super) failed: Option<FailureReason>,
+}
+
+impl SessionState {
+  /// the frame's transform. a frame that sent none is untransformed
+  pub(super) fn buffer_transform(&self) -> BufferTransform {
+    self
+      .transform
+      .map_or(BufferTransform::Normal, buffer_transform)
+  }
+}
+
+/// the backend-neutral form of a wayland transform
+pub(super) const fn buffer_transform(t: wl_output::Transform) -> BufferTransform {
+  match t {
+    wl_output::Transform::_90 => BufferTransform::Rotate90,
+    wl_output::Transform::_180 => BufferTransform::Rotate180,
+    wl_output::Transform::_270 => BufferTransform::Rotate270,
+    wl_output::Transform::Flipped => BufferTransform::Flipped,
+    wl_output::Transform::Flipped90 => BufferTransform::Flipped90,
+    wl_output::Transform::Flipped180 => BufferTransform::Flipped180,
+    wl_output::Transform::Flipped270 => BufferTransform::Flipped270,
+    _ => BufferTransform::Normal,
+  }
 }
 
 /// module-private mirror of [`crate::OutputInfo`] that also
@@ -577,7 +602,7 @@ impl Bindings {
           outputs
             .iter()
             .zip(dmabufs)
-            .map(|(info, cap)| OutputCapture::from_dmabuf(info, cap.handle, cap.y_invert))
+            .map(|(info, cap)| OutputCapture::from_dmabuf(info, cap.handle, cap.transform))
             .collect(),
         );
       }
@@ -604,3 +629,4 @@ fn shm_frames_to_captures(outputs: &[OutputInfo], frames: Vec<Picture>) -> Vec<O
     .map(|(info, frame)| OutputCapture::from_shm_frame(info, frame))
     .collect()
 }
+

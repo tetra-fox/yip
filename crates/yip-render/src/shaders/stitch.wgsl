@@ -7,6 +7,8 @@ struct Uniforms {
     dst_clip: vec4<f32>,
     // (u_left, v_top, u_right, v_bottom) in 0..1
     src_uv: vec4<f32>,
+    // nonzero samples with u and v swapped, for a rotated source
+    swap_axes: u32,
 };
 
 @group(0) @binding(0) var t: texture_2d<f32>;
@@ -27,8 +29,9 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
     let cy = corner_y[idx];
     let clip_x = mix(u.dst_clip.x, u.dst_clip.z, cx);
     let clip_y = mix(u.dst_clip.y, u.dst_clip.w, cy);
-    let uv_x = mix(u.src_uv.x, u.src_uv.z, cx);
-    let uv_y = mix(u.src_uv.y, u.src_uv.w, cy);
+    let c = select(vec2<f32>(cx, cy), vec2<f32>(cy, cx), u.swap_axes != 0u);
+    let uv_x = mix(u.src_uv.x, u.src_uv.z, c.x);
+    let uv_y = mix(u.src_uv.y, u.src_uv.w, c.y);
     var out: VertexOut;
     out.pos = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.uv = vec2<f32>(uv_x, uv_y);

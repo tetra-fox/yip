@@ -83,7 +83,7 @@ impl WaylandCapturer {
         let capture = captures.pop().expect("single-session dmabuf capture");
         return Ok(OutputCapture::from_toplevel_dmabuf(
           capture.handle,
-          capture.y_invert,
+          capture.transform,
         ));
       }
     }

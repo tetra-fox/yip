@@ -78,7 +78,7 @@ pub fn pick_for_recording(
       name: o.name.clone(),
       // no pixels: the overlay shows the live desktop through it
       source: yip_capture::OutputSource::Shm(Vec::new()),
-      y_invert: false,
+      transform: yip_capture::BufferTransform::Normal,
     })
     .collect();
   pick(
