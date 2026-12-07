@@ -117,7 +117,8 @@ pub enum WindowHandle {
 /// the driver's supported dmabuf modifiers for a DRM fourcc
 ///
 /// the backend calls it while negotiating a gpu-import capture. passing it in
-/// keeps wgpu types out of the capture layer
+/// keeps wgpu types out of the [`Capturer`] trait, which the windows build
+/// compiles without wgpu
 pub type ModifierQuery<'a> = &'a dyn Fn(u32) -> Vec<u64>;
 
 /// how an output capture's pixels arrive
