@@ -110,7 +110,7 @@ impl WindowSource for KwinSource {
       tracing::trace!(
         app_id = %r.app_id,
         title = %r.title,
-        rect = ?r.vd_rect,
+        rect = ?r.rect,
         handle = ?r.handle,
         "kwin window",
       );
@@ -219,7 +219,7 @@ fn visible_topmost_first(
     .map(|w| {
       let (x, y, width, height) = w.geometry;
       WindowRect {
-        vd_rect: (x as f64, y as f64, width as f64, height as f64),
+        rect: yip_capture::Rect::from_xywh(x as f64, y as f64, width as f64, height as f64),
         app_id: w.app_id,
         title: w.title,
         handle: Some(WindowHandle::Kwin { uuid: w.uuid }),

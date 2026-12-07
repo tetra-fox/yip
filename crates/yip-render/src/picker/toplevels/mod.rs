@@ -19,8 +19,8 @@ mod windows;
 /// one window's footprint in compositor VD (logical) pixels
 #[derive(Clone, Debug)]
 pub(crate) struct WindowRect {
-  /// `(x, y, width, height)`. width/height > 0
-  pub vd_rect: (f64, f64, f64, f64),
+  /// width and height > 0
+  pub rect: yip_capture::Rect,
   /// Wayland app_id, X11 WM_CLASS or Win32 window class
   ///
   /// with `title`, the key [`merge_identifiers`] pairs a hyprland rect with
@@ -40,13 +40,6 @@ pub(crate) struct WindowRect {
   /// a hyprland handle's ext identifier starts `None` and
   /// [`merge_identifiers`] fills it when the match is 1-to-1
   pub handle: Option<WindowHandle>,
-}
-
-impl WindowRect {
-  pub(crate) const fn rect(&self) -> yip_capture::Rect {
-    let (x, y, w, h) = self.vd_rect;
-    yip_capture::Rect::from_xywh(x, y, w, h)
-  }
 }
 
 /// source of the visible toplevels, topmost first
@@ -206,7 +199,7 @@ mod tests {
 
   fn rect(app: &str, title: &str) -> WindowRect {
     WindowRect {
-      vd_rect: (0.0, 0.0, 100.0, 100.0),
+      rect: yip_capture::Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
       app_id: app.into(),
       title: title.into(),
       handle: Some(WindowHandle::Hyprland {

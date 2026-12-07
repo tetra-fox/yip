@@ -193,10 +193,10 @@ const PANEL_H: f64 = 32.0;
 /// gap between the ring and the panel
 const PANEL_GAP: f64 = 6.0;
 const TEXT_AREA_W: f64 = 88.0;
-/// (x, y, w, h) of the stop button inside the panel
-const STOP_RECT: (f64, f64, f64, f64) = (88.0, 4.0, 26.0, 24.0);
-/// (x, y, w, h) of the abort button inside the panel
-const ABORT_RECT: (f64, f64, f64, f64) = (118.0, 4.0, 26.0, 24.0);
+/// the stop button inside the panel
+const STOP_RECT: yip_capture::Rect = yip_capture::Rect::from_xywh(88.0, 4.0, 26.0, 24.0);
+/// the abort button inside the panel
+const ABORT_RECT: yip_capture::Rect = yip_capture::Rect::from_xywh(118.0, 4.0, 26.0, 24.0);
 const OVERLAY_W: f64 = 260.0;
 const OVERLAY_H: f64 = 104.0;
 // text sizes are digit heights
@@ -436,12 +436,12 @@ impl Geom {
   ///
   /// both are empty without a panel
   fn buttons(&self, panel: Option<&Rect>) -> (Rect, Rect) {
-    let button = |r: (f64, f64, f64, f64)| {
+    let button = |r: yip_capture::Rect| {
       panel.map_or(Rect::ZERO, |p| Rect {
-        x: p.x + self.px(r.0) as i32,
-        y: p.y + self.px(r.1) as i32,
-        w: self.px(r.2),
-        h: self.px(r.3),
+        x: p.x + self.px(r.min_x) as i32,
+        y: p.y + self.px(r.min_y) as i32,
+        w: self.px(r.width()),
+        h: self.px(r.height()),
       })
     };
     (button(STOP_RECT), button(ABORT_RECT))
@@ -574,14 +574,14 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   }
   // an error means the window closed or the compositor can't say. the chrome
   // stays where it was
-  let Ok((wx, wy, ww, wh)) = desk.window_rect(handle) else {
+  let Ok(window) = desk.window_rect(handle) else {
     return;
   };
   // the surface re-homes when the window's center crosses monitors:
   // a layer surface binds to one output at creation, so following
   // across is destroy-and-recreate (a one-frame blink, only during a
   // crossing)
-  let (cx, cy) = (wx + ww / 2.0, wy + wh / 2.0);
+  let (cx, cy) = window.center();
   let target = state
     .spec
     .outputs
@@ -616,10 +616,10 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   // output has negative local coords, and clamping them here invents
   // a phantom window whose placement lands nowhere near the real one
   let rect = Rect {
-    x: ((wx - f64::from(ox)) * s).round() as i32,
-    y: ((wy - f64::from(oy)) * s).round() as i32,
-    w: (ww * s).round() as u32,
-    h: (wh * s).round() as u32,
+    x: ((window.min_x - f64::from(ox)) * s).round() as i32,
+    y: ((window.min_y - f64::from(oy)) * s).round() as i32,
+    w: (window.width() * s).round() as u32,
+    h: (window.height() * s).round() as u32,
   };
   let Some(vacated) = geom.follow(&rect, out) else {
     return;

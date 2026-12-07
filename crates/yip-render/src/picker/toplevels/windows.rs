@@ -64,7 +64,7 @@ fn window_rect(hwnd: HWND) -> Option<WindowRect> {
     return None;
   }
   Some(WindowRect {
-    vd_rect: (b.left as f64, b.top as f64, w as f64, h as f64),
+    rect: yip_capture::Rect::from_xywh(b.left as f64, b.top as f64, w as f64, h as f64),
     app_id: window_class(hwnd),
     title: window_title(hwnd),
     handle: Some(WindowHandle::Win32 {

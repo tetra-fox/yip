@@ -307,7 +307,7 @@ impl PickerState {
   /// nudge into a gap of a non-rectangular layout
   pub(super) fn window_mode_rect_at(&self, cursor: (f64, f64)) -> Option<Rect> {
     if let Some(w) = self.toplevel_at(cursor) {
-      return Some(w.rect());
+      return Some(w.rect);
     }
     self.display_rect_at(cursor)
   }
@@ -319,7 +319,7 @@ impl PickerState {
     &self,
     cursor: (f64, f64),
   ) -> Option<&crate::picker::toplevels::WindowRect> {
-    self.toplevels.iter().find(|w| w.rect().contains(cursor))
+    self.toplevels.iter().find(|w| w.rect.contains(cursor))
   }
 
   /// drops the picker UI state and keeps only what the stitch needs

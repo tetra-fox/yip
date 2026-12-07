@@ -22,10 +22,10 @@ pub(crate) trait CompositorInfo {
   /// follows pointer motion and window activation
   fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo>;
 
-  /// returns a window's rect in global logical coords `(x, y, w, h)`
+  /// returns a window's rect in global logical coords
   ///
   /// errors on a handle from another compositor
-  fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)>;
+  fn window_rect(&self, handle: &WindowHandle) -> Result<yip_capture::Rect>;
 }
 
 /// returns the running compositor's introspection impl
@@ -62,7 +62,7 @@ impl CompositorInfo for Hyprland {
       .with_context(|| format!("no monitor contains the cursor at {x},{y}"))
   }
 
-  fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)> {
+  fn window_rect(&self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
     match handle {
       WindowHandle::Hyprland { address, .. } => self.ipc.client_rect(address),
       WindowHandle::Kwin { .. } => bail!("a KWin window has no hyprland address"),
@@ -107,7 +107,7 @@ impl CompositorInfo for Kwin {
       .with_context(|| format!("KWin's active output {name:?} is not among the monitors"))
   }
 
-  fn window_rect(&self, handle: &WindowHandle) -> Result<(f64, f64, f64, f64)> {
+  fn window_rect(&self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
     let WindowHandle::Kwin { uuid } = handle else {
       bail!("a hyprland window has no KWin uuid");
     };
@@ -119,7 +119,7 @@ impl CompositorInfo for Kwin {
         y: Some(y),
         width: Some(width),
         height: Some(height),
-      } => Ok((x, y, width, height)),
+      } => Ok(yip_capture::Rect::from_xywh(x, y, width, height)),
       // KWin answers a window it no longer has with an empty map
       KwinWindowInfo {
         x: None,

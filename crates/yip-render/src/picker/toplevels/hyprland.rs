@@ -35,8 +35,8 @@ struct HyprClient {
 }
 
 impl HyprClient {
-  fn vd_rect(&self) -> (f64, f64, f64, f64) {
-    (
+  fn rect(&self) -> yip_capture::Rect {
+    yip_capture::Rect::from_xywh(
       self.at[0].into(),
       self.at[1].into(),
       self.size[0].into(),
@@ -94,7 +94,7 @@ impl WindowSource for HyprlandSource {
         (
           c.focus_history_id,
           WindowRect {
-            vd_rect: c.vd_rect(),
+            rect: c.rect(),
             app_id: c.class,
             title: c.title,
             handle: Some(WindowHandle::Hyprland {
@@ -117,12 +117,12 @@ impl HyprlandSource {
   /// returns the current rect of the window at hyprland address `address`
   ///
   /// the rect is in global logical pixels
-  pub fn client_rect(&self, address: &str) -> Result<(f64, f64, f64, f64)> {
+  pub fn client_rect(&self, address: &str) -> Result<yip_capture::Rect> {
     self
       .clients()?
       .iter()
       .find(|c| c.address == address)
-      .map(HyprClient::vd_rect)
+      .map(HyprClient::rect)
       .ok_or_else(|| anyhow::anyhow!("window {address} is gone"))
   }
 
