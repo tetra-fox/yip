@@ -857,7 +857,7 @@ fn apply_scaling_change(state: &mut AppState, idx: usize) {
       cfg.height = phys_h;
       reconfigure_surface(picker, idx);
     }
-    mark_window_dirty(picker, idx);
+    mark_window_dirty(&mut picker.dirty, idx);
   }
 }
 

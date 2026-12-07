@@ -295,7 +295,7 @@ pub(crate) fn tick_tween(state: &mut PickerState) {
   }
   update_uniforms_and_redraw(state);
   if state.dirty.is_empty() && !state.windows.is_empty() {
-    mark_window_dirty(state, 0);
+    mark_window_dirty(&mut state.dirty, 0);
   }
 }
 
@@ -304,8 +304,7 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
   let cursor_vd = state.cursor_vd;
   let magnifier_viewport = state.magnifier_viewport_pixels;
   let fade = state.fade_value();
-  for i in 0..state.windows.len() {
-    let win = &mut state.windows[i];
+  for (i, win) in state.windows.iter_mut().enumerate() {
     let pixel_size = surface_pixel_size(&win.config);
     let placement = &state.placements[win.placement_index];
     let sel = corners.and_then(|(a, b)| local_uv_for_selection(a, b, placement));
@@ -359,7 +358,7 @@ pub(crate) fn update_uniforms_and_redraw(state: &mut PickerState) {
       .write_buffer(&win.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
     // dedup so a high-rate mouse drag batched into one dispatch cycle
     // doesn't render this window once per event
-    mark_window_dirty(state, i);
+    mark_window_dirty(&mut state.dirty, i);
   }
 }
 
@@ -703,8 +702,8 @@ pub(crate) fn mark_all_dirty(state: &mut PickerState) {
 }
 
 /// queue one window for redraw
-pub(crate) fn mark_window_dirty(state: &mut PickerState, window: usize) {
-  if !state.dirty.contains(&window) {
-    state.dirty.push(window);
+pub(crate) fn mark_window_dirty(dirty: &mut Vec<usize>, window: usize) {
+  if !dirty.contains(&window) {
+    dirty.push(window);
   }
 }

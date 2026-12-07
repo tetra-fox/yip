@@ -829,7 +829,7 @@ pub(crate) fn reconfigure_surface(state: &mut PickerState, idx: usize) {
 /// dedupe in `update_uniforms_and_redraw` won't queue it again
 pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<()> {
   let Some(surface_texture) = acquire_texture(&state.windows[idx], &state.device)? else {
-    mark_window_dirty(state, idx);
+    mark_window_dirty(&mut state.dirty, idx);
     return Ok(());
   };
   let win = &state.windows[idx];

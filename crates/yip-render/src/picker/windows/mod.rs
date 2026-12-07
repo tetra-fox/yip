@@ -276,7 +276,7 @@ fn drain_events(picker: &mut PickerState) -> Result<Option<PickerOutcome>> {
       RawEvent::Key(key) => PickerInput::KeyPressed { key },
       RawEvent::Modifiers(mods) => PickerInput::Modifiers { mods },
       RawEvent::Redraw(idx) => {
-        mark_window_dirty(picker, idx);
+        mark_window_dirty(&mut picker.dirty, idx);
         continue;
       }
     };
