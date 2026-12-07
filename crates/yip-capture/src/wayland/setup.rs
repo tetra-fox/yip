@@ -7,10 +7,11 @@
 //! `dispatch.rs` wires to the output state
 
 use anyhow::{Context, Result, bail};
+use smithay_client_toolkit::shm::Shm;
 use wayland_client::{
     Connection, EventQueue, QueueHandle,
     globals::{GlobalList, registry_queue_init},
-    protocol::{wl_output, wl_shm},
+    protocol::wl_output,
 };
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
 use wayland_protocols::ext::image_capture_source::v1::client::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
@@ -31,13 +32,11 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
   let (globals, mut event_queue) = registry_queue_init::<State>(conn)?;
   let qh = event_queue.handle();
 
-  let shm: wl_shm::WlShm = globals
-    .bind(&qh, 1..=1, ())
-    .context("compositor does not expose wl_shm")?;
+  let shm = Shm::bind(&globals, &qh).context("compositor does not expose wl_shm")?;
   // v3 gives `add(fd, plane, offset, stride, mod_hi, mod_lo)`. optional:
   // missing dmabuf-v1 means the shm path
   let linux_dmabuf: Option<ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=4, ()).ok();
-  let mut state = State::new(&globals, &qh);
+  let mut state = State::new(&globals, &qh, shm);
   if !state.advertises::<wl_output::WlOutput>() {
     bail!("no wl_output globals available");
   }
@@ -64,7 +63,6 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
 
   Ok((
     Bindings {
-      shm,
       output_path,
       linux_dmabuf,
       hypr_export_mgr,

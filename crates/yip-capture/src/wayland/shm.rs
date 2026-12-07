@@ -1,25 +1,21 @@
 //! shm (`wl_shm`) capture path
 //!
-//! allocates a CPU-side memfd per output, asks the compositor to memcpy
+//! allocates a CPU-side shm pool per output, asks the compositor to memcpy
 //! frames into it, then converts each output's buffer to RGBA on a rayon
 //! pool. slower than dmabuf (forces a GPU->CPU readback in the compositor)
 //! but works on every compositor that implements `ext-image-copy-capture-v1`
 //! and needs no driver bits
 
-use std::ffi::CString;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-
 use anyhow::{Context, Result, bail};
 use drm_fourcc::DrmFourcc;
-use memmap2::Mmap;
 use rayon::prelude::*;
+use smithay_client_toolkit::shm::raw::RawPool;
 use wayland_client::{
   EventQueue,
-  protocol::{wl_buffer, wl_shm, wl_shm_pool},
+  protocol::{wl_buffer, wl_shm},
 };
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
 
-use crate::NAME;
 use crate::dmabuf::FOURCC_PREFERENCE;
 use crate::{BufferTransform, Picture};
 
@@ -66,10 +62,10 @@ impl Bindings {
     // compositor finishes cleanup before the next capture. without it,
     // sequential captures from the same client return empty buffers for
     // every output after the first (Hyprland)
-    for p in &per_capture {
+    for p in per_capture {
       p.frame.destroy();
       p.buffer.destroy();
-      p.pool.destroy();
+      // the pool destroys itself as `p` drops, after its buffer
     }
     for (_, _, session) in &sessions {
       session.destroy();
@@ -77,7 +73,6 @@ impl Bindings {
     for (_, source, _) in &sessions {
       source.destroy();
     }
-    drop(per_capture);
     let roundtrip = event_queue.roundtrip(state);
     state.sessions.clear();
 
@@ -119,20 +114,17 @@ impl Bindings {
       let stride = width * 4;
       let size = (stride as usize) * (height as usize);
 
-      let fd = create_memfd(&format!("{NAME}-frame"), size)?;
-      // SAFETY: the fd is a fresh memfd shared only with the compositor,
-      // which writes it only between capture() and ready. the map is read
-      // only after every frame is ready
-      let mmap = unsafe { Mmap::map(&fd)? };
-      let pool = self.shm.create_pool(fd.as_fd(), size as i32, &self.qh, ());
+      // the compositor writes the pool only between capture() and ready,
+      // and it is read only after every frame is ready
+      let mut pool = RawPool::new(size, &state.shm).context("creating the shm pool")?;
       let buffer = pool.create_buffer(
         0,
         width as i32,
         height as i32,
         stride as i32,
         format,
-        &self.qh,
         (),
+        &self.qh,
       );
       let frame = session.create_frame(&self.qh, *id);
       frame.attach_buffer(&buffer);
@@ -145,8 +137,6 @@ impl Bindings {
         height,
         stride,
         format,
-        size,
-        mmap,
         pool,
         buffer,
         frame,
@@ -175,11 +165,11 @@ impl Bindings {
       .collect::<Result<_>>()?;
 
     per_capture
-      .par_iter()
+      .par_iter_mut()
       .zip(transforms.par_iter())
       .map(|(p, &transform)| {
         decode_to_rgba(
-          &p.mmap[..p.size],
+          p.pool.mmap(),
           p.width,
           p.height,
           p.stride,
@@ -193,7 +183,7 @@ impl Bindings {
 
 /// one output's in-flight shm capture
 ///
-/// holds the wl proxies plus the mapped memfd the compositor writes into.
+/// holds the wl proxies plus the mapped pool the compositor writes into.
 /// held in a caller-owned vec so `drive_shm_capture` can destroy the proxies
 /// even when the inner loop errors mid-flight
 struct PerShmCapture {
@@ -202,9 +192,7 @@ struct PerShmCapture {
   height: u32,
   stride: u32,
   format: wl_shm::Format,
-  size: usize,
-  mmap: Mmap,
-  pool: wl_shm_pool::WlShmPool,
+  pool: RawPool,
   buffer: wl_buffer::WlBuffer,
   frame: ExtImageCopyCaptureFrameV1,
 }
@@ -227,23 +215,6 @@ fn shm_format(fourcc: u32) -> wl_shm::Format {
     _ => fourcc,
   };
   wl_shm::Format::try_from(code).expect("FOURCC_PREFERENCE holds only wl_shm formats")
-}
-
-pub(super) fn create_memfd(name: &str, size: usize) -> Result<OwnedFd> {
-  let cname = CString::new(name)?;
-  // SAFETY: cname is a valid nul-terminated string that outlives the call
-  let raw = unsafe { libc::memfd_create(cname.as_ptr(), libc::MFD_CLOEXEC) };
-  if raw < 0 {
-    bail!("memfd_create: {}", std::io::Error::last_os_error());
-  }
-  // SAFETY: raw is a just-created fd that nothing else owns
-  let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-  // SAFETY: fd is a valid open fd for the whole call
-  let r = unsafe { libc::ftruncate(fd.as_raw_fd(), size as libc::off_t) };
-  if r < 0 {
-    bail!("ftruncate: {}", std::io::Error::last_os_error());
-  }
-  Ok(fd)
 }
 
 /// converts a shm buffer to on-screen RGBA

@@ -21,6 +21,7 @@ use anyhow::{Context, Result};
 use smithay_client_toolkit::foreign_toplevel_list::ForeignToplevelList;
 use smithay_client_toolkit::output::{Mode, OutputState};
 use smithay_client_toolkit::registry::RegistryState;
+use smithay_client_toolkit::shm::Shm;
 use wayland_client::{
   Connection, EventQueue, Proxy, QueueHandle,
   globals::GlobalList,
@@ -141,6 +142,7 @@ impl ExtCapture {
 /// event-queue state. module-private, outside callers use [`WaylandCapturer`]
 pub(super) struct State {
   pub(super) sessions: HashMap<u32, SessionState>,
+  pub(super) shm: Shm,
   /// the live global list. its handler binds hot-plugged outputs
   registry: RegistryState,
   outputs: OutputState,
@@ -190,9 +192,10 @@ pub(super) struct HyprSessionState {
 }
 
 impl State {
-  fn new(globals: &GlobalList, qh: &QueueHandle<Self>) -> Self {
+  fn new(globals: &GlobalList, qh: &QueueHandle<Self>, shm: Shm) -> Self {
     Self {
       sessions: HashMap::new(),
+      shm,
       registry: RegistryState::new(globals),
       outputs: OutputState::new(globals, qh),
       toplevels: ForeignToplevelList::new(globals, qh),
@@ -365,7 +368,6 @@ fn on_screen_mode(modes: &[Mode], transform: wl_output::Transform) -> (u32, u32)
 /// sibling modules in `wayland` reach the fields directly. outside callers go
 /// through [`WaylandCapturer`]
 pub(super) struct Bindings {
-  pub(super) shm: wl_shm::WlShm,
   pub(super) output_path: OutputPath,
   /// `None` if the compositor doesn't expose linux-dmabuf-v1 (shm only)
   pub(super) linux_dmabuf: Option<ZwpLinuxDmabufV1>,

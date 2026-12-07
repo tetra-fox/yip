@@ -3053,7 +3053,6 @@ dependencies = [
  "drm-fourcc",
  "gbm",
  "libc",
- "memmap2",
  "postcard-schema",
  "rayon",
  "serde",

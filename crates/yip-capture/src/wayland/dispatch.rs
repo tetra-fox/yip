@@ -11,12 +11,14 @@ use smithay_client_toolkit::foreign_toplevel_list::{
 };
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{
-  delegate_foreign_toplevel_list, delegate_output, delegate_registry, registry_handlers,
+  delegate_foreign_toplevel_list, delegate_output, delegate_registry, delegate_shm,
+  registry_handlers,
 };
 use wayland_client::{
   Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
-  protocol::{wl_buffer, wl_output, wl_shm, wl_shm_pool},
+  protocol::{wl_buffer, wl_output},
 };
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use wayland_protocols::ext::image_capture_source::v1::client::{
@@ -44,18 +46,6 @@ use wayland_protocols_plasma::screencast::v1::client::{
 
 use super::{SessionState, State};
 use crate::BufferTransform;
-
-impl Dispatch<wl_shm::WlShm, ()> for State {
-  fn event(
-    _: &mut Self,
-    _: &wl_shm::WlShm,
-    _: wl_shm::Event,
-    (): &(),
-    _: &Connection,
-    _: &QueueHandle<Self>,
-  ) {
-  }
-}
 
 impl ProvidesRegistryState for State {
   fn registry(&mut self) -> &mut RegistryState {
@@ -105,11 +95,17 @@ impl ForeignToplevelListHandler for State {
   }
 }
 
+impl ShmHandler for State {
+  fn shm_state(&mut self) -> &mut Shm {
+    &mut self.shm
+  }
+}
+
 delegate_registry!(State);
 delegate_output!(State);
 delegate_foreign_toplevel_list!(State);
+delegate_shm!(State);
 
-delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_buffer::WlBuffer);
 delegate_noop!(State: ignore ExtOutputImageCaptureSourceManagerV1);
 delegate_noop!(State: ignore ExtImageCaptureSourceV1);

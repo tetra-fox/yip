@@ -32,7 +32,6 @@ wayland-protocols-hyprland.workspace = true
 # kwin's zkde_screencast_unstable_v1, which hands recording a pipewire node on
 # compositors without ext-image-copy-capture
 wayland-protocols-plasma.workspace = true
-memmap2.workspace = true
 gbm.workspace = true
 drm-fourcc.workspace = true
 # DmabufDevice dev_t -> the device's render node
