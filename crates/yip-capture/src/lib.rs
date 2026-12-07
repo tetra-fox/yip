@@ -127,12 +127,12 @@ pub type ModifierQuery<'a> = &'a dyn Fn(u32) -> Vec<u64>;
 pub enum OutputDelivery<'a> {
   /// CPU-side RGBA from wl_shm, KWin's ScreenShot2 pipe or DXGI duplication
   ///
-  /// always available, needs no gpu
+  /// always available, needs no wgpu device
   Cpu,
   /// a zero-copy dmabuf for import into wgpu where one can be negotiated
   ///
-  /// shm otherwise. KWin and windows always deliver shm. the
-  /// [`ModifierQuery`] reports the driver's supported modifiers during
+  /// shm otherwise. KWin's ScreenShot2 path and windows always deliver shm.
+  /// the [`ModifierQuery`] reports the driver's supported modifiers during
   /// negotiation
   GpuPreferred(ModifierQuery<'a>),
 }
