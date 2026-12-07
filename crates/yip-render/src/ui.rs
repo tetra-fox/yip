@@ -539,6 +539,11 @@ impl OutlinePen for PathPen {
 /// returns a rect path with circular corners, `None` when it has no area
 fn rounded_rect_path(area: Area, radius: f32) -> Option<tiny_skia::Path> {
   let Area { x, y, w, h } = area;
+  // also rejects NaN. an inset can leave a negative side, which clamp below
+  // would panic on
+  if !(w > 0.0 && h > 0.0) {
+    return None;
+  }
   let r = radius.clamp(0.0, w.min(h) / 2.0);
   // control-point distance that makes a cubic quarter circle
   let k = r * 0.552_284_8;
@@ -626,6 +631,33 @@ pub(crate) fn tooltip(lines: &[&str], scale: f32) -> Tooltip {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn rounded_shapes_skip_areas_with_no_size() {
+    let mut data = vec![0; 8 * 8 * 4];
+    let mut c = Canvas::new(&mut data, 8, 8, PixelOrder::Rgba, 1.0).expect("8x8 fits its data");
+    let small = Area {
+      x: 2.0,
+      y: 2.0,
+      w: 1.0,
+      h: 1.0,
+    };
+    // the inset half-width leaves the stroke path a negative size
+    c.rounded_outline(small, 0.5, 2.0, palette::WHITE);
+    c.rounded_rect(small.inset(1.0), 0.5, palette::WHITE);
+    assert!(rounded_rect_path(Area { w: 0.0, ..small }, 0.5).is_none());
+    assert!(
+      rounded_rect_path(
+        Area {
+          h: f32::NAN,
+          ..small
+        },
+        0.5
+      )
+      .is_none()
+    );
+    assert!(data.iter().all(|&b| b == 0));
+  }
 
   #[test]
   fn digits_share_one_width() {
