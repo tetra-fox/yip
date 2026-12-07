@@ -4,7 +4,7 @@
 //! frame bounds, i.e. the visible frame with no drop shadow, so the highlight
 //! matches what the user sees
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
   DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -30,13 +30,15 @@ impl WindowSource for Win32Windows {
     let mut rects: Vec<WindowRect> = Vec::new();
     // SAFETY: EnumWindows invokes the callback synchronously for each
     // top-level window in z-order before returning. the LPARAM carries a
-    // pointer to `rects`, which outlives the call; the callback only pushes
-    let _ = unsafe {
+    // pointer to `rects`, which outlives the call. the callback only pushes,
+    // and always returns TRUE, so an Err is a real failure, never an early stop
+    unsafe {
       EnumWindows(
         Some(enum_proc),
-        LPARAM(&mut rects as *mut Vec<WindowRect> as isize),
+        LPARAM(std::ptr::from_mut(&mut rects) as isize),
       )
-    };
+    }
+    .context("EnumWindows")?;
     Ok(rects)
   }
 }
