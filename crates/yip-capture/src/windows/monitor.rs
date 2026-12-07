@@ -22,7 +22,7 @@ use crate::OutputInfo;
 /// per-monitor facts gathered in the enum callback before projecting to the
 /// neutral `OutputInfo`
 struct RawMonitor {
-  /// HMONITOR pointer as an address; stable per session, opaque
+  /// HMONITOR pointer as an address, stable per session and opaque
   id: u64,
   name: String,
   /// monitor rect in virtual-desktop coords (physical px under pmv2)
@@ -37,7 +37,7 @@ pub(super) fn enumerate() -> Vec<OutputInfo> {
   let mut raw: Vec<RawMonitor> = Vec::new();
   // SAFETY: EnumDisplayMonitors invokes the callback synchronously, once
   // per monitor, on this thread before returning. the LPARAM carries a
-  // pointer to `raw`, which outlives the call; the callback only pushes
+  // pointer to `raw`, which outlives the call. the callback only pushes
   let ok = unsafe {
     EnumDisplayMonitors(
       None,
@@ -120,7 +120,7 @@ unsafe extern "system" fn monitor_enum_proc(
 }
 
 /// native pixel resolution from the display's current mode. authoritative
-/// for physical size regardless of dpi awareness; `None` if the query fails
+/// for physical size regardless of dpi awareness. `None` if the query fails
 /// (caller falls back to the rect size)
 fn native_mode(device: &[u16; 32]) -> Option<(u32, u32)> {
   let mut dm = DEVMODEW {
@@ -128,7 +128,7 @@ fn native_mode(device: &[u16; 32]) -> Option<(u32, u32)> {
     ..Default::default()
   };
   // SAFETY: `device` is the null-terminated wide device name from
-  // MONITORINFOEXW; `dm` is a valid DEVMODEW with dmSize set
+  // MONITORINFOEXW. `dm` is a valid DEVMODEW with dmSize set
   let ok = unsafe { EnumDisplaySettingsW(PCWSTR(device.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm) };
   ok.as_bool().then_some((dm.dmPelsWidth, dm.dmPelsHeight))
 }
@@ -137,7 +137,7 @@ fn native_mode(device: &[u16; 32]) -> Option<(u32, u32)> {
 fn effective_dpi(hmon: HMONITOR) -> u32 {
   let mut dpi_x = 0u32;
   let mut dpi_y = 0u32;
-  // SAFETY: hmon is the valid monitor handle from the enum callback; the
+  // SAFETY: hmon is the valid monitor handle from the enum callback. the
   // out-params are stack u32s
   let r = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
   if r.is_ok() && dpi_x != 0 { dpi_x } else { 96 }
