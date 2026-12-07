@@ -27,13 +27,12 @@ mod source;
 #[cfg(target_os = "linux")]
 mod ui;
 
-/// encoder selection for `--encoder`. auto probes vaapi -> nvenc ->
-/// software and takes the first whose codec actually opens; an explicit
+/// encoder selection for `--encoder`. auto probes nvenc -> software
+/// and takes the first whose codec actually opens; an explicit
 /// choice that fails to open is a hard error, never a silent substitute
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum EncoderChoice {
   Auto,
-  Vaapi,
   Nvenc,
   Software,
 }

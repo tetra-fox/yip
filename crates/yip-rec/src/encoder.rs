@@ -1,14 +1,15 @@
 //! H.265 encoder + MP4 muxer behind a three-call surface: [`open`],
 //! [`Encoder::push_rgba`], [`Encoder::finish`]. the vendor variance
-//! (vaapi / nvenc / software x265) lives inside one probe table; each
-//! row names the codec and the pixel format its frames arrive in.
-//! adding a vendor (amf, qsv) is a new row + open arm, callers never
-//! change. a non-ffmpeg pipeline is the point where this would become a
-//! trait
+//! (nvenc / software x265) lives inside one probe table; each row names
+//! the codec and the pixel format its frames arrive in. adding a vendor
+//! whose encoder takes cpu frames is a new row, callers never change. a
+//! non-ffmpeg pipeline is the point where this would become a trait
 //!
-//! v1 feeds every encoder cpu frames (RGBA in, sws-converted to the
-//! codec's format); nvenc and vaapi upload internally or via hw frames
-//! later. zero-copy dmabuf handoff is a later milestone on this table
+//! every encoder is fed cpu frames (RGBA in, sws-converted to the codec's
+//! format), and nvenc uploads them itself. vaapi has no row because
+//! hevc_vaapi takes only hardware frames, which needs an hw device and
+//! frames context per encoder. zero-copy dmabuf handoff is a later
+//! milestone on this table
 
 use std::path::Path;
 use std::sync::Once;
@@ -19,8 +20,8 @@ use ffmpeg_the_third as ff;
 use super::EncoderChoice;
 
 /// one probe row. order in [`CANDIDATES`] is the auto-probe preference:
-/// vaapi is the cross-vendor linux standard, nvenc the nvidia-only
-/// path, x265 the always-available software fallback
+/// nvenc where an nvidia gpu is present, x265 the always-available
+/// software fallback
 struct Candidate {
   choice: EncoderChoice,
   codec: &'static str,
@@ -29,11 +30,6 @@ struct Candidate {
 }
 
 const CANDIDATES: &[Candidate] = &[
-  Candidate {
-    choice: EncoderChoice::Vaapi,
-    codec: "hevc_vaapi",
-    pix_fmt: ff::format::Pixel::NV12,
-  },
   Candidate {
     choice: EncoderChoice::Nvenc,
     // nvenc accepts packed RGBA and converts on the gpu, which
@@ -72,8 +68,8 @@ fn init_ffmpeg() {
 }
 
 /// open a codec standalone and encode one black frame, without touching
-/// the real muxer. "codec is listed" alone is insufficient (vaapi on an
-/// nvidia-only box lists but fails), and a probe frame catches codecs
+/// the real muxer. "codec is listed" alone is insufficient (nvenc on a
+/// box without an nvidia gpu lists but fails), and a probe frame catches codecs
 /// that open but reject the first encode
 fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
   let codec = ff::encoder::find_by_name(c.codec)
@@ -106,7 +102,7 @@ fn probe(c: &Candidate, width: u32, height: u32, fps: u32) -> Result<()> {
 fn select(choice: EncoderChoice, width: u32, height: u32, fps: u32) -> Result<&'static Candidate> {
   init_ffmpeg();
   // probe failures are flow control, not news; without this, a probed
-  // codec that can't open (vaapi on nvidia) spams its error to stderr
+  // codec that can't open (nvenc without nvidia) spams its error to stderr
   ff::log::set_level(ff::log::Level::Quiet);
   let result = select_inner(choice, width, height, fps);
   ff::log::set_level(ff::log::Level::Error);

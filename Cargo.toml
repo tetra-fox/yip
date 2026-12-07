@@ -22,7 +22,7 @@ clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 clap_complete_nushell = "4"
 # dynamically linked against the system ffmpeg, which carries the user's
-# vaapi drivers and nvenc support. only the libraries the recorder calls,
+# nvenc support. only the libraries the recorder calls,
 # which the static release build links in
 ffmpeg-the-third = { version = "6", default-features = false, features = [
   "format",
