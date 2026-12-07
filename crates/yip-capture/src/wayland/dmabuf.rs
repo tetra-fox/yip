@@ -90,9 +90,8 @@ impl Bindings {
 
   /// runs the capture loop behind `drive_dmabuf_capture`
   ///
-  /// `Ok(None)` = negotiation rejected the dmabuf attempt (caller falls
-  /// back to shm), `Err` = protocol-level failure. the caller tears down
-  /// either way
+  /// returns what `drive_dmabuf_capture` does, minus the teardown, which
+  /// the caller runs either way
   fn dmabuf_capture_inner(
     &self,
     linux_dmabuf: &ZwpLinuxDmabufV1,
