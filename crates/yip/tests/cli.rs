@@ -1,12 +1,11 @@
-//! integration tests for the yip binary's CLI surface. each test spawns the
-//! built binary via `CARGO_BIN_EXE_yip` (cargo wires this env var up for
-//! integration tests) and asserts exit code + stderr/stdout.
+//! integration tests for the yip binary's CLI surface. each test spawns
+//! `CARGO_BIN_EXE_yip` and asserts the exit code and output
 //!
-//! every case here fails in argument parsing or the output path checks, so
-//! none reaches the daemon or the capture backend. a case that gets further
-//! would capture the screen of whoever runs it, since `Command::output`
-//! pipes stdout and that counts as a destination. parse successes are
-//! asserted in main.rs with `TopCli::try_parse_from`.
+//! every case here fails in argument parsing or the output path checks,
+//! so none reaches the daemon or the capture backend. a case that gets
+//! further would capture the screen of whoever runs it, since
+//! `Command::output` pipes stdout and that counts as a destination. parse
+//! successes are asserted in main.rs with `TopCli::try_parse_from`
 
 use std::process::Command;
 
@@ -16,7 +15,7 @@ fn yip() -> Command {
 
 #[test]
 fn rejects_d_combined_with_explicit_r() {
-  // -d picks one display; an explicit region already says which
+  // -d picks one display. an explicit region already says which
   // displays it spans. clap rejects the combination at parse time
   let out = yip()
     .args(["-d", "0", "-r", "0,0 100x100"])
@@ -39,7 +38,7 @@ fn rejects_d_combined_with_explicit_physical() {
 
 #[test]
 fn rejects_d_combined_with_interactive() {
-  // picker mode spans all displays; pairing with -d is ambiguous,
+  // picker mode spans all displays. pairing with -d is ambiguous,
   // so clap rejects -i + -d outright
   let out = yip().args(["-d", "0", "-i"]).output().expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
@@ -48,7 +47,7 @@ fn rejects_d_combined_with_interactive() {
 
 #[test]
 fn rejects_interactive_combined_with_explicit_r() {
-  // -i means "let me pick a region"; -r means "here's the region".
+  // -i means "let me pick a region". -r means "here's the region".
   // pairing them is meaningless
   let out = yip()
     .args(["-i", "-r", "0,0 100x100"])
@@ -60,7 +59,7 @@ fn rejects_interactive_combined_with_explicit_r() {
 
 #[test]
 fn rejects_logical_and_physical_picker_combined() {
-  // -i and -I differ only in tooltip coord space; setting both is
+  // -i and -I differ only in tooltip coord space. setting both is
   // meaningless
   let out = yip().args(["-i", "-I"]).output().expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
@@ -69,7 +68,7 @@ fn rejects_logical_and_physical_picker_combined() {
 
 #[test]
 fn rejects_display_picker_combined_with_region_picker() {
-  // -D and -i are both pickers; user has to choose one
+  // -D and -i are both pickers. user has to choose one
   let out = yip().args(["-D", "-i"]).output().expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
   assert!(!out.stderr.is_empty(), "expected stderr message");
@@ -77,7 +76,7 @@ fn rejects_display_picker_combined_with_region_picker() {
 
 #[test]
 fn rejects_display_picker_combined_with_d_flag() {
-  // -D opens the picker in display mode; -d N picks display N
+  // -D opens the picker in display mode. -d N picks display N
   // outright. combining is contradictory
   let out = yip().args(["-D", "-d", "0"]).output().expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
@@ -126,14 +125,14 @@ fn rejects_r_and_region_physical_combined() {
 fn rejects_malformed_region_value() {
   let out = yip().args(["-r", "abc"]).output().expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
-  // clap surfaces FromStr parse errors on stderr; we don't assert exact
+  // clap surfaces FromStr parse errors on stderr. we don't assert exact
   // wording (it shifts with clap versions), only that something landed
   assert!(!out.stderr.is_empty(), "expected stderr message");
 }
 
 #[test]
 fn rejects_zero_dimension_region() {
-  // Region::from_str rejects w=0 or h=0 -- clap surfaces the error
+  // Region::from_str rejects w=0 or h=0, and clap surfaces the error
   let out = yip().args(["-r", "0,0 0x100"]).output().expect("spawn yip");
   assert!(!out.status.success(), "expected non-zero exit");
 }
