@@ -97,6 +97,10 @@ pub(crate) struct PickerState {
   /// recording picker's otherwise-empty textures, written per
   /// screencopy region capture. `None` per slot on the frozen picker
   /// (its textures are the capture itself)
+  #[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only the wayland backend has a live magnifier")
+  )]
   pub(crate) live_textures: Vec<Option<wgpu::Texture>>,
   /// set by the backend when it can source live magnifier pixels
   /// (wlr-screencopy bound); gates the magnifier in the live picker

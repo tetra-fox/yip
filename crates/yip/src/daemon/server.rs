@@ -143,7 +143,7 @@ fn tune_allocator_for_repeating_large_buffers() {
   }
 }
 #[cfg(not(target_os = "linux"))]
-fn tune_allocator_for_repeating_large_buffers() {}
+const fn tune_allocator_for_repeating_large_buffers() {}
 
 /// write fd of the signal handler's self-pipe, installed once in
 /// [`install_shutdown_signals`] and read by the forwarder thread

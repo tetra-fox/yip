@@ -696,6 +696,8 @@ fn clamp_delta(
 
 /// mark every window for redraw, called once after `create_picker_state`
 /// so the first frame paints without waiting for input
+// the windows backend renders each overlay itself as it reveals it
+#[cfg(target_os = "linux")]
 pub(crate) fn mark_all_dirty(state: &mut PickerState) {
   state.dirty.clear();
   state.dirty.extend(0..state.windows.len());
