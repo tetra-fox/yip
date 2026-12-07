@@ -12,9 +12,10 @@ const PANEL_W: f64 = 148.0;
 const PANEL_H: f64 = 32.0;
 /// gap between the ring and the panel
 const PANEL_GAP: f64 = 6.0;
-pub(super) const TEXT_AREA_W: f64 = 88.0;
 /// the stop button inside the panel
 const STOP_RECT: yip_capture::Rect = yip_capture::Rect::from_xywh(88.0, 4.0, 26.0, 24.0);
+/// width of the readout area left of the buttons
+pub(super) const TEXT_AREA_W: f64 = STOP_RECT.min_x;
 /// the abort button inside the panel
 const ABORT_RECT: yip_capture::Rect = yip_capture::Rect::from_xywh(118.0, 4.0, 26.0, 24.0);
 const OVERLAY_W: f64 = 260.0;
