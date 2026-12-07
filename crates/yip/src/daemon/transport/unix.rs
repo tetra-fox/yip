@@ -1,54 +1,126 @@
-//! unix-socket transport for the daemon. the socket lives in
-//! `$XDG_RUNTIME_DIR/<name>.sock` (or `/tmp/<name>-<uid>.sock` as
-//! fallback), user-only permissions (0600)
+//! unix-socket transport for the daemon. the socket lives at
+//! `$XDG_RUNTIME_DIR/<name>.sock`, a directory the XDG spec makes private
+//! to the user (0700), so no other user can reach or squat the socket. the
+//! wayland connection needs the variable too, so the daemon can't run
+//! without it. an flock on the sibling `<name>.lock` allows one daemon per
+//! user
 
+use std::fs::{File, TryLockError};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::os::unix::net::{Incoming, UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use yip_capture::NAME;
 
 pub(crate) type Stream = UnixStream;
-pub(crate) type Listener = UnixListener;
 
-/// concrete socket path used by both ends of the IPC
-fn endpoint_path() -> PathBuf {
-  if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-    return PathBuf::from(dir).join(format!("{NAME}.sock"));
+/// the bound socket plus the lock that makes this process its only daemon.
+/// the kernel releases the lock when the process exits, however it exits
+pub(crate) struct Listener {
+  socket: UnixListener,
+  _lock: File,
+}
+
+impl Listener {
+  pub(crate) fn incoming(&self) -> Incoming<'_> {
+    self.socket.incoming()
   }
-  // SAFETY: getuid takes no arguments and always succeeds
-  let uid = unsafe { libc::getuid() };
-  PathBuf::from(format!("/tmp/{NAME}-{uid}.sock"))
+}
+
+fn runtime_dir() -> io::Result<PathBuf> {
+  std::env::var_os("XDG_RUNTIME_DIR")
+    .map(PathBuf::from)
+    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is unset"))
+}
+
+fn socket_path(dir: &Path) -> PathBuf {
+  dir.join(format!("{NAME}.sock"))
+}
+
+fn lock_path(dir: &Path) -> PathBuf {
+  dir.join(format!("{NAME}.lock"))
 }
 
 /// human-readable endpoint identifier for log lines
 pub(crate) fn endpoint_display() -> String {
-  endpoint_path().display().to_string()
+  runtime_dir().map_or_else(
+    |_| format!("$XDG_RUNTIME_DIR/{NAME}.sock"),
+    |dir| socket_path(&dir).display().to_string(),
+  )
 }
 
 /// open a client connection to the daemon. returns the raw io error so
 /// `daemon::client::try_dispatch` can decide whether to fall back to
 /// in-process
 pub(crate) fn connect() -> io::Result<Stream> {
-  UnixStream::connect(endpoint_path())
+  UnixStream::connect(socket_path(&runtime_dir()?))
 }
 
-/// bind the daemon listener, unlinking any stale socket and locking to
-/// user-only perms. two concurrent daemons aren't guarded against: last
-/// writer wins, orphaning the earlier socket while its process runs on
+/// bind the daemon listener. fails when another daemon holds the lock
 pub(crate) fn listen() -> Result<Listener> {
-  let path = endpoint_path();
-  let _ = std::fs::remove_file(&path);
-  let listener = UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
-  std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-  Ok(listener)
+  bind(&runtime_dir().context("finding the daemon socket directory")?)
 }
 
-/// best-effort post-exit cleanup. errors are ignored: the next daemon
-/// start unlinks a stale socket anyway
+fn bind(dir: &Path) -> Result<Listener> {
+  let lock_path = lock_path(dir);
+  let lock = File::options()
+    .create(true)
+    .write(true)
+    .truncate(false)
+    .open(&lock_path)
+    .with_context(|| format!("opening {}", lock_path.display()))?;
+  match lock.try_lock() {
+    Ok(()) => {}
+    Err(TryLockError::WouldBlock) => bail!("a daemon is already running"),
+    Err(TryLockError::Error(e)) => {
+      return Err(e).with_context(|| format!("locking {}", lock_path.display()));
+    }
+  }
+  // with the lock held, a socket at the path is left over from a daemon
+  // that died before its cleanup
+  let path = socket_path(dir);
+  match std::fs::remove_file(&path) {
+    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+      return Err(e).with_context(|| format!("removing stale {}", path.display()));
+    }
+    _ => {}
+  }
+  let socket = UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
+  Ok(Listener {
+    socket,
+    _lock: lock,
+  })
+}
+
+/// unlink the socket at shutdown. the lock is still held here, so the
+/// socket at the path is this daemon's
 pub(crate) fn cleanup() {
-  let _ = std::fs::remove_file(endpoint_path());
+  let removed = runtime_dir().and_then(|dir| std::fs::remove_file(socket_path(&dir)));
+  if let Err(e) = removed {
+    tracing::warn!("removing the daemon socket: {e}");
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn second_daemon_is_refused_and_stale_socket_replaced() {
+    let dir = std::env::temp_dir().join(format!("yip-transport-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = bind(&dir).unwrap();
+    let second = bind(&dir).map(drop);
+    // a killed daemon leaves its socket file behind and its lock released
+    drop(first);
+    let stale_left = socket_path(&dir).exists();
+    let after_stale = bind(&dir).map(drop);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let err = second.unwrap_err().to_string();
+    assert!(err.contains("already running"), "got: {err}");
+    assert!(stale_left);
+    after_stale.unwrap();
+  }
 }
