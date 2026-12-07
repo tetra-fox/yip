@@ -1,24 +1,43 @@
 //! named-pipe transport for the windows daemon. the pipe lives at
-//! `\\.\pipe\<name>.<user>`, secured to the creating user by the default
-//! DACL. unlike the unix socket there's no filesystem artifact: closing the
-//! last handle removes the pipe, so `cleanup` is a no-op
+//! `\\.\pipe\<name>.<user SID>`. pipe names are global, so the server and
+//! the client each check the other end:
+//!
+//! - the server's DACL grants only the user's SID, and it rejects remote
+//!   (SMB) clients
+//! - the client checks that the process serving the pipe runs as the same
+//!   user before it sends anything, since another user can create the name
+//!   first
+//!
+//! unlike the unix socket there's no filesystem artifact: closing the last
+//! handle removes the pipe, so `cleanup` is a no-op
 
 use std::cell::Cell;
 use std::io::{self, Read, Write};
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{
-  CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
-  INVALID_HANDLE_VALUE,
+  CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
+  INVALID_HANDLE_VALUE, LocalFree,
+};
+use windows::Win32::Security::Authorization::{
+  ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{
+  EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+  TOKEN_USER, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
   CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
   FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::{
-  ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, WaitNamedPipeW,
+  ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_REJECT_REMOTE_CLIENTS,
+  PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, WaitNamedPipeW,
 };
-use windows::core::PCWSTR;
+use windows::Win32::System::Threading::{
+  GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::core::{PCWSTR, PWSTR};
 
 use yip_capture::NAME;
 
@@ -94,17 +113,20 @@ impl Drop for Stream {
   }
 }
 
-/// server side. holds the pipe name plus the first instance created with
+/// server side. holds the pipe name, the security descriptor every
+/// instance is created with, and the first instance created with
 /// FIRST_PIPE_INSTANCE, so a second `yip daemon` fails fast and clients
 /// always find an instance from `listen` onward
 pub(crate) struct Listener {
   name: Vec<u16>,
+  security: UserOnlySecurity,
   first: Cell<Option<HANDLE>>,
 }
 
-// the stored HANDLE is only touched from the accept thread that owns the
-// Listener; wrapping it lets the daemon move the Listener onto that thread.
-// the Cell<Option<HANDLE>> isn't auto-Send, which this impl asserts is safe
+// the stored HANDLE and descriptor are only touched from the accept thread
+// that owns the Listener. wrapping them lets the daemon move the Listener
+// onto that thread. raw handles and pointers aren't auto-Send, which this
+// impl asserts is safe
 #[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for Listener {}
 
@@ -116,7 +138,7 @@ impl Listener {
     std::iter::from_fn(move || {
       let handle = match self.first.take() {
         Some(h) => h,
-        None => match create_instance(&self.name, false) {
+        None => match create_instance(&self.name, &self.security, false) {
           Ok(h) => h,
           Err(e) => return Some(Err(e)),
         },
@@ -126,27 +148,70 @@ impl Listener {
   }
 }
 
+/// a security descriptor whose DACL grants the current user alone. the
+/// default named-pipe DACL also gives Everyone and Anonymous read access
+struct UserOnlySecurity(PSECURITY_DESCRIPTOR);
+
+impl UserOnlySecurity {
+  fn new() -> io::Result<Self> {
+    // P: protected, nothing inherited. GA: generic all, for the user alone
+    let sddl: Vec<u16> = format!("D:P(A;;GA;;;{})", current_user_sid()?)
+      .encode_utf16()
+      .chain(std::iter::once(0))
+      .collect();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: sddl is a valid null-terminated wide string. the descriptor
+    // is LocalAlloc'd, and Drop frees it
+    unsafe {
+      ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        PCWSTR(sddl.as_ptr()),
+        SDDL_REVISION_1,
+        &mut descriptor,
+        None,
+      )
+    }?;
+    Ok(Self(descriptor))
+  }
+
+  fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    SECURITY_ATTRIBUTES {
+      nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+      lpSecurityDescriptor: self.0.0,
+      bInheritHandle: false.into(),
+    }
+  }
+}
+
+impl Drop for UserOnlySecurity {
+  fn drop(&mut self) {
+    // SAFETY: the descriptor came from LocalAlloc in new and is freed once.
+    // a failed free leaks the few bytes and has no caller to report to
+    unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+  }
+}
+
 /// create one pipe instance. `first` sets FIRST_PIPE_INSTANCE so the call
 /// fails if another daemon already owns the name
-fn create_instance(name: &[u16], first: bool) -> io::Result<HANDLE> {
+fn create_instance(name: &[u16], security: &UserOnlySecurity, first: bool) -> io::Result<HANDLE> {
   let open_mode = if first {
     PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
   } else {
     PIPE_ACCESS_DUPLEX
   };
-  // SAFETY: name is a valid null-terminated wide string; None security
-  // takes the default DACL (creating user + admins). byte type, byte read,
-  // and wait mode are all zero, so PIPE_TYPE_BYTE alone is the pipe mode
+  let attributes = security.attributes();
+  // SAFETY: name is a valid null-terminated wide string. attributes points
+  // at a descriptor that outlives the call. byte read and wait mode are
+  // zero, so byte type plus the remote-client rejection is the pipe mode
   let handle = unsafe {
     CreateNamedPipeW(
       PCWSTR(name.as_ptr()),
       open_mode,
-      PIPE_TYPE_BYTE,
+      PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
       PIPE_UNLIMITED_INSTANCES,
       PIPE_BUFFER,
       PIPE_BUFFER,
       0,
-      None,
+      Some(&raw const attributes),
     )
   };
   if handle == INVALID_HANDLE_VALUE {
@@ -177,7 +242,7 @@ fn connect_instance(handle: HANDLE) -> io::Result<Stream> {
 /// `daemon::client::try_dispatch` can fall back to in-process when no daemon
 /// is reachable
 pub(crate) fn connect() -> io::Result<Stream> {
-  let name = pipe_name_wide();
+  let name = pipe_name_wide()?;
   for _ in 0..CONNECT_RETRIES {
     // SAFETY: name is a valid null-terminated wide string; the out
     // handle is owned by the returned Stream
@@ -193,7 +258,11 @@ pub(crate) fn connect() -> io::Result<Stream> {
       )
     };
     match result {
-      Ok(handle) => return Ok(Stream::new(handle)),
+      Ok(handle) => {
+        let stream = Stream::new(handle);
+        check_server_user(stream.handle)?;
+        return Ok(stream);
+      }
       // all instances are serving other clients: wait for one to free,
       // then retry. any other error (no daemon -> FILE_NOT_FOUND) means
       // fall back to in-process
@@ -214,10 +283,13 @@ pub(crate) fn connect() -> io::Result<Stream> {
 /// bind the server listener. FIRST_PIPE_INSTANCE makes this fail if another
 /// daemon already holds the name, so two daemons can't both serve
 pub(crate) fn listen() -> Result<Listener> {
-  let name = pipe_name_wide();
-  let handle = create_instance(&name, true).context("create named pipe (already running?)")?;
+  let name = pipe_name_wide().context("naming the daemon pipe")?;
+  let security = UserOnlySecurity::new().context("building the daemon pipe's DACL")?;
+  let handle =
+    create_instance(&name, &security, true).context("create named pipe (already running?)")?;
   Ok(Listener {
     name,
+    security,
     first: Cell::new(Some(handle)),
   })
 }
@@ -227,20 +299,102 @@ pub(crate) const fn cleanup() {}
 
 /// human-readable endpoint for log lines
 pub(crate) fn endpoint_display() -> String {
-  pipe_name_string()
+  pipe_name_string().unwrap_or_else(|_| format!(r"\\.\pipe\{NAME}.<user SID>"))
 }
 
-fn pipe_name_string() -> String {
-  // per-user name so two users' daemons don't collide on one pipe
-  let user = std::env::var("USERNAME").unwrap_or_else(|_| "default".to_string());
-  format!(r"\\.\pipe\{NAME}.{user}")
+fn pipe_name_string() -> io::Result<String> {
+  // per-user name so two users' daemons don't collide on one pipe. the SID
+  // can't be renamed or shared the way USERNAME can
+  Ok(format!(r"\\.\pipe\{NAME}.{}", current_user_sid()?))
 }
 
-fn pipe_name_wide() -> Vec<u16> {
-  pipe_name_string()
-    .encode_utf16()
-    .chain(std::iter::once(0))
-    .collect()
+fn pipe_name_wide() -> io::Result<Vec<u16>> {
+  Ok(
+    pipe_name_string()?
+      .encode_utf16()
+      .chain(std::iter::once(0))
+      .collect(),
+  )
+}
+
+/// a kernel handle closed on drop
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+  fn drop(&mut self) {
+    // a drop has no caller to hand a close failure to
+    // SAFETY: the handle is owned here and closed once
+    let _ = unsafe { CloseHandle(self.0) };
+  }
+}
+
+/// the TOKEN_USER of `process`, in a buffer aligned for it. the SID it
+/// points at lives inside the same buffer
+fn token_user(process: HANDLE) -> io::Result<Vec<u64>> {
+  let mut token = HANDLE::default();
+  // SAFETY: process is a handle with query access. token is a valid
+  // out-param, owned below
+  unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }?;
+  let token = OwnedHandle(token);
+  let mut len = 0u32;
+  // the sizing call fails with ERROR_INSUFFICIENT_BUFFER by design. a real
+  // failure shows up in the second call
+  // SAFETY: a null buffer with length 0 only asks for the size
+  let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut len) };
+  let mut buf = vec![0u64; (len as usize).div_ceil(size_of::<u64>())];
+  // SAFETY: buf holds at least len bytes, aligned for TOKEN_USER
+  unsafe {
+    GetTokenInformation(
+      token.0,
+      TokenUser,
+      Some(buf.as_mut_ptr().cast()),
+      len,
+      &mut len,
+    )
+  }?;
+  Ok(buf)
+}
+
+const fn user_sid(token_user: &[u64]) -> PSID {
+  // SAFETY: token_user came from token_user(), which filled it with a
+  // TOKEN_USER
+  unsafe { (*token_user.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+}
+
+/// the current process's user SID in string form (`S-1-5-21-...`)
+fn current_user_sid() -> io::Result<String> {
+  // SAFETY: the pseudo-handle needs no closing
+  let ours = token_user(unsafe { GetCurrentProcess() })?;
+  let mut string = PWSTR::null();
+  // SAFETY: the SID points into ours, which outlives the call. string is
+  // LocalAlloc'd and freed below
+  unsafe { ConvertSidToStringSidW(user_sid(&ours), &mut string) }?;
+  // SAFETY: string is a valid null-terminated wide string
+  let sid = unsafe { string.to_string() };
+  // SAFETY: string came from LocalAlloc and is freed once. a failed free
+  // leaks the few bytes
+  unsafe { LocalFree(Some(HLOCAL(string.0.cast()))) };
+  sid.map_err(io::Error::other)
+}
+
+/// refuse a pipe served by another user's process. pipe names are global,
+/// so another user can create this one before the daemon starts
+fn check_server_user(pipe: HANDLE) -> io::Result<()> {
+  let mut pid = 0u32;
+  // SAFETY: pipe is a connected client end. pid is a valid out-param
+  unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }?;
+  // SAFETY: plain query access to a pid, owned below
+  let server = OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }?);
+  let theirs = token_user(server.0)?;
+  // SAFETY: the pseudo-handle needs no closing
+  let ours = token_user(unsafe { GetCurrentProcess() })?;
+  // SAFETY: both SIDs point into buffers that outlive the call
+  unsafe { EqualSid(user_sid(&theirs), user_sid(&ours)) }.map_err(|_| {
+    io::Error::new(
+      io::ErrorKind::PermissionDenied,
+      "the daemon pipe is served by another user",
+    )
+  })
 }
 
 /// low word of a FACILITY_WIN32 HRESULT is the original win32 error code.

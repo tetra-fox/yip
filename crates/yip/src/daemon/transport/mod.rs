@@ -1,6 +1,6 @@
 //! cross-platform IPC transport. unix: unix socket at
 //! `$XDG_RUNTIME_DIR/<name>.sock`. windows: named pipe at
-//! `\\.\pipe\<name>.<user>`
+//! `\\.\pipe\<name>.<user SID>`
 
 #[cfg(unix)]
 mod unix;

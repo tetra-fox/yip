@@ -46,6 +46,10 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Console",
+    # the pipe's user-only DACL and the client's check of the server's user
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
     # daemon autostart: the HKCU Run-key value
     "Win32_System_Registry",
 ] }
