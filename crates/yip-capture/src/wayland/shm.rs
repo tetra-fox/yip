@@ -276,9 +276,10 @@ pub(super) fn decode_to_rgba(
 
 /// convert shm rows to RGBA in buffer orientation, bottom row first when
 /// `y_invert`. wl_shm formats are little-endian, so the in-memory byte
-/// order reverses the format name (Argb8888 -> B, G, R, A in memory). the
-/// format branch is hoisted out of the per-pixel loop so each inner loop
-/// auto-vectorizes
+/// order reverses the format name (Argb8888 -> B, G, R, A in memory). alpha
+/// comes out 0xff for every format, since the GPU stitch drops it too and one
+/// capture must not differ by path. the format branch is hoisted out of the
+/// per-pixel loop so each inner loop auto-vectorizes
 fn decode_rows(
   data: &[u8],
   width: u32,
@@ -300,7 +301,6 @@ fn decode_rows(
 
   match format {
     wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => {
-      let force_alpha = matches!(format, wl_shm::Format::Xrgb8888);
       for y in 0..h {
         let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
         let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
@@ -313,22 +313,18 @@ fn decode_rows(
           d[0] = s[2];
           d[1] = s[1];
           d[2] = s[0];
-          d[3] = if force_alpha { 0xff } else { s[3] };
+          d[3] = 0xff;
         }
       }
     }
     wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => {
-      // memory order is already R, G, B, A; copy whole rows, then force
-      // alpha for the X-variant
-      let force_alpha = matches!(format, wl_shm::Format::Xbgr8888);
+      // memory order is already R, G, B, A. copy whole rows, then force alpha
       for y in 0..h {
         let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
         let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
         dst.copy_from_slice(src);
-        if force_alpha {
-          for px in dst.as_chunks_mut::<4>().0 {
-            px[3] = 0xff;
-          }
+        for px in dst.as_chunks_mut::<4>().0 {
+          px[3] = 0xff;
         }
       }
     }
@@ -341,9 +337,9 @@ fn decode_rows(
 mod tests {
   use super::*;
 
-  // a 2x1 Abgr8888 buffer passes bytes through, so each pixel is its tag
-  const A: [u8; 4] = [1, 1, 1, 1];
-  const B: [u8; 4] = [2, 2, 2, 2];
+  // a 2x1 opaque Abgr8888 buffer passes bytes through, so each pixel is its tag
+  const A: [u8; 4] = [1, 1, 1, 0xff];
+  const B: [u8; 4] = [2, 2, 2, 0xff];
 
   fn decode(transform: BufferTransform) -> Picture {
     let data = [A, B].concat();
@@ -368,5 +364,34 @@ mod tests {
     let p = decode(BufferTransform::Flipped);
     assert_eq!((p.width, p.height), (2, 1));
     assert_eq!(p.rgba, [B, A].concat());
+  }
+
+  #[test]
+  fn decode_drops_alpha() {
+    // one pixel of B, G, R, A = 0x10, 0x20, 0x30, 0x80 with 4 bytes of row padding
+    let argb = [0x10, 0x20, 0x30, 0x80, 0, 0, 0, 0];
+    let rgba = decode_to_rgba(
+      &argb,
+      1,
+      1,
+      8,
+      wl_shm::Format::Argb8888,
+      BufferTransform::Normal,
+    )
+    .unwrap()
+    .rgba;
+    assert_eq!(rgba, [0x30, 0x20, 0x10, 0xff]);
+    let abgr = [0x30, 0x20, 0x10, 0x80, 0, 0, 0, 0];
+    let rgba = decode_to_rgba(
+      &abgr,
+      1,
+      1,
+      8,
+      wl_shm::Format::Abgr8888,
+      BufferTransform::Normal,
+    )
+    .unwrap()
+    .rgba;
+    assert_eq!(rgba, [0x30, 0x20, 0x10, 0xff]);
   }
 }

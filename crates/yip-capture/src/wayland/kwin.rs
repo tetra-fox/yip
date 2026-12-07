@@ -219,13 +219,13 @@ impl RawFrame {
     // skips the decoder's copy of the whole frame
     if self.stride == self.width * 4 {
       match self.format {
-        wl_shm::Format::Xbgr8888 => {
+        // alpha is dropped like decode_to_rgba does
+        wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888 => {
           for px in data.as_chunks_mut::<4>().0 {
             px[3] = 0xff;
           }
           return Ok(self.picture(data));
         }
-        wl_shm::Format::Abgr8888 => return Ok(self.picture(data)),
         _ => {}
       }
     }
@@ -356,20 +356,20 @@ mod tests {
   }
 
   #[test]
-  fn unpadded_rgba8888_keeps_alpha() {
+  fn unpadded_rgba8888_forces_alpha() {
     let data = vec![1, 2, 3, 77];
     let frame = RawFrame::from_results(&results("raw", 17, 1, 1, 4)).unwrap();
-    assert_eq!(frame.to_picture(data).unwrap().rgba, [1, 2, 3, 77]);
+    assert_eq!(frame.to_picture(data).unwrap().rgba, [1, 2, 3, 255]);
   }
 
   #[test]
-  fn argb32_swaps_to_rgba_and_keeps_alpha() {
+  fn argb32_swaps_to_rgba_and_forces_alpha() {
     // B, G, R, A in memory
     let data = vec![3, 2, 1, 128, 6, 5, 4, 64];
     let frame = RawFrame::from_results(&results("raw", 5, 2, 1, 8)).unwrap();
     assert_eq!(
       frame.to_picture(data).unwrap().rgba,
-      [1, 2, 3, 128, 4, 5, 6, 64]
+      [1, 2, 3, 255, 4, 5, 6, 255]
     );
   }
 

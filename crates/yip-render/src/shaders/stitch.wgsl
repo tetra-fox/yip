@@ -42,7 +42,7 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // force opaque alpha: XRGB / XBGR sources have an undefined X byte the
     // dmabuf import samples as alpha (most compositors fill 0xff, but the
-    // spec doesn't require it). matches the shm path, which sets alpha to
-    // 0xff in decode_to_rgba
+    // spec doesn't require it). ARGB / ABGR alpha is dropped too, matching
+    // the shm path, which sets alpha to 0xff in decode_to_rgba
     return vec4<f32>(textureSample(t, s, in.uv).rgb, 1.0);
 }
