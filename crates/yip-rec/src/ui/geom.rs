@@ -305,8 +305,9 @@ mod tests {
 
   #[test]
   fn fallback_buffer_scales_each_logical_side() {
-    // 1504x1003 logical is not the output's aspect ratio. the buffer must be
-    // exactly the logical size times the buffer scale or the commit is invalid
+    // 1504x1003 logical is not the output's aspect ratio. the buffer covers
+    // the logical size at the buffer scale. 2005 rows would not divide by the
+    // scale of 2, which fails the commit
     let mut spec = window_spec(Rect::ZERO);
     spec.outputs[0].physical_width = 2256;
     spec.outputs[0].physical_height = 1504;
