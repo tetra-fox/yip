@@ -14,7 +14,7 @@ use super::{WindowRect, WindowSource};
 use yip_capture::WindowHandle;
 
 /// subset of `hyprctl j/clients` we read. `at`/`size` are in compositor
-/// logical pixels (our VD coords). `focusHistoryID == 0` is topmost.
+/// logical pixels (our VD coords). `focusHistoryID` 0 is the focused window.
 /// `address` is Hyprland's per-window pointer-as-hex-string, fed to
 /// `hyprland-toplevel-export-v1` for unambiguous capture
 #[derive(Deserialize)]
@@ -48,7 +48,8 @@ pub struct HyprlandSource {
 }
 
 impl HyprlandSource {
-  /// the instance this process runs under, or `None` outside hyprland.
+  /// finds the instance this process runs under, `None` outside hyprland
+  ///
   /// errs under hyprland when `XDG_RUNTIME_DIR` is unset, since the socket
   /// lives there
   pub fn from_env() -> Result<Option<Self>> {
@@ -79,7 +80,7 @@ impl HyprlandSource {
 
   fn clients(&self) -> Result<Vec<HyprClient>> {
     let raw = self.query("j/clients").context("hyprctl j/clients")?;
-    serde_json::from_slice(&raw).context("parse hyprland clients JSON")
+    serde_json::from_slice(&raw).context("parsing hyprland clients JSON")
   }
 }
 
@@ -104,16 +105,18 @@ impl WindowSource for HyprlandSource {
         )
       })
       .collect();
-    // ascending focus-history id -> topmost-first. cosmetic for tiled
-    // clients (no overlap), meaningful for floating + fullscreen
+    // ascending focus-history id -> most recently focused first, the
+    // stand-in for z-order. cosmetic for tiled clients (no overlap),
+    // meaningful for floating and fullscreen
     paired.sort_by_key(|(id, _)| *id);
     Ok(paired.into_iter().map(|(_, r)| r).collect())
   }
 }
 
 impl HyprlandSource {
-  /// current geometry of the window with hyprland address `address`, in
-  /// global logical coords. recording's window-follow panel polls this
+  /// returns the current rect of the window at hyprland address `address`
+  ///
+  /// the rect is in global logical pixels
   pub fn client_rect(&self, address: &str) -> Result<(f64, f64, f64, f64)> {
     self
       .clients()?
@@ -123,9 +126,10 @@ impl HyprlandSource {
       .ok_or_else(|| anyhow::anyhow!("window {address} is gone"))
   }
 
-  /// current cursor position in compositor logical pixels via
-  /// `j/cursorpos`. no portable protocol exposes the pointer without a
-  /// surface, so recording's --fullscreen asks hyprland's IPC
+  /// returns the cursor position in global logical pixels
+  ///
+  /// read from `j/cursorpos`, since no portable protocol exposes the
+  /// pointer without a surface
   pub fn cursor_pos(&self) -> Result<(f64, f64)> {
     #[derive(Deserialize)]
     struct Pos {
@@ -133,7 +137,7 @@ impl HyprlandSource {
       y: f64,
     }
     let raw = self.query("j/cursorpos").context("hyprctl j/cursorpos")?;
-    let pos: Pos = serde_json::from_slice(&raw).context("parse cursorpos JSON")?;
+    let pos: Pos = serde_json::from_slice(&raw).context("parsing hyprland cursorpos JSON")?;
     Ok((pos.x, pos.y))
   }
 }
