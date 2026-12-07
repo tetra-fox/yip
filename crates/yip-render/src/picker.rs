@@ -1,8 +1,10 @@
-//! interactive region picker. backend-neutral state and input handling
-//! live in `app`, `geom`, `input` and `toplevels`. per-platform glue
-//! (windowing, event loop, native input) lives in `wayland` and `windows`.
-//! the GPU stitch the picker hands its selection to lives in
-//! [`crate::stitch`], shared with the non-picker capture paths
+//! interactive region picker
+//!
+//! backend-neutral state and input handling live in `app`, `geom`, `input`
+//! and `toplevels`. per-platform glue (windowing, event loop, native input)
+//! lives in `wayland` and `windows`. the GPU stitch the picker hands its
+//! selection to lives in [`crate::stitch`], shared with the non-picker
+//! capture paths
 
 use anyhow::{Result, bail};
 
@@ -30,7 +32,8 @@ pub(crate) mod wayland;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
-/// smallest recording width or height in physical pixels the encoder takes.
+/// smallest width or height the encoder takes, in physical pixels
+///
 /// lives here so the recording picker can turn a smaller drag down before
 /// the overlay closes
 pub const MIN_RECORD_SIDE_PX: u32 = 16;
@@ -66,10 +69,11 @@ impl From<InitialMode> for PickerMode {
   }
 }
 
-/// live-desktop picker for recording: no captures, the desktop shows
-/// through the dim. placements are built here from the output list so
-/// their geometry can't drift from what the screenshot path feeds the
-/// same machinery
+/// runs the live-desktop picker for recording
+///
+/// no captures are taken, the desktop shows through the dim. placements are
+/// built here from the output list so their geometry can't drift from what
+/// the screenshot path feeds the same machinery
 pub fn pick_for_recording(
   outputs: &[yip_capture::OutputInfo],
   toplevels: Vec<ToplevelInfo>,
