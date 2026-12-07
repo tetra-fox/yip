@@ -93,8 +93,10 @@ fn is_alt_tab_window(hwnd: HWND) -> bool {
   }
   // owned windows (dialogs, popups) aren't their own alt-tab entry unless
   // they opt in with WS_EX_APPWINDOW
-  let owner = unsafe { GetWindow(hwnd, GW_OWNER) }.unwrap_or_default();
-  !(!owner.is_invalid() && ex & WS_EX_APPWINDOW.0 == 0)
+  // SAFETY: hwnd is valid. an unowned window returns a null HWND, which
+  // the bindings turn into Err, so Err reads as "no owner"
+  let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok_and(|o| !o.is_invalid());
+  !has_owner || ex & WS_EX_APPWINDOW.0 != 0
 }
 
 fn is_cloaked(hwnd: HWND) -> bool {
