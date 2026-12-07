@@ -588,7 +588,6 @@ pub fn gpu_stitch_to_png<W: Write>(
     return Ok(None);
   };
   let (out_w, out_h) = plan.dims;
-  let (min_x, min_y, max_x, max_y) = plan.bounds;
   let tile_size = ctx.device.limits().max_texture_dimension_2d;
   let tiles_tall = out_h.div_ceil(tile_size);
 
@@ -598,15 +597,6 @@ pub fn gpu_stitch_to_png<W: Write>(
   let row_stride_bytes = out_w as usize * 4;
   ensure_alloc_fits(out_w, strip_h_max)?;
   let mut strip = vec![0u8; row_stride_bytes * strip_h_max as usize];
-
-  // when the selection sits fully inside one monitor's logical rect
-  // there are no gaps, so the per-strip clear-to-transparent is wasted
-  // bandwidth and gets skipped
-  let no_gaps = plan.intersecting.len() == 1 && {
-    let p = &ctx.placements[plan.intersecting[0]];
-    let (lx, ly, lw, lh) = p.logical_rect();
-    lx <= min_x && ly <= min_y && lx + lw >= max_x && ly + lh >= max_y
-  };
 
   // streaming stays on TruecolorAlpha: mtpng's parallel deflate already
   // runs alongside the next strip's GPU+memcpy work, so the RGBA->RGB
@@ -624,9 +614,8 @@ pub fn gpu_stitch_to_png<W: Write>(
         let tile_y0 = ty * tile_size;
         let tile_h = (out_h - tile_y0).min(tile_size);
         let strip_bytes = row_stride_bytes * tile_h as usize;
-        if !no_gaps {
-          strip[..strip_bytes].fill(0);
-        }
+        // the band's tiles cover every strip byte, and gaps come out
+        // transparent from each tile's LoadOp::Clear, so no reset between strips
         stitch_tile_row(ctx, &plan, ty, tile_size, &mut strip[..strip_bytes], 0)?;
         encoder
           .write_image_rows(&strip[..strip_bytes])
