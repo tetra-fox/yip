@@ -83,6 +83,16 @@ impl OutputInfo {
       self.logical_height as f64 * scale,
     )
   }
+
+  /// whether the global logical point `(x, y)` lies on this output. the
+  /// right and bottom edges are exclusive, so a point on the seam between
+  /// two side-by-side outputs belongs to one of them
+  pub fn contains_logical(&self, x: f64, y: f64) -> bool {
+    x >= f64::from(self.logical_x)
+      && x < f64::from(self.logical_x + self.logical_width)
+      && y >= f64::from(self.logical_y)
+      && y < f64::from(self.logical_y + self.logical_height)
+  }
 }
 
 /// render `outputs` as a table to `writer`, for `yip displays`.
@@ -166,6 +176,14 @@ mod tests {
       physical_width: pw,
       physical_height: ph,
     }
+  }
+
+  #[test]
+  fn seam_point_belongs_to_one_output() {
+    let left = out("DP-1", 0, 0, 2304, 1296, 3840, 2160);
+    let right = out("HDMI-A-3", 2304, 0, 2304, 1296, 3840, 2160);
+    assert!(!left.contains_logical(2304.0, 10.0));
+    assert!(right.contains_logical(2304.0, 10.0));
   }
 
   #[test]

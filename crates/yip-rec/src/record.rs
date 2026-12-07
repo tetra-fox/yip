@@ -269,12 +269,7 @@ fn pick_recording_area(
   // the picker clamps the drag to one monitor, so the midpoint finds it
   let output = outputs
     .iter()
-    .find(|o| {
-      cx >= f64::from(o.logical_x)
-        && cx < f64::from(o.logical_x + o.logical_width)
-        && cy >= f64::from(o.logical_y)
-        && cy < f64::from(o.logical_y + o.logical_height)
-    })
+    .find(|o| o.contains_logical(cx, cy))
     .cloned()
     .context("picked selection is outside every monitor")?;
   let rx = f64::from(output.physical_width) / f64::from(output.logical_width);
@@ -359,7 +354,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   // chrome sits on, which for windows is not the capture buffer
   // KWin's cast stays open until the recording finalizes, and closes after
   // the source reading it drops
-  let (video, crop, ui_mode, output_name, _screencast) = match setup {
+  let (video, crop, ui_mode, output, _screencast) = match setup {
     Setup::Output(output, area, picked_crop) => {
       let feed = capturer.open_output_feed(&output, &query, !rec.no_cursor)?;
       let (video, screencast) = Video::open(feed, &warmed, fps)?;
@@ -379,7 +374,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
         video,
         crop,
         ui_mode,
-        output.name.unwrap_or_default(),
+        output,
         screencast,
       )
     }
@@ -402,7 +397,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
         video,
         crop,
         ui::UiMode::Window { rect, handle },
-        output.name.unwrap_or_default(),
+        output,
         screencast,
       )
     }
@@ -412,26 +407,18 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     bail!("capture buffer {width}x{height} has odd dimensions; H.265 4:2:0 needs even");
   }
 
-  eprintln!("recording {output_name} ({width}x{height} @ {fps}fps, {codec}); Ctrl-C to stop");
+  eprintln!(
+    "recording {} ({width}x{height} @ {fps}fps, {codec}); Ctrl-C to stop",
+    output.name.as_deref().unwrap_or("?"),
+  );
   install_stop_handler();
 
-  let ui_outputs: Vec<ui::UiOutput> = outputs
-    .iter()
-    .map(|o| ui::UiOutput {
-      name: o.name.clone().unwrap_or_default(),
-      physical: (o.physical_width, o.physical_height),
-      logical_x: o.logical_x,
-      logical_y: o.logical_y,
-      logical_w: o.logical_width as u32,
-      logical_h: o.logical_height as u32,
-    })
-    .collect();
   let primary = outputs
     .iter()
-    .position(|o| o.name.as_deref() == Some(output_name.as_str()))
-    .unwrap_or(0);
+    .position(|o| o.id == output.id)
+    .expect("the recorded output was picked from this list");
   let chrome = ui::spawn(ui::UiSpec {
-    outputs: ui_outputs,
+    outputs,
     primary,
     mode: ui_mode,
     countdown: rec.countdown,

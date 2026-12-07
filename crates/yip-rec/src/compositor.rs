@@ -57,12 +57,7 @@ impl CompositorInfo for Hyprland {
     let (x, y) = self.ipc.cursor_pos()?;
     outputs
       .iter()
-      .find(|o| {
-        x >= f64::from(o.logical_x)
-          && x < f64::from(o.logical_x + o.logical_width)
-          && y >= f64::from(o.logical_y)
-          && y < f64::from(o.logical_y + o.logical_height)
-      })
+      .find(|o| o.contains_logical(x, y))
       .with_context(|| format!("no monitor contains the cursor at {x},{y}"))
   }
 

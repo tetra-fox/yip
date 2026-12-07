@@ -71,6 +71,7 @@ use wayland_protocols::wp::viewporter::client::{
 use yip_render::overlay::Host;
 
 use super::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
+use yip_capture::OutputInfo;
 use yip_render::frames::Crop;
 
 pub(crate) enum UiMode {
@@ -91,22 +92,10 @@ pub(crate) enum UiMode {
   Fullscreen,
 }
 
-/// one monitor as the chrome sees it: enough to home a surface there
-/// and convert the followed window's global logical coords to local
-/// physical
-pub(crate) struct UiOutput {
-  pub name: String,
-  pub physical: (u32, u32),
-  pub logical_x: i32,
-  pub logical_y: i32,
-  pub logical_w: u32,
-  pub logical_h: u32,
-}
-
 pub(crate) struct UiSpec {
   /// every monitor; the window-follow panel re-homes its surface when
   /// the window's center crosses to another one
-  pub outputs: Vec<UiOutput>,
+  pub outputs: Vec<OutputInfo>,
   /// index into `outputs`: where the chrome starts (the recorded
   /// output, or the picked window's output)
   pub primary: usize,
@@ -222,13 +211,13 @@ struct Geom {
 }
 
 fn build_geom(spec: &UiSpec, out_idx: usize, logical: (u32, u32), exact: bool) -> Geom {
-  let physical = spec.outputs[out_idx].physical;
-  let (out_w, out_h) = (physical.0 as i32, physical.1 as i32);
-  let scale = f64::from(physical.0) / f64::from(logical.0.max(1));
+  let out = &spec.outputs[out_idx];
+  let (out_w, out_h) = (out.physical_width as i32, out.physical_height as i32);
+  let scale = f64::from(out.physical_width) / f64::from(logical.0.max(1));
   let ratio = if exact {
     1.0
   } else {
-    (f64::from(logical.0.max(1)) * scale.ceil()) / f64::from(physical.0)
+    (f64::from(logical.0.max(1)) * scale.ceil()) / f64::from(out.physical_width)
   };
   let u = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
   let border = u(1);
@@ -290,11 +279,14 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
   state.clear_rects.clear();
   state.frame_requested = false;
 
-  let name = &state.spec.outputs[state.current_output].name;
+  let name = state.spec.outputs[state.current_output]
+    .name
+    .as_deref()
+    .context("the output has no name to find its wl_output by")?;
   let wl_output = state
     .output
     .outputs()
-    .find(|o| state.output.info(o).and_then(|i| i.name).as_deref() == Some(name.as_str()))
+    .find(|o| state.output.info(o).and_then(|i| i.name).as_deref() == Some(name))
     .with_context(|| format!("no wl_output named {name:?}"))?;
 
   let is_region = matches!(
@@ -495,12 +487,11 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   // across is destroy-and-recreate (a one-frame blink, only during a
   // crossing)
   let (cx, cy) = (wx + ww / 2.0, wy + wh / 2.0);
-  let target = state.spec.outputs.iter().position(|o| {
-    cx >= f64::from(o.logical_x)
-      && cx < f64::from(o.logical_x + o.logical_w as i32)
-      && cy >= f64::from(o.logical_y)
-      && cy < f64::from(o.logical_y + o.logical_h as i32)
-  });
+  let target = state
+    .spec
+    .outputs
+    .iter()
+    .position(|o| o.contains_logical(cx, cy));
   if let Some(target) = target
     && target != state.current_output
   {
@@ -527,8 +518,8 @@ fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
     w: (ww * s).round() as u32,
     h: (wh * s).round() as u32,
   };
-  let out_w = out.physical.0 as i32;
-  let out_h = out.physical.1 as i32;
+  let out_w = out.physical_width as i32;
+  let out_h = out.physical_height as i32;
   // window mode by definition here; overlap is safe
   let new_panel = place_panel(&rect, s, out_w, out_h, true);
   let u = |v: u32| ((f64::from(v) * s).round() as u32).max(1);
@@ -670,7 +661,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let desk = matches!(spec.mode, UiMode::Window { .. })
     .then(crate::compositor::detect)
     .flatten();
-  let spec_primary = spec.primary.min(spec.outputs.len().saturating_sub(1));
+  let current_output = spec.primary;
   let mut state = UiState {
     registry,
     output,
@@ -699,7 +690,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     frame_requested: false,
     needs_commit: false,
     last_track_poll: None,
-    current_output: spec_primary,
+    current_output,
     viewporter: None,
     host,
     desk,
@@ -822,9 +813,10 @@ fn redraw(state: &mut UiState, phase: u8) -> bool {
 fn draw(state: &mut UiState, phase: u8) -> Result<()> {
   let geom = state.geom.as_ref().expect("checked by redraw");
   let ratio = geom.ratio;
+  let out = &state.spec.outputs[state.current_output];
   let (bw, bh) = (
-    (f64::from(state.spec.outputs[state.current_output].physical.0) * ratio).round() as i32,
-    (f64::from(state.spec.outputs[state.current_output].physical.1) * ratio).round() as i32,
+    (f64::from(out.physical_width) * ratio).round() as i32,
+    (f64::from(out.physical_height) * ratio).round() as i32,
   );
   let stride = bw * 4;
 
