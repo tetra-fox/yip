@@ -163,14 +163,15 @@ fn install_shutdown_signals(tx: Sender<DaemonMsg>) -> Result<()> {
 #[cfg(windows)]
 static SHUTDOWN_TX: std::sync::Mutex<Option<Sender<DaemonMsg>>> = std::sync::Mutex::new(None);
 
-/// console control handler for Ctrl-C and console close
+/// posts `Shutdown` for a console control event
 ///
 /// runs on a windows-injected thread (not a signal context), so it can send
-/// on the mpsc directly. posts `Shutdown` so the main loop breaks and
-/// `DaemonApp` drops in order before exit. returning TRUE tells windows the
-/// event was handled, so it doesn't terminate the process mid-drop. the
-/// ordered drop keeps the gpu driver's atexit cleanup from running against
-/// a live device, which deadlocks on NVIDIA
+/// on the mpsc directly. for Ctrl-C and Ctrl-Break, returning TRUE keeps the
+/// process alive, so the main loop breaks and drops `DaemonApp` in order.
+/// the ordered drop keeps the gpu driver's atexit cleanup from running
+/// against a live device, which deadlocks on NVIDIA. on console close,
+/// logoff and shutdown, windows ends the process as soon as the handler
+/// returns
 #[cfg(windows)]
 unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> windows::core::BOOL {
   if let Ok(guard) = SHUTDOWN_TX.lock()
