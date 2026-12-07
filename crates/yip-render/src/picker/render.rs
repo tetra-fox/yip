@@ -245,13 +245,16 @@ impl PickerState {
   /// rect-snap target. skips the toplevel layer, unlike
   /// `window_mode_rect_at`
   pub(super) fn display_rect_at(&self, cursor: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
-    for p in &self.placements {
-      let (x, y, lw, lh) = p.logical_rect();
-      if cursor.0 >= x && cursor.0 < x + lw && cursor.1 >= y && cursor.1 < y + lh {
-        return Some((x, y, lw, lh));
-      }
-    }
-    None
+    self.placement_at(cursor).map(OutputCapture::logical_rect)
+  }
+
+  /// the monitor under `cursor`. half-open on the right and bottom, so a
+  /// point on a shared seam belongs to exactly one monitor
+  pub(super) fn placement_at(&self, cursor: (f64, f64)) -> Option<&OutputCapture> {
+    self.placements.iter().find(|p| {
+      let (x, y, w, h) = p.logical_rect();
+      cursor.0 >= x && cursor.0 < x + w && cursor.1 >= y && cursor.1 < y + h
+    })
   }
 
   /// in window-mode, the rect to highlight: the topmost toplevel
@@ -262,13 +265,7 @@ impl PickerState {
     if let Some(w) = self.toplevel_at(cursor) {
       return Some(w.vd_rect);
     }
-    self
-      .placements
-      .iter()
-      .map(OutputCapture::logical_rect)
-      .find(|&(x, y, lw, lh)| {
-        cursor.0 >= x && cursor.0 < x + lw && cursor.1 >= y && cursor.1 < y + lh
-      })
+    self.display_rect_at(cursor)
   }
 
   /// the topmost toplevel containing the cursor, the one window mode

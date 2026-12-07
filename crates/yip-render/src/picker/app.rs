@@ -63,25 +63,18 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
         // the drag clamps to the mouse-down monitor: a recording
         // region can't cross seams (one encoder, one coordinate
         // system), so the constraint is visible from the start
-        state.drag_clamp = state
-          .placements
-          .iter()
-          .find(|p| {
-            let (x, y, w, h) = p.logical_rect();
-            vd.0 >= x && vd.0 < x + w && vd.1 >= y && vd.1 < y + h
-          })
-          .map(|p| {
-            // inset per side for the border chrome: 1px border
-            // plus 1px gap live just outside the region, and a
-            // region flush with a monitor edge would push that
-            // side's border off-screen
-            let (x, y, w, h) = p.logical_rect();
-            DragClamp {
-              rect: (x + 2.0, y + 2.0, (w - 4.0).max(1.0), (h - 4.0).max(1.0)),
-              rx: p.physical_per_logical().0,
-              ry: p.physical_per_logical().1,
-            }
-          });
+        state.drag_clamp = state.placement_at(vd).map(|p| {
+          // inset per side for the border chrome: 1px border
+          // plus 1px gap live just outside the region, and a
+          // region flush with a monitor edge would push that
+          // side's border off-screen
+          let (x, y, w, h) = p.logical_rect();
+          DragClamp {
+            rect: (x + 2.0, y + 2.0, (w - 4.0).max(1.0), (h - 4.0).max(1.0)),
+            rx: p.physical_per_logical().0,
+            ry: p.physical_per_logical().1,
+          }
+        });
       }
       update_uniforms_and_redraw(state);
       PickerOutcome::Continue
@@ -637,17 +630,10 @@ fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
   // (falls back to the global max scale if the cursor is between
   // monitors mid-nudge). round to the wl_fixed grain so the predicted
   // cursor_vd matches the compositor's post-warp position bit-for-bit
-  let scale = state
-    .placements
-    .iter()
-    .find(|p| {
-      let (x, y, w, h) = p.logical_rect();
-      cursor.0 >= x && cursor.0 < x + w && cursor.1 >= y && cursor.1 < y + h
-    })
-    .map_or_else(
-      || OutputCapture::global_scale(&state.placements),
-      |p| p.physical_per_logical().0,
-    );
+  let scale = state.placement_at(cursor).map_or_else(
+    || OutputCapture::global_scale(&state.placements),
+    |p| p.physical_per_logical().0,
+  );
   let snap = |v: f64| (v / WL_FIXED_GRAIN).round() * WL_FIXED_GRAIN;
   let delta = (
     snap(delta_physical.0 / scale),
