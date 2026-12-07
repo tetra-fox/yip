@@ -166,7 +166,12 @@ pub(crate) fn run_recording(
     (produced, enc.join())
   });
   let finished = finished.map_err(|_| anyhow!("encoder thread panicked"))??;
-  report(&params, finished, produced, captured.load(Ordering::Relaxed))
+  report(
+    &params,
+    finished,
+    produced,
+    captured.load(Ordering::Relaxed),
+  )
 }
 
 /// whether a stop was requested, and how: `Some(true)` aborts (finalize, then
@@ -208,9 +213,13 @@ fn capture_produce(
     }
     // forward whatever audio arrived; the encoder muxes it
     if let Some(cap) = audio {
-      while let Ok(chunk) = cap.rx.try_recv() {
-        // fails only once the encoder thread is gone, its result says why
-        let _ = audio_tx.send(chunk);
+      loop {
+        match cap.rx.try_recv() {
+          // fails only once the encoder thread is gone, its result says why
+          Ok(chunk) => _ = audio_tx.send(chunk),
+          Err(TryRecvError::Empty) => break,
+          Err(TryRecvError::Disconnected) => bail!("desktop audio capture stopped mid-recording"),
+        }
       }
     }
     // wait up to 100 ms for the next present, so a stop is noticed promptly
@@ -568,6 +577,7 @@ mod tests {
     name: &str,
     mut source: FakeSource,
     max_frames: Option<i64>,
+    audio: Option<Receiver<AudioChunk>>,
   ) -> (Result<()>, Vec<u8>) {
     let output = std::env::temp_dir().join(format!("yip-rec-session-{name}.mp4"));
     let params = RecordParams {
@@ -582,7 +592,8 @@ mod tests {
     thread::spawn(move || {
       let control = UiControl::new();
       let hard_stop = AtomicBool::new(false);
-      let result = run_recording(&mut source, params, &control, &hard_stop, None);
+      let audio = audio.map(AudioCapture::from_channel);
+      let result = run_recording(&mut source, params, &control, &hard_stop, audio);
       // the receiver is gone only when the test already timed out
       let _ = done_tx.send(result);
     });
@@ -606,7 +617,8 @@ mod tests {
   fn capture_failure_ends_the_recording_with_its_error() {
     // before the first frame and mid-recording take different paths
     for (name, frames) in [("fail-early", 0), ("fail-late", 2)] {
-      let (result, bytes) = record_unattended(name, FakeSource::new(frames, After::Fail), None);
+      let (result, bytes) =
+        record_unattended(name, FakeSource::new(frames, After::Fail), None, None);
       let err = result.expect_err("a failed capture is an error");
       assert!(format!("{err:#}").contains("source went away"), "{err:#}");
       assert!(has_trailer(&bytes), "no trailer written");
@@ -614,8 +626,24 @@ mod tests {
   }
 
   #[test]
+  fn audio_failure_ends_the_recording_with_an_error() {
+    let (audio_tx, audio_rx) = channel();
+    drop(audio_tx);
+    let (result, bytes) = record_unattended(
+      "audio-fail",
+      FakeSource::new(1, After::Idle),
+      None,
+      Some(audio_rx),
+    );
+    let err = result.expect_err("a failed audio capture is an error");
+    assert!(format!("{err:#}").contains("audio"), "{err:#}");
+    assert!(has_trailer(&bytes), "no trailer written");
+  }
+
+  #[test]
   fn duration_limit_ends_a_recording_of_a_static_screen() {
-    let (result, bytes) = record_unattended("static", FakeSource::new(1, After::Idle), Some(3));
+    let (result, bytes) =
+      record_unattended("static", FakeSource::new(1, After::Idle), Some(3), None);
     result.expect("recording");
     assert!(has_trailer(&bytes), "no trailer written");
   }

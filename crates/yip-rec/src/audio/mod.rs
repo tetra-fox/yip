@@ -3,7 +3,9 @@
 //! in capture-order [`AudioChunk`]s over an mpsc channel by whatever thread
 //! the backend runs, until [`AudioCapture`] stops it. each chunk is stamped
 //! the moment the backend receives it, so the recording can place it on the
-//! video's clock however late it gets forwarded. backends that get a
+//! video's clock however late it gets forwarded. a backend whose stream
+//! fails mid-recording drops its sender, so the receiver disconnects before
+//! [`AudioCapture::stop`]. backends that get a
 //! different device format (WASAPI loopback hands over the device mix
 //! format) convert before sending; the encoder side never resamples
 
@@ -45,7 +47,7 @@ pub(crate) struct AudioCapture {
 
 impl AudioCapture {
   /// capture what the user hears (the default output's monitor).
-  /// blocks until the backend is connected so a broken audio stack
+  /// blocks until the backend is streaming so a broken audio stack
   /// fails the recording up front instead of producing a silent track
   pub(crate) fn desktop() -> Result<Self> {
     let (tx, rx) = std::sync::mpsc::channel::<AudioChunk>();
@@ -59,6 +61,19 @@ impl AudioCapture {
       let _ = tx;
       let _ = &rx;
       anyhow::bail!("--audio is not implemented on this platform yet");
+    }
+  }
+
+  /// a capture fed by the test holding the other end of `rx`
+  #[cfg(test)]
+  pub(crate) fn from_channel(rx: Receiver<AudioChunk>) -> Self {
+    struct Detached;
+    impl AudioBackend for Detached {
+      fn stop(&mut self) {}
+    }
+    Self {
+      rx,
+      backend: Box::new(Detached),
     }
   }
 

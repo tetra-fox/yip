@@ -8,14 +8,24 @@
 //! wayland desktop that can screenshare runs pipewire by definition,
 //! and the native stream keeps per-application capture possible later
 
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use pipewire as pw;
+use pw::stream::StreamState;
 use pw::{properties::properties, spa};
 use spa::pod::Pod;
 
 use super::{AudioBackend, AudioChunk, CHANNELS, RATE};
+
+/// how long the stream gets to link to the default sink's monitor and start
+/// streaming. the session manager links it within milliseconds when the
+/// graph works
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// whether the stream reached [`StreamState::Streaming`], or why it never did
+type Ready = Result<(), String>;
 
 struct PipewireBackend {
   stop: pw::channel::Sender<()>,
@@ -26,43 +36,52 @@ impl AudioBackend for PipewireBackend {
   fn stop(&mut self) {
     // send fails when the loop already quit; nothing to signal then
     let _ = self.stop.send(());
-    if let Some(t) = self.thread.take() {
-      let _ = t.join();
+    if let Some(t) = self.thread.take()
+      && t.join().is_err()
+    {
+      tracing::error!("the audio capture thread panicked");
     }
   }
 }
 
-/// connect to the pipewire graph and start capturing into `tx`
+/// connect to the pipewire graph and start capturing into `tx`. returns once
+/// the stream is streaming. the capture thread ends, dropping `tx`, when the
+/// stream fails later
 pub(super) fn start(tx: Sender<AudioChunk>) -> Result<Box<dyn AudioBackend>> {
-  {
-    let (stop_tx, stop_rx) = pw::channel::channel::<()>();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
-    let thread = std::thread::Builder::new()
-      .name("rec-audio".into())
-      .spawn(move || {
-        if let Err(e) = capture_thread(&tx, stop_rx, &ready_tx) {
-          // the ready channel is dead once the loop runs; late
-          // errors can only be logged
-          let _ = ready_tx.send(Err(format!("{e:#}")));
-          tracing::warn!("audio capture ended: {e:#}");
-        }
-      })
-      .context("spawning audio thread")?;
-    match ready_rx.recv() {
-      Ok(Ok(())) => Ok(Box::new(PipewireBackend {
-        stop: stop_tx,
-        thread: Some(thread),
-      })),
-      Ok(Err(e)) => Err(anyhow!("{e}")),
-      Err(_) => Err(anyhow!("audio thread died before connecting")),
-    }
+  let (stop_tx, stop_rx) = pw::channel::channel::<()>();
+  let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Ready>();
+  let thread = std::thread::Builder::new()
+    .name("rec-audio".into())
+    .spawn(move || {
+      if let Err(e) = capture_thread(&tx, stop_rx, ready_tx.clone()) {
+        // fails only when start() already gave up waiting
+        let _ = ready_tx.send(Err(format!("{e:#}")));
+      }
+    })
+    .context("spawning audio thread")?;
+  let mut backend = PipewireBackend {
+    stop: stop_tx,
+    thread: Some(thread),
+  };
+  let ready = match ready_rx.recv_timeout(START_TIMEOUT) {
+    Ok(ready) => ready.map_err(|e| anyhow!("{e}")),
+    Err(RecvTimeoutError::Timeout) => Err(anyhow!(
+      "the desktop audio stream didn't start within {}s (is the session manager running?)",
+      START_TIMEOUT.as_secs()
+    )),
+    Err(RecvTimeoutError::Disconnected) => Err(anyhow!("audio thread died before connecting")),
+  };
+  if let Err(e) = ready {
+    backend.stop();
+    return Err(e);
   }
+  Ok(Box::new(backend))
 }
 
 fn capture_thread(
   tx: &Sender<AudioChunk>,
   stop_rx: pw::channel::Receiver<()>,
-  ready_tx: &Sender<Result<(), String>>,
+  ready_tx: Sender<Ready>,
 ) -> Result<()> {
   pw::init();
   let mainloop = pw::main_loop::MainLoopRc::new(None).context("pipewire main loop")?;
@@ -82,8 +101,33 @@ fn capture_thread(
 
   let sender = tx.clone();
   let _listener = stream
-    .add_local_listener_with_user_data(())
-    .process(move |stream, ()| {
+    .add_local_listener_with_user_data(Some(ready_tx))
+    .state_changed({
+      let mainloop = mainloop.clone();
+      move |_, ready, old, new| {
+        tracing::debug!(?old, ?new, "pipewire audio stream state");
+        let failure = match new {
+          StreamState::Streaming => {
+            if let Some(ready) = ready.take() {
+              // fails only when start() gave up waiting and already queued a stop
+              let _ = ready.send(Ok(()));
+            }
+            return;
+          }
+          StreamState::Error(e) => format!("pipewire audio stream error: {e}"),
+          StreamState::Unconnected => "the pipewire audio stream disconnected".into(),
+          StreamState::Connecting | StreamState::Paused => return,
+        };
+        if let Some(ready) = ready.take() {
+          // fails only when start() gave up waiting and already queued a stop
+          let _ = ready.send(Err(failure));
+        } else {
+          tracing::error!("desktop audio stopped: {failure}");
+        }
+        mainloop.quit();
+      }
+    })
+    .process(move |stream, _| {
       if let Some(mut buffer) = stream.dequeue_buffer() {
         let received = std::time::Instant::now();
         let datas = buffer.datas_mut();
@@ -144,8 +188,6 @@ fn capture_thread(
     move |()| mainloop.quit()
   });
 
-  // connected; unblock spawn(). errors past this point only log
-  let _ = ready_tx.send(Ok(()));
   mainloop.run();
   Ok(())
 }
