@@ -29,11 +29,11 @@ tracing-subscriber.workspace = true
 [target.'cfg(unix)'.dependencies]
 # SIGINT and SIGTERM into the daemon's ordered shutdown
 signal-hook.workspace = true
+# the daemon socket's dir
+dirs.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs.workspace = true
-# the daemon socket's dir
-dirs.workspace = true
 
 # arboard covers the platforms where the OS stores clipboard contents. on
 # linux the clipboard-serve helper speaks wl-clipboard-rs directly
