@@ -1,8 +1,10 @@
-//! recording feeds on KWin without ext-image-copy-capture-v1. KWin's
-//! private `zkde_screencast_unstable_v1` protocol casts an output or a window
-//! into a PipeWire node, and the recorder reads the frames from that node.
-//! KWin 6.8 and later expose the global to any unsandboxed client, and leave
-//! the asking process's own windows out of an output cast
+//! recording feeds over KWin's screencast protocol
+//!
+//! the path on KWin without ext-image-copy-capture-v1. KWin's private
+//! `zkde_screencast_unstable_v1` protocol casts an output or a window into a
+//! PipeWire node, and the recorder reads the frames from that node. KWin 6.8
+//! and later expose the global to any unsandboxed client, and leave the
+//! asking process's own windows out of an output cast
 
 use anyhow::{Context as _, Result, bail};
 use wayland_client::Connection;
