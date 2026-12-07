@@ -51,7 +51,7 @@ fn install_stop_handler() {
   }
 }
 
-/// the monitor under the cursor, for --fullscreen
+/// finds the monitor under the cursor, for --fullscreen
 fn monitor_under_cursor(outputs: &[OutputInfo]) -> Result<OutputInfo> {
   let mut pt = POINT::default();
   // SAFETY: pt is a valid out-param
