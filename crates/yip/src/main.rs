@@ -54,7 +54,7 @@ struct TopCli {
 
 #[derive(Subcommand)]
 enum Command {
-  /// record a region or monitor to an H.265 MP4
+  /// record a region or display to an H.265 MP4
   #[cfg(feature = "rec")]
   Rec(yip_rec::RecCli),
   /// manage the daemon that keeps the capture backend and gpu warm

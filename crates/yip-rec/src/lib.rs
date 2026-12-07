@@ -28,10 +28,7 @@ mod source;
 #[cfg(target_os = "linux")]
 mod ui;
 
-/// encoder for `--encoder`
-///
-/// auto probes nvenc, then software x265, and takes the first that opens and
-/// accepts a probe frame. an explicit choice that fails is an error
+/// encoder selection for `--encoder`
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum EncoderChoice {
   Auto,
@@ -41,13 +38,13 @@ pub enum EncoderChoice {
 
 #[derive(Parser, Debug)]
 pub struct RecCli {
-  /// output file (`-` for stdout, strftime expanded)
+  /// write to this file (`-` for stdout, strftime expanded)
   #[arg(short, long)]
   pub output: PathBuf,
 
-  /// record the active monitor at launch, skipping the picker
+  /// record the active display at launch, skipping the picker
   ///
-  /// on hyprland, the monitor under the cursor. on KDE, the monitor KWin
+  /// on hyprland, the display under the cursor. on KDE, the display KWin
   /// considers active, which is where the pointer last moved or a window
   /// was last activated
   #[arg(long, conflicts_with_all = ["display", "region"])]
@@ -61,7 +58,7 @@ pub struct RecCli {
 
   /// record an explicit region in logical (slurp) coords: "x,y wxh"
   ///
-  /// the region must fit inside a single monitor. pass the flag with
+  /// the region must fit inside a single display. pass the flag with
   /// no value to pick interactively with a logical-coords tooltip
   // clap's grammar for a flag with an optional value is nested Option:
   // None = flag absent, Some(None) = bare `-r` (picker), Some(Some) =
@@ -79,8 +76,8 @@ pub struct RecCli {
   /// record an explicit region in physical pixels: "x,y wxh"
   ///
   /// same space as the screenshot -R: physical max-scale desktop
-  /// coords, one captured pixel per encoded pixel. must fit inside a
-  /// single monitor. pass the flag with no value to pick interactively
+  /// coords, one captured pixel per encoded pixel. the region must fit
+  /// inside a single display. pass the flag with no value to pick interactively
   /// with a physical-pixels tooltip (also the default when no mode
   /// flag is given at all)
   #[allow(clippy::option_option)]
@@ -93,29 +90,30 @@ pub struct RecCli {
     )]
   pub region_physical: Option<Option<Region>>,
 
-  /// frames per second (constant frame rate)
+  /// record at this many frames per second (constant)
   ///
   /// defaults to 60 on linux and to the recorded display's refresh rate on
-  /// windows. output PTS is synthetic
-  /// from the frame index; when the source delivers no new frame for a tick
-  /// the previous frame repeats, which hardware encoders compress to near-zero
-  /// bitrate
+  /// windows. output PTS comes from the frame index. when the source
+  /// delivers no new frame for a tick, the previous frame repeats, which
+  /// hardware encoders compress to near-zero bitrate
   #[arg(long, value_parser = clap::value_parser!(u32).range(1..=240))]
   pub fps: Option<u32>,
 
-  /// which encoder to use
+  /// pick the video encoder
+  ///
+  /// auto tries nvenc, then software x265, and takes the first that opens
+  /// and accepts a probe frame. an explicit choice that fails is an error
   #[arg(long, value_enum, default_value_t = EncoderChoice::Auto)]
   pub encoder: EncoderChoice,
 
-  /// seconds counted down before the first frame is recorded
+  /// count down this many seconds before recording
   #[arg(long, default_value_t = 3)]
   pub countdown: u32,
 
   /// record desktop audio into an AAC track
   ///
-  /// captures the default output's monitor, not the microphone.
-  /// failing to reach the audio graph is an error, never a silently
-  /// silent track
+  /// records the default output device's monitor source. an audio graph
+  /// that can't be reached fails the recording
   #[arg(long)]
   pub audio: bool,
 
@@ -128,12 +126,11 @@ pub struct RecCli {
 
   /// stop after this many seconds of output
   ///
-  /// a scripting convenience; interactive stops (Esc, the stop
-  /// button) come with the recording UI
+  /// Esc or the stop button in the recording UI also stops it
   #[arg(long, value_name = "SECONDS")]
   pub duration: Option<u32>,
 
-  /// verbosity: -v info, -vv debug, -vvv trace (default warn)
+  /// log more (-v info, -vv debug, -vvv trace, default warn)
   #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
   pub verbose: u8,
 }
