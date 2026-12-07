@@ -1,9 +1,9 @@
 //! output and window stills over KWin's `org.kde.KWin.ScreenShot2` D-Bus
-//! interface, the path on KWin, which has no ext-image-copy-capture-v1. KWin
+//! interface, the path on KWin without ext-image-copy-capture-v1. KWin
 //! renders the output or window inside the `CaptureScreen` or `CaptureWindow`
 //! call, replies with the frame layout, then writes the raw pixels into a pipe
 //! passed with the call. Plasma 6.8 and later let any unsandboxed process call
-//! it.
+//! it
 
 use std::collections::HashMap;
 use std::io::{PipeReader, Read};
@@ -129,8 +129,10 @@ impl KwinScreenshot {
   }
 }
 
-/// a session bus connection, once something owns `service` on it. KWin's
-/// services are only there under KWin, so this doubles as KWin detection
+/// a session bus connection, once something owns `service` on it
+///
+/// KWin's services are only there under KWin, so this doubles as KWin
+/// detection
 pub fn session_bus_with(service: &str) -> Result<Connection> {
   zbus::block_on(async {
     let conn = Connection::session()
