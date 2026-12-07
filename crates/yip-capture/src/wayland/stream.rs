@@ -62,6 +62,8 @@ pub struct OutputStream<'a> {
   handles: Option<[DmabufHandle; STREAM_BUFFERS]>,
   /// the in-flight frame proxy and which buffer it captures into
   armed: Option<(ExtImageCopyCaptureFrameV1, usize)>,
+  /// the buffer holding the frame captured at open
+  first_frame: usize,
   pub width: u32,
   pub height: u32,
   /// the driver's modifiers per fourcc, matched against each constraint
@@ -245,6 +247,7 @@ impl WaylandCapturer {
       buffers,
       handles: Some(handles),
       armed: None,
+      first_frame: 0,
       width: layout.width,
       height: layout.height,
       modifier_query,
@@ -360,20 +363,31 @@ impl OutputStream<'_> {
     self.transform().screen_size((self.width, self.height))
   }
 
-  /// capture one frame and drop it, so [`Self::transform`] is the source's
-  /// before the caller sizes the encoder or maps a crop
+  /// capture one frame, so [`Self::transform`] is the source's before the
+  /// caller sizes the encoder or maps a crop. the frame stays in
+  /// [`Self::first_frame`] for the recording to start from
   fn capture_first_frame(&mut self) -> Result<()> {
     let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
     loop {
       self.arm(0)?;
       match self.wait_ready(deadline)? {
-        WaitOutcome::Ready(_) => return Ok(()),
+        WaitOutcome::Ready(i) => {
+          self.first_frame = i;
+          return Ok(());
+        }
         WaitOutcome::Resized => self.handles = Some(self.renegotiate()?),
         WaitOutcome::Deadline => bail!(
           "the compositor sent no frame within {FIRST_FRAME_TIMEOUT:?} of opening the capture"
         ),
       }
     }
+  }
+
+  /// the buffer holding the frame captured at open. ext-image-copy-capture
+  /// only promises a prompt copy for a session's first frame, later ones may
+  /// wait for damage, so a static source has nothing else to start from
+  pub const fn first_frame(&self) -> usize {
+    self.first_frame
   }
 
   /// the import descriptions for the buffer pair, in arm-index order.

@@ -239,13 +239,17 @@ impl<'cap> Video<'cap> {
     match self {
       Self::Wayland(mut stream) => {
         let handles = stream.take_handles();
+        let first = stream.first_frame();
         let mut source = WaylandFrameSource {
           stream,
           handles,
           conv,
           warmed,
+          first_frame: Some(first),
         };
-        source.stream.arm(0)?;
+        // the frame captured at open goes out first. arming the other buffer
+        // now lets damage during startup land before the first wait
+        source.stream.arm(1 - first)?;
         Ok(Box::new(source))
       }
       Self::Pipewire(mut source) => {

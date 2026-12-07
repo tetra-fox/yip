@@ -59,10 +59,20 @@ mod wayland {
     pub handles: [DmabufHandle; STREAM_BUFFERS],
     pub conv: FrameConverter,
     pub warmed: &'cap Prewarmed,
+    /// the buffer holding the frame the stream captured at open, until the
+    /// first `next_frame` hands it out
+    pub first_frame: Option<usize>,
   }
 
   impl FrameSource for WaylandFrameSource<'_> {
     fn next_frame(&mut self, deadline: Instant) -> Result<bool> {
+      // the protocol lets the compositor hold every capture after the
+      // session's first until the source changes, so a static source would
+      // record nothing without the frame taken at open
+      if let Some(i) = self.first_frame.take() {
+        self.conv.convert(self.handles[i].try_clone()?)?;
+        return Ok(true);
+      }
       match self.stream.wait_ready(deadline)? {
         WaitOutcome::Ready(i) => {
           // the ready frame's transform, read before arming the next one
