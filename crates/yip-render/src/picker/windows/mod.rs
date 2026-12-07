@@ -4,7 +4,7 @@
 //! wgpu surface that shows the frozen capture. win32 messages translate into
 //! the backend-neutral [`PickerInput`] for the shared `app`/`render` code. on
 //! a selection the overlays drop and the stitch assets go back for the
-//! pipeline to finish.
+//! pipeline to finish
 //!
 //! per-monitor-v2 dpi awareness is established by the capture backend
 //! (yip-capture's windows backend) earlier in the process, so CreateWindowExW

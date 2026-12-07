@@ -311,7 +311,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
   }
 }
 
-/// create the shm buffer for the advertised params and start the copy
+/// creates the shm buffer for the advertised params and starts the copy
 ///
 /// gives up for the rest of the pick when the copy can never happen,
 /// since a retry on every paint would only keep yip and the compositor busy

@@ -93,7 +93,7 @@ struct Window {
   ///
   /// used to skip no-op Configure / PreferredScale repeats from Hyprland
   last_applied: (u32, u32, u32),
-  /// a presented frame waits on its frame callback
+  /// whether the last presented frame still waits on its frame callback
   ///
   /// the window renders again only after the compositor has painted the
   /// last one, so input faster than the display costs one frame per paint

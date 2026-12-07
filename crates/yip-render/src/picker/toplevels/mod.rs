@@ -19,7 +19,7 @@ mod windows;
 /// one window's footprint in compositor VD (logical) pixels
 #[derive(Clone, Debug)]
 pub(crate) struct WindowRect {
-  /// width and height > 0
+  /// the window's frame rect, width and height > 0
   pub rect: yip_capture::Rect,
   /// Wayland app_id, X11 WM_CLASS or Win32 window class
   ///
