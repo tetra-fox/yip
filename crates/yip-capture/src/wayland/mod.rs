@@ -313,8 +313,7 @@ pub(super) struct Bindings {
 /// Wayland [`crate::Capturer`]. owns the connection, event queue,
 /// protocol handles, and per-output state behind the trait
 pub struct WaylandCapturer {
-  // must outlive the event queue (sctk globals Arc-hold it). not
-  // dispatched against, recording feeds clone it to flush their teardown
+  // not dispatched against. recording feeds clone it to flush their teardown
   conn: Connection,
   pub(super) bindings: Bindings,
   pub(super) state: State,

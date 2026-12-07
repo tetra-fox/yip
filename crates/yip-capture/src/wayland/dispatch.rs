@@ -1,10 +1,8 @@
-//! Wayland `Dispatch` event handlers for [`super::State`]. sctk doesn't ship
-//! dispatch impls for the image-capture / dmabuf / foreign-toplevel /
-//! hyprland-export protocols this backend drives, so they live here. each
-//! handler folds one protocol's events into the matching `State` field
-//! (output layout, capture-session progress, toplevel list, hyprland frame
-//! state); the capture drivers in `shm.rs` / `dmabuf.rs` / `toplevel.rs`
-//! then read those fields between blocking dispatches
+//! Wayland `Dispatch` event handlers for [`super::State`]. each handler
+//! folds one protocol's events into the matching `State` field (output
+//! layout, capture-session progress, toplevel list, hyprland frame state).
+//! the capture drivers in `shm.rs` / `dmabuf.rs` / `toplevel.rs` then read
+//! those fields between blocking dispatches
 
 use wayland_client::{
   Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
@@ -43,8 +41,6 @@ use wayland_protocols_plasma::screencast::v1::client::{
 };
 
 use super::{State, ToplevelEntry, WaylandOutput};
-
-// sctk doesn't ship dispatch impls for these protocols, so they live here
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
   fn event(
