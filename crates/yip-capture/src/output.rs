@@ -280,7 +280,7 @@ impl OutputInfo {
   /// returns the horizontal physical/logical ratio
   ///
   /// `None` without a current mode or a positive logical size
-  pub fn scale(&self) -> Option<f64> {
+  pub(crate) fn scale(&self) -> Option<f64> {
     if self.physical_width == 0
       || self.physical_height == 0
       || self.logical_width <= 0
@@ -293,8 +293,8 @@ impl OutputInfo {
 
   /// like [`OutputCapture::global_scale`], from the outputs' modes
   ///
-  /// works before capture. `None` if any output has no [`Self::scale`]. 1.0
-  /// for an empty slice
+  /// works before capture. `None` if any output lacks a current mode or a
+  /// positive logical size. 1.0 for an empty slice
   pub fn global_scale(infos: &[Self]) -> Option<f64> {
     let mut max: Option<f64> = None;
     for i in infos {
