@@ -75,7 +75,6 @@ use super::render::{
   BackendSurface, OsCursorWarp, PickerMode, PickerState, create_picker_state, reconfigure_surface,
   render_window,
 };
-use crate::NAME;
 use crate::capture::ToplevelInfo;
 
 /// fractional is preferred; `Integer` falls back when
@@ -217,6 +216,7 @@ pub(crate) fn run(
   let (globals, event_queue) =
     registry_queue_init::<AppState>(&conn).context("registry init for picker")?;
   let qh: QueueHandle<AppState> = event_queue.handle();
+  let host = crate::overlay::Host::detect(&globals);
 
   let registry = RegistryState::new(&globals);
   let output = OutputState::new(&globals, &qh);
@@ -315,7 +315,7 @@ pub(crate) fn run(
       &qh,
       surface,
       Layer::Overlay,
-      Some(NAME),
+      Some(host.namespace()),
       Some(&wl_output),
     );
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);

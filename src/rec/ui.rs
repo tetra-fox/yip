@@ -68,9 +68,10 @@ use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
+use crate::overlay::Host;
+
 use super::frames::Crop;
 use super::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
-use crate::NAME;
 
 pub enum UiMode {
   /// ring + control panel around a physical crop of the output
@@ -300,7 +301,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>) -> Result<()> 
     qh,
     surface,
     Layer::Overlay,
-    Some(NAME),
+    Some(state.host.namespace()),
     Some(&wl_output),
   );
   layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -595,6 +596,9 @@ struct UiState {
   /// index into spec.outputs of the surface's current home
   current_output: usize,
   viewporter: Option<WpViewporter>,
+  /// read once from this connection's registry. a re-home creates the
+  /// surface again and asks it again
+  host: Host,
   /// the compositor's introspection impl; `None` means no window
   /// following (the chrome stays where the window was picked)
   desk: Option<Box<dyn crate::compositor::CompositorInfo>>,
@@ -637,6 +641,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let layer_shell =
     LayerShell::bind(&globals, &qh).map_err(|e| anyhow!("zwlr_layer_shell_v1: {e}"))?;
   let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+  let host = Host::detect(&globals);
   let pool = SlotPool::new(4096, &shm).context("shm pool")?;
 
   let is_region = matches!(spec.mode, UiMode::Region { .. } | UiMode::Window { .. });
@@ -674,6 +679,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     last_track_poll: None,
     current_output: spec_primary,
     viewporter: None,
+    host,
     desk,
   };
 

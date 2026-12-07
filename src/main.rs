@@ -89,6 +89,8 @@ mod gpu;
 mod hotkey;
 mod image;
 mod log;
+#[cfg(target_os = "linux")]
+mod overlay;
 mod picker;
 mod pipeline;
 mod plan;
