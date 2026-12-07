@@ -19,7 +19,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{
   ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
-  HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
+  HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_FAILED, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
   ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -37,7 +37,8 @@ use windows::Win32::System::Pipes::{
   PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, WaitNamedPipeW,
 };
 use windows::Win32::System::Threading::{
-  GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+  GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+  PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PWSTR};
 
@@ -300,7 +301,8 @@ pub(crate) fn listen() -> Result<(Claim, Listener)> {
 /// the daemon's hold on the pipe name, matching the unix lock
 ///
 /// the pipe instances the accept thread owns are the hold, and they close
-/// with the process
+/// with the process. so `yip daemon stop` waits on [`DaemonProcess`] to
+/// know the name is free
 pub(crate) struct Claim;
 
 impl Claim {
@@ -308,6 +310,35 @@ impl Claim {
   // takes self to match the unix claim at the shared call site
   #[allow(clippy::unused_self)]
   pub(crate) const fn release(self) {}
+}
+
+/// the process serving a connected pipe, opened to wait for its exit
+///
+/// a process object is signaled only once every handle it held is closed,
+/// its pipe instances among them
+pub(crate) struct DaemonProcess(OwnedHandle);
+
+impl DaemonProcess {
+  /// opens the process serving `stream`
+  ///
+  /// the daemon holds its end of `stream` open, so its pid can't have been
+  /// reused yet
+  pub(crate) fn serving(stream: &Stream) -> io::Result<Self> {
+    let pid = server_pid(stream.raw())?;
+    // SAFETY: plain synchronize access to a pid, owned below
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.map_err(os_error)?;
+    // SAFETY: OpenProcess succeeded, so process is valid and ours alone
+    Ok(Self(unsafe { OwnedHandle::from_raw_handle(process.0) }))
+  }
+
+  /// blocks until the process has exited and closed all its handles
+  pub(crate) fn wait_for_exit(self) -> io::Result<()> {
+    // SAFETY: the handle is a live process handle with synchronize access
+    if unsafe { WaitForSingleObject(raw(&self.0), INFINITE) } == WAIT_FAILED {
+      return Err(io::Error::last_os_error());
+    }
+    Ok(())
+  }
 }
 
 /// returns a human-readable endpoint for log lines
@@ -404,9 +435,7 @@ fn current_user_sid() -> io::Result<String> {
 /// pipe names are global, so another user can create this one before the
 /// daemon starts
 fn check_server_user(pipe: HANDLE) -> io::Result<()> {
-  let mut pid = 0u32;
-  // SAFETY: pipe is a connected client end. pid is a valid out-param
-  unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }.map_err(os_error)?;
+  let pid = server_pid(pipe)?;
   // SAFETY: plain query access to a pid, owned below
   let server =
     unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.map_err(os_error)?;
@@ -422,6 +451,14 @@ fn check_server_user(pipe: HANDLE) -> io::Result<()> {
       "the daemon pipe is served by another user",
     )
   })
+}
+
+/// returns the pid of the process serving a connected client end
+fn server_pid(pipe: HANDLE) -> io::Result<u32> {
+  let mut pid = 0u32;
+  // SAFETY: pipe is a connected client end. pid is a valid out-param
+  unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }.map_err(os_error)?;
+  Ok(pid)
 }
 
 #[cfg(test)]

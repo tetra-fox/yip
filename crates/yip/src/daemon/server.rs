@@ -28,8 +28,8 @@ enum DaemonMsg {
   /// request to stop the daemon
   ///
   /// from `yip daemon stop`, SIGINT or SIGTERM, or a windows console event.
-  /// a stop client's stream rides along, and it gets its ack once the
-  /// daemon has let go of its endpoint
+  /// a stop client's stream rides along, and it gets its ack after the
+  /// daemon's state has dropped
   ///
   /// breaks the main loop so `DaemonApp` and its wgpu state drop in order
   /// before exit
@@ -313,10 +313,11 @@ pub(crate) fn run() -> Result<()> {
   Ok(())
 }
 
-/// gives up the daemon's endpoint, then tells each stop client it stopped
+/// gives up the daemon's claim, then tells each stop client it stopped
 ///
-/// the ack comes last so `yip daemon stop && yip daemon start` finds the
-/// lock and the endpoint free
+/// on unix the claim is the lock and the socket, so the ack coming last lets
+/// `yip daemon stop && yip daemon start` find them free. on windows the pipe
+/// closes with the process, and the stop client waits for its exit
 fn release_then_ack(claim: transport::Claim, stoppers: impl IntoIterator<Item = impl Write>) {
   claim.release();
   let stopped = Response {
@@ -349,7 +350,7 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
     }
   };
   match msg {
-    // `yip daemon stop`: the main loop acks once the daemon is gone, so the
+    // `yip daemon stop`: the main loop acks after its teardown, so the
     // stream goes with the message
     ClientMessage::Shutdown => {
       tracing::debug!("stop requested by a client");

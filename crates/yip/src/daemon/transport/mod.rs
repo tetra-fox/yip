@@ -15,4 +15,4 @@ pub(super) use unix::{Claim, Stream, connect, endpoint_display, listen};
 mod windows;
 
 #[cfg(windows)]
-pub(super) use windows::{Claim, Stream, connect, endpoint_display, listen};
+pub(super) use windows::{Claim, DaemonProcess, Stream, connect, endpoint_display, listen};

@@ -63,15 +63,22 @@ pub(crate) fn status() -> bool {
 
 /// asks a running daemon to shut down (`yip daemon stop`)
 ///
-/// a no-op with a note when nothing is running, so it's safe to call
-/// unconditionally
+/// returns once the endpoint is free for a new daemon. a no-op with a note
+/// when nothing is running, so it's safe to call unconditionally
 pub(crate) fn stop() -> Result<()> {
   let Ok(mut stream) = transport::connect() else {
     eprintln!("{}: no daemon running", yip_capture::NAME);
     return Ok(());
   };
+  // the pipe instances close only with the daemon process, after its ack
+  #[cfg(windows)]
+  let daemon = transport::DaemonProcess::serving(&stream).context("opening the daemon process")?;
   let stdout = std::io::stdout();
   let resp = exchange(&mut stream, &ClientMessage::Shutdown, &mut stdout.lock())?;
+  #[cfg(windows)]
+  daemon
+    .wait_for_exit()
+    .context("waiting for the daemon to exit")?;
   if !resp.stderr.is_empty() {
     // a failed stderr write has no other stream left to report on
     let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
