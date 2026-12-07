@@ -1,6 +1,6 @@
 //! the frame seam between a platform's capture and the recording loop
 //!
-//! the loop pumps capture until a deadline and reads the newest frame as
+//! the loop waits up to a deadline for a frame and reads the newest as
 //! tightly packed rgba. the platform handles everything behind that: dmabuf
 //! streams, gpu conversion, undoing a rotated or mirrored source, crops
 //!
@@ -14,7 +14,7 @@ use std::time::Instant;
 use anyhow::Result;
 
 pub(crate) trait FrameSource {
-  /// waits up to `deadline` for the next frame and converts it
+  /// waits up to `deadline` for the next converted frame
   ///
   /// true once a frame is readable through [`Self::rgba`], false on the
   /// deadline with none. the capture producer calls this in a tight loop, so
