@@ -124,33 +124,21 @@ impl Mutter {
         ("cursor-mode", Variant::from(u32::from(include_cursor))),
         ("is-recording", Variant::from(recording)),
       ]);
-      let path = session
-        .record_monitor(connector, properties)
-        .await
-        .with_context(|| format!("asking mutter to cast {connector}"))?;
-      let stream = StreamProxy::builder(&self.conn)
-        .path(path)
-        .build()
-        .await
-        .context("creating the stream proxy")?;
-      // subscribed before start, which is when mutter sends it
-      let mut added = stream
-        .receive_pipe_wire_stream_added()
-        .await
-        .context("subscribing to the stream's PipeWire node")?;
-      session
-        .start()
-        .await
-        .context("starting the ScreenCast session")?;
-      let signal = std::future::poll_fn(|cx| Pin::new(&mut added).poll_next(cx))
-        .await
-        .context("mutter closed the stream before naming its PipeWire node")?;
-      let node = signal
-        .args()
-        .context("reading the PipeWire node id")?
-        .node_id;
-      tracing::debug!(connector, node, "mutter screencast started");
-      Ok(MutterCast { session, node })
+      match start(&self.conn, &session, connector, properties).await {
+        Ok(node) => {
+          tracing::debug!(connector, node, "mutter screencast started");
+          Ok(MutterCast { session, node })
+        }
+        Err(e) => {
+          // mutter frees a session only when its client leaves the bus, which
+          // the daemon never does. stopped with an await, since the drop's
+          // block_on panics inside this one
+          if let Err(stop) = session.stop().await {
+            tracing::debug!("stopping the failed ScreenCast session: {stop}");
+          }
+          Err(e)
+        }
+      }
     })
   }
 
@@ -173,6 +161,44 @@ impl Mutter {
       })
       .collect()
   }
+}
+
+/// casts `connector` in the session and starts it
+///
+/// returns the PipeWire node mutter names for the cast
+async fn start(
+  conn: &zbus::Connection,
+  session: &SessionProxy<'_>,
+  connector: &str,
+  properties: HashMap<&str, Variant<'_>>,
+) -> Result<u32> {
+  let path = session
+    .record_monitor(connector, properties)
+    .await
+    .with_context(|| format!("asking mutter to cast {connector}"))?;
+  let stream = StreamProxy::builder(conn)
+    .path(path)
+    .build()
+    .await
+    .context("creating the stream proxy")?;
+  // subscribed before start, which is when mutter sends it
+  let mut added = stream
+    .receive_pipe_wire_stream_added()
+    .await
+    .context("subscribing to the stream's PipeWire node")?;
+  session
+    .start()
+    .await
+    .context("starting the ScreenCast session")?;
+  let signal = std::future::poll_fn(|cx| Pin::new(&mut added).poll_next(cx))
+    .await
+    .context("mutter closed the stream before naming its PipeWire node")?;
+  Ok(
+    signal
+      .args()
+      .context("reading the PipeWire node id")?
+      .node_id,
+  )
 }
 
 /// reads one frame from the node and decodes it
