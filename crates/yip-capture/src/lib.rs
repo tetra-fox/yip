@@ -104,8 +104,9 @@ pub struct ToplevelInfo {
 /// each variant carries the keys its own capture and geometry paths need, so
 /// a handle reaches only the protocol it belongs to. an `identifier` is the
 /// window's ext-foreign-toplevel-list identifier, which ext toplevel capture
-/// and recording take. on hyprland and sway it's set only when the picker
-/// paired the window 1-to-1 by `(app_id, title)`
+/// and recording take. on hyprland it's set only when the picker paired the
+/// window 1-to-1 by `(app_id, title)`. sway reports it over ipc, and the
+/// picker pairs a sway view only when sway reports none for it
 #[derive(Clone, Debug)]
 pub enum WindowHandle {
   /// a hyprctl client, by its hex address
