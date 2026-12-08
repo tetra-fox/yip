@@ -1,5 +1,7 @@
 //! which compositor is running, for the paths that treat one differently
 
+use std::fmt;
+
 use wayland_client::globals::GlobalList;
 
 /// the running wayland compositor, as far as yip treats it differently
@@ -32,6 +34,19 @@ impl Compositor {
     });
     tracing::debug!(?compositor, "compositor detected");
     compositor
+  }
+}
+
+impl fmt::Display for Compositor {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(match self {
+      Self::Hyprland => "Hyprland",
+      Self::Kwin => "KWin",
+      Self::Sway => "sway",
+      Self::Cosmic => "COSMIC",
+      Self::Gnome => "GNOME",
+      Self::Other => "the compositor",
+    })
   }
 }
 

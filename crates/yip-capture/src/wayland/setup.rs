@@ -127,7 +127,7 @@ fn bind_output_path(
       return Ok(OutputPath::Mutter(mutter));
     }
     Compositor::Hyprland | Compositor::Sway | Compositor::Cosmic | Compositor::Other => bail!(
-      "{compositor:?} exposes no ext-image-copy-capture-v1 \
+      "{compositor} exposes no ext-image-copy-capture-v1 \
        (ext_output_image_capture_source_manager_v1 + ext_image_copy_capture_manager_v1)"
     ),
   }
