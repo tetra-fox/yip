@@ -262,6 +262,53 @@ pub(super) fn decode_to_rgba(
   })
 }
 
+/// decodes the on-screen rect `region` of a whole-output shm buffer to RGBA
+///
+/// `region` is `(x, y, w, h)` in on-screen pixels and must lie on screen.
+/// only the buffer rows and columns under it are read, so a small region of
+/// a large output stays cheap
+pub fn decode_region(
+  data: &[u8],
+  buffer_size: (u32, u32),
+  stride: u32,
+  format: wl_shm::Format,
+  transform: BufferTransform,
+  (x, y, w, h): (u32, u32, u32, u32),
+) -> Result<Vec<u8>> {
+  let Some(bytes_per_pixel) = bytes_per_pixel(format) else {
+    bail!("unsupported shm format: {format:?}");
+  };
+  let (sw, sh) = transform.screen_size(buffer_size);
+  if w == 0 || h == 0 || x + w > sw || y + h > sh {
+    bail!("region {x},{y} {w}x{h} is not on the {sw}x{sh} screen");
+  }
+  // a transform maps a rect to a rect, so the corners bound the buffer rect
+  let corners = [
+    (x, y),
+    (x + w - 1, y),
+    (x, y + h - 1),
+    (x + w - 1, y + h - 1),
+  ]
+  .map(|(cx, cy)| transform.buffer_pixel(cx, cy, buffer_size));
+  let bx = corners.iter().map(|c| c.0).min().expect("four corners");
+  let by = corners.iter().map(|c| c.1).min().expect("four corners");
+  let bw = corners.iter().map(|c| c.0).max().expect("four corners") - bx + 1;
+  let bh = corners.iter().map(|c| c.1).max().expect("four corners") - by + 1;
+  let offset = by as usize * stride as usize + (bx * bytes_per_pixel) as usize;
+  let rows = decode_rows(&data[offset..], bw, bh, stride, format, false)?;
+  if transform == BufferTransform::Normal {
+    return Ok(rows);
+  }
+  let rows_px = rows.as_chunks::<4>().0;
+  let mut rgba = vec![0u8; (w * h * 4) as usize];
+  for (i, d) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    let (px, py) = (x + i as u32 % w, y + i as u32 / w);
+    let (qx, qy) = transform.buffer_pixel(px, py, buffer_size);
+    *d = rows_px[((qy - by) * bw + (qx - bx)) as usize];
+  }
+  Ok(rgba)
+}
+
 /// whether [`decode_rows`] reads this format
 pub const fn decodes(format: wl_shm::Format) -> bool {
   layout(format).is_some()
@@ -289,7 +336,7 @@ impl Layout {
 }
 
 /// `None` for formats [`decode_rows`] can't read
-pub(super) fn bytes_per_pixel(format: wl_shm::Format) -> Option<u32> {
+pub fn bytes_per_pixel(format: wl_shm::Format) -> Option<u32> {
   layout(format).map(Layout::bytes_per_pixel)
 }
 
@@ -412,6 +459,37 @@ mod tests {
     .unwrap()
     .rgba;
     assert_eq!(rgba, [0x30, 0x20, 0x10, 0xff]);
+  }
+
+  #[test]
+  fn region_decode_matches_whole_decode() {
+    // a 3x2 buffer whose pixels are tagged by index, under every transform
+    let px: Vec<[u8; 4]> = (0..6).map(|i| [i, i, i, 0xff]).collect();
+    let data = px.concat();
+    for transform in [
+      BufferTransform::Normal,
+      BufferTransform::Rotate90,
+      BufferTransform::Flipped270,
+    ] {
+      let whole = decode_to_rgba(&data, 3, 2, 12, wl_shm::Format::Abgr8888, transform).unwrap();
+      let region = (1, 0, whole.width - 1, 2);
+      let got = decode_region(
+        &data,
+        (3, 2),
+        12,
+        wl_shm::Format::Abgr8888,
+        transform,
+        region,
+      )
+      .unwrap();
+      let want: Vec<u8> = (0..2)
+        .flat_map(|y| {
+          let row = (y * whole.width + 1) as usize * 4;
+          whole.rgba[row..row + (whole.width as usize - 1) * 4].to_vec()
+        })
+        .collect();
+      assert_eq!(got, want, "{transform:?}");
+    }
   }
 
   #[test]

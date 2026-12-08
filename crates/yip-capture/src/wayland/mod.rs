@@ -305,21 +305,23 @@ impl SessionState {
   pub(super) fn buffer_transform(&self) -> BufferTransform {
     self
       .transform
-      .map_or(BufferTransform::Normal, buffer_transform)
+      .map_or(BufferTransform::Normal, BufferTransform::from)
   }
 }
 
 /// the backend-neutral form of a wayland transform
-pub(super) const fn buffer_transform(t: wl_output::Transform) -> BufferTransform {
-  match t {
-    wl_output::Transform::_90 => BufferTransform::Rotate90,
-    wl_output::Transform::_180 => BufferTransform::Rotate180,
-    wl_output::Transform::_270 => BufferTransform::Rotate270,
-    wl_output::Transform::Flipped => BufferTransform::Flipped,
-    wl_output::Transform::Flipped90 => BufferTransform::Flipped90,
-    wl_output::Transform::Flipped180 => BufferTransform::Flipped180,
-    wl_output::Transform::Flipped270 => BufferTransform::Flipped270,
-    _ => BufferTransform::Normal,
+impl From<wl_output::Transform> for BufferTransform {
+  fn from(t: wl_output::Transform) -> Self {
+    match t {
+      wl_output::Transform::_90 => Self::Rotate90,
+      wl_output::Transform::_180 => Self::Rotate180,
+      wl_output::Transform::_270 => Self::Rotate270,
+      wl_output::Transform::Flipped => Self::Flipped,
+      wl_output::Transform::Flipped90 => Self::Flipped90,
+      wl_output::Transform::Flipped180 => Self::Flipped180,
+      wl_output::Transform::Flipped270 => Self::Flipped270,
+      _ => Self::Normal,
+    }
   }
 }
 
@@ -364,7 +366,7 @@ fn on_screen_mode(modes: &[Mode], transform: wl_output::Transform) -> (u32, u32)
     .iter()
     .find(|m| m.current)
     .map_or((0, 0), |m| m.dimensions);
-  buffer_transform(transform).screen_size((w.max(0) as u32, h.max(0) as u32))
+  BufferTransform::from(transform).screen_size((w.max(0) as u32, h.max(0) as u32))
 }
 
 /// owned handles to the compositor globals

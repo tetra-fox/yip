@@ -52,7 +52,7 @@ pub mod stream {
 /// shm row decoding, shared with the picker's magnifier
 #[cfg(target_os = "linux")]
 pub mod shm {
-  pub use crate::wayland::shm::{decode_rows, decodes};
+  pub use crate::wayland::shm::{bytes_per_pixel, decode_region, decode_rows, decodes};
 }
 
 /// KWin D-Bus helpers: the session bus connection
