@@ -107,10 +107,13 @@ impl Bindings {
         bail!("compositor advertised zero-sized buffer for session {id}");
       }
       let format = pick_format(&s.formats)
-        .context("compositor offered no supported shm format (need ARGB/XRGB/ABGR/XBGR 8888)")?;
+        .context("compositor offered no supported shm format (need an 8888 or 888 RGB format)")?;
       let width = s.width;
       let height = s.height;
-      let stride = width * 4;
+      let stride = width
+        * layout(format)
+          .expect("pick_format returns only decodable formats")
+          .bytes_per_pixel();
       let size = (stride as usize) * (height as usize);
       tracing::debug!(session = id, width, height, ?format, "shm buffer picked");
 
@@ -198,10 +201,13 @@ struct PerShmCapture {
   frame: ExtImageCopyCaptureFrameV1,
 }
 
+/// the 8888 formats first since every path shares them, then the 24bpp ones
+/// some drivers (NVIDIA on wlroots) offer alone
 fn pick_format(offered: &[wl_shm::Format]) -> Option<wl_shm::Format> {
   FOURCC_PREFERENCE
     .into_iter()
     .map(shm_format)
+    .chain([wl_shm::Format::Bgr888, wl_shm::Format::Rgb888])
     .find(|p| offered.contains(p))
 }
 
@@ -258,18 +264,42 @@ pub(super) fn decode_to_rgba(
 
 /// whether [`decode_rows`] reads this format
 pub const fn decodes(format: wl_shm::Format) -> bool {
-  blue_first(format).is_some()
+  layout(format).is_some()
 }
 
-/// whether the format's in-memory byte order starts with blue
+/// a format's in-memory byte order
 ///
 /// wl_shm formats are little-endian, so the in-memory order reverses the
-/// format name (Argb8888 -> B, G, R, A). `None` for formats
-/// [`decode_rows`] can't read
-const fn blue_first(format: wl_shm::Format) -> Option<bool> {
+/// format name (Argb8888 -> B, G, R, A)
+#[derive(Clone, Copy)]
+enum Layout {
+  Bgrx,
+  Rgbx,
+  Bgr,
+  Rgb,
+}
+
+impl Layout {
+  const fn bytes_per_pixel(self) -> u32 {
+    match self {
+      Self::Bgrx | Self::Rgbx => 4,
+      Self::Bgr | Self::Rgb => 3,
+    }
+  }
+}
+
+/// `None` for formats [`decode_rows`] can't read
+pub(super) fn bytes_per_pixel(format: wl_shm::Format) -> Option<u32> {
+  layout(format).map(Layout::bytes_per_pixel)
+}
+
+/// `None` for formats [`decode_rows`] can't read
+const fn layout(format: wl_shm::Format) -> Option<Layout> {
   match format {
-    wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => Some(true),
-    wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => Some(false),
+    wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => Some(Layout::Bgrx),
+    wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => Some(Layout::Rgbx),
+    wl_shm::Format::Rgb888 => Some(Layout::Bgr),
+    wl_shm::Format::Bgr888 => Some(Layout::Rgb),
     _ => None,
   }
 }
@@ -288,48 +318,38 @@ pub fn decode_rows(
   format: wl_shm::Format,
   y_invert: bool,
 ) -> Result<Vec<u8>> {
-  let w = width as usize;
-  let h = height as usize;
-  let row_bytes = w * 4;
-  let stride = stride as usize;
-  let mut rgba = vec![0u8; h * row_bytes];
-
-  let src_row_of = |y: usize| -> usize {
-    let sy = if y_invert { h - 1 - y } else { y };
-    sy * stride
-  };
-
-  let Some(blue_first) = blue_first(format) else {
+  let Some(layout) = layout(format) else {
     bail!("unsupported shm format: {format:?}");
   };
-  if blue_first {
-    for y in 0..h {
-      let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
-      let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-      for (s, d) in src
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(dst.as_chunks_mut::<4>().0)
-      {
-        d[0] = s[2];
-        d[1] = s[1];
-        d[2] = s[0];
-        d[3] = 0xff;
-      }
-    }
-  } else {
-    // memory order is already R, G, B, A. copy whole rows, then force alpha
-    for y in 0..h {
-      let src = &data[src_row_of(y)..src_row_of(y) + row_bytes];
-      let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-      dst.copy_from_slice(src);
-      for px in dst.as_chunks_mut::<4>().0 {
-        px[3] = 0xff;
-      }
+  let w = width as usize;
+  let h = height as usize;
+  let stride = stride as usize;
+  let src_bytes = w * layout.bytes_per_pixel() as usize;
+  let mut rgba = vec![0u8; h * w * 4];
+  for (y, dst) in rgba.chunks_exact_mut(w * 4).enumerate() {
+    let sy = if y_invert { h - 1 - y } else { y };
+    let src = &data[sy * stride..][..src_bytes];
+    match layout {
+      Layout::Bgrx => swizzle::<4>(src, dst, [2, 1, 0]),
+      Layout::Rgbx => swizzle::<4>(src, dst, [0, 1, 2]),
+      Layout::Bgr => swizzle::<3>(src, dst, [2, 1, 0]),
+      Layout::Rgb => swizzle::<3>(src, dst, [0, 1, 2]),
     }
   }
   Ok(rgba)
+}
+
+/// writes one row of `N`-byte pixels as opaque RGBA, reading R, G, B from
+/// the byte positions in `rgb`
+fn swizzle<const N: usize>(src: &[u8], dst: &mut [u8], rgb: [usize; 3]) {
+  for (s, d) in src
+    .as_chunks::<N>()
+    .0
+    .iter()
+    .zip(dst.as_chunks_mut::<4>().0)
+  {
+    *d = [s[rgb[0]], s[rgb[1]], s[rgb[2]], 0xff];
+  }
 }
 
 #[cfg(test)]
@@ -392,5 +412,18 @@ mod tests {
     .unwrap()
     .rgba;
     assert_eq!(rgba, [0x30, 0x20, 0x10, 0xff]);
+  }
+
+  #[test]
+  fn decode_24bpp() {
+    // two pixels, R, G, B = (0x30, 0x20, 0x10) and (0x60, 0x50, 0x40), and
+    // 2 bytes of row padding
+    let want = [0x30, 0x20, 0x10, 0xff, 0x60, 0x50, 0x40, 0xff];
+    let rgb888 = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0, 0];
+    let rgba = decode_rows(&rgb888, 2, 1, 8, wl_shm::Format::Rgb888, false).unwrap();
+    assert_eq!(rgba, want);
+    let bgr888 = [0x30, 0x20, 0x10, 0x60, 0x50, 0x40, 0, 0];
+    let rgba = decode_rows(&bgr888, 2, 1, 8, wl_shm::Format::Bgr888, false).unwrap();
+    assert_eq!(rgba, want);
   }
 }

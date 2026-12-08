@@ -195,7 +195,10 @@ impl WaylandCapturer {
         let format = s.format.ok_or_else(|| {
           anyhow::anyhow!("compositor advertised no wl_shm format for hyprland toplevel export")
         })?;
-        let size = shm_pool_size(s.width, s.height, s.stride)?;
+        let bytes_per_pixel = shm::bytes_per_pixel(format).with_context(|| {
+          format!("hyprland toplevel export offered {format:?}, which yip can't decode")
+        })?;
+        let size = shm_pool_size(s.width, s.height, s.stride, bytes_per_pixel)?;
         tracing::debug!(
           width = s.width,
           height = s.height,
@@ -256,13 +259,13 @@ impl WaylandCapturer {
 /// the compositor announces the layout, and it's checked before anything is
 /// sized from it. decode reads `width * 4` bytes from each stride-spaced
 /// row, and `wl_shm.create_pool` takes an i32
-fn shm_pool_size(width: u32, height: u32, stride: u32) -> Result<usize> {
+fn shm_pool_size(width: u32, height: u32, stride: u32, bytes_per_pixel: u32) -> Result<usize> {
   if width == 0 || height == 0 {
     anyhow::bail!("compositor advertised a {width}x{height} buffer for hyprland export");
   }
-  if u64::from(stride) < u64::from(width) * 4 {
+  if u64::from(stride) < u64::from(width) * u64::from(bytes_per_pixel) {
     anyhow::bail!(
-      "compositor advertised stride {stride} for hyprland export, too short for {width} pixels of 4 bytes"
+      "compositor advertised stride {stride} for hyprland export, too short for {width} pixels of {bytes_per_pixel} bytes"
     );
   }
   let size = i32::try_from(u64::from(stride) * u64::from(height)).with_context(|| {
@@ -289,16 +292,18 @@ mod tests {
 
   #[test]
   fn shm_pool_size_rejects_layouts_decode_cant_read() {
-    assert!(shm_pool_size(100, 10, 4).is_err());
-    assert!(shm_pool_size(0, 10, 400).is_err());
-    assert!(shm_pool_size(100, 0, 400).is_err());
+    assert!(shm_pool_size(100, 10, 4, 4).is_err());
+    assert!(shm_pool_size(100, 10, 299, 3).is_err());
+    assert!(shm_pool_size(0, 10, 400, 4).is_err());
+    assert!(shm_pool_size(100, 0, 400, 4).is_err());
     // fits u64 but not the i32 create_pool takes
-    assert!(shm_pool_size(1 << 20, 1 << 12, 4 << 20).is_err());
+    assert!(shm_pool_size(1 << 20, 1 << 12, 4 << 20, 4).is_err());
   }
 
   #[test]
   fn shm_pool_size_accepts_padded_rows() {
-    assert_eq!(shm_pool_size(100, 10, 400).unwrap(), 4000);
-    assert_eq!(shm_pool_size(100, 10, 512).unwrap(), 5120);
+    assert_eq!(shm_pool_size(100, 10, 400, 4).unwrap(), 4000);
+    assert_eq!(shm_pool_size(100, 10, 512, 4).unwrap(), 5120);
+    assert_eq!(shm_pool_size(100, 10, 300, 3).unwrap(), 3000);
   }
 }
