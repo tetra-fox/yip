@@ -74,17 +74,14 @@ impl OverlayShell {
     }
   }
 
-  /// creates an overlay covering `output`, unmapped until its first commit
-  ///
-  /// `keyboard` applies to a layer surface. a toplevel takes the keyboard
-  /// whenever the compositor activates it
+  /// creates an overlay covering `output`, which the caller commits to get its
+  /// first configure
   pub(crate) fn create<D>(
     &self,
     qh: &QueueHandle<D>,
     surface: WlSurface,
     output: &WlOutput,
     compositor: Compositor,
-    keyboard: KeyboardInteractivity,
   ) -> OverlaySurface
   where
     D: Dispatch<ZwlrLayerSurfaceV1, LayerSurfaceData>
@@ -105,9 +102,10 @@ impl OverlayShell {
         );
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(keyboard);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         OverlaySurface::Layer(layer)
       }
+      // a toplevel takes the keyboard whenever the compositor activates it
       Self::Xdg(shell) => {
         let window = shell.create_window(surface, WindowDecorations::None, qh);
         window.set_title(yip_capture::NAME);

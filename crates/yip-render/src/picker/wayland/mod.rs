@@ -22,7 +22,6 @@ use smithay_client_toolkit::{
   reexports::calloop::{EventLoop, LoopHandle, LoopSignal},
   registry::RegistryState,
   seat::{SeatState, pointer::ThemedPointer},
-  shell::wlr_layer::KeyboardInteractivity,
   shm::Shm,
 };
 use wayland_backend::client::ObjectId;
@@ -317,13 +316,7 @@ pub(crate) fn run(
       .ok_or_else(|| anyhow!("no wl_output named {cap_name:?} for capture {i} (hot-unplugged?)"))?;
 
     let surface = state.compositor.create_surface(&qh);
-    let overlay = state.shell.create(
-      &qh,
-      surface,
-      &wl_output,
-      host,
-      KeyboardInteractivity::Exclusive,
-    );
+    let overlay = state.shell.create(&qh, surface, &wl_output, host);
 
     let scaling = if let (Some(vp), Some(fsm)) = (&state.viewporter, &state.fractional_mgr) {
       let fractional = fsm.get_fractional_scale(overlay.wl_surface(), &qh, i);
