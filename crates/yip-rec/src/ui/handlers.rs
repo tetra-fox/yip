@@ -136,7 +136,7 @@ impl KeyboardHandler for UiState {
     _: &WlSurface,
     _: u32,
   ) {
-    if self.host == Compositor::Kwin {
+    if self.spec.compositor == Compositor::Kwin {
       self.set_keyboard_interactivity(KeyboardInteractivity::None);
     }
   }
@@ -214,7 +214,7 @@ impl PointerHandler for UiState {
         PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
           // presses only land on the panel. on KWin the chrome starts
           // accepting focus here, and KWin focuses it when that commits
-          if self.host == Compositor::Kwin {
+          if self.spec.compositor == Compositor::Kwin {
             self.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
           }
           let Some(geom) = self.geom.as_ref() else {

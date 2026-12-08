@@ -219,7 +219,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize)
     qh,
     surface,
     Layer::Overlay,
-    Some(yip_render::overlay::namespace(state.host)),
+    Some(yip_render::overlay::namespace(state.spec.compositor)),
     Some(&wl_output),
   );
   layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -229,7 +229,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize)
   // top or overlay surface that accepts focus as soon as it maps, so there
   // the chrome accepts focus only from a panel click until the keyboard
   // leaves
-  layer.set_keyboard_interactivity(if is_region && state.host != Compositor::Kwin {
+  layer.set_keyboard_interactivity(if is_region && state.spec.compositor != Compositor::Kwin {
     KeyboardInteractivity::OnDemand
   } else {
     KeyboardInteractivity::None
@@ -439,8 +439,6 @@ struct UiState {
   /// crossing
   failed_home: Option<usize>,
   viewporter: Option<WpViewporter>,
-  /// read once from this connection's registry and reused by every re-home
-  host: Compositor,
   /// the compositor's introspection, `None` when the chrome can't follow
   ///
   /// without it the chrome stays where the window was picked
@@ -543,15 +541,14 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let layer_shell = LayerShell::bind(&globals, &qh)
     .context("binding zwlr_layer_shell_v1, which the recording ui needs. stop with Ctrl-C")?;
   let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
-  let host = spec.compositor;
   let pool = SlotPool::new(4096, &shm).context("creating the shm pool")?;
 
   // only window mode asks, and detecting can cost a D-Bus round trip
   let desk = matches!(spec.mode, UiMode::Window { .. })
-    .then(|| crate::compositor::detect(host))
+    .then(|| crate::compositor::detect(spec.compositor))
     .flatten();
   tracing::debug!(
-    ?host,
+    compositor = ?spec.compositor,
     viewporter = viewporter.is_some(),
     follows_window = desk.is_some(),
     "chrome connected"
@@ -585,7 +582,6 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
     current_output,
     failed_home: None,
     viewporter: None,
-    host,
     desk,
   };
 
