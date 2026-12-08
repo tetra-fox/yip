@@ -1,13 +1,17 @@
-//! compositor introspection that no wayland protocol covers
+//! compositor introspection that the portable wayland protocols don't cover
 //!
 //! which output the user is on and where a window is. compositors that
-//! expose an ipc for these get an impl, and callers treat `None` or an `Err`
-//! as "this compositor doesn't say", degrading to their documented fallbacks
-//! (--fullscreen errors toward -d, the recording chrome stays where the
-//! window was picked)
+//! answer these through their own interface get an impl, and callers treat
+//! `None` or an `Err` as "this compositor doesn't say", degrading to their
+//! documented fallbacks (--fullscreen errors toward -d, the recording chrome
+//! stays where the window was picked)
 //!
-//! implemented for hyprland and sway, over their ipc sockets, KWin, over
-//! D-Bus, and COSMIC, over its toplevel-info protocol. the windows port answers both from win32 in its own backend instead
+//! - hyprland: its ipc socket
+//! - sway: its ipc socket
+//! - KWin: D-Bus
+//! - COSMIC: its toplevel-info wayland protocol
+//!
+//! the windows port answers both questions from win32 in its own backend
 
 use anyhow::{Context, Result, bail};
 
@@ -31,8 +35,8 @@ pub(crate) trait CompositorInfo {
 
 /// returns the running compositor's introspection impl
 ///
-/// `None` when it has no known ipc for these questions, or its ipc is
-/// unreachable
+/// `None` when it has no known source for these questions, or its source
+/// is unreachable
 pub(crate) fn detect(compositor: Compositor) -> Option<Box<dyn CompositorInfo>> {
   let info: Result<Box<dyn CompositorInfo>> = match compositor {
     Compositor::Hyprland => HyprlandSource::from_env()
