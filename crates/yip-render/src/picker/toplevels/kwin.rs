@@ -143,7 +143,7 @@ trait Activities {
 /// in the format KWin uses in `activity_entered`
 fn current_activity() -> Result<String> {
   const SERVICE: &str = "org.kde.ActivityManager";
-  let conn = yip_capture::kwin::session_bus_with(SERVICE)?;
+  let conn = yip_capture::dbus::session_bus_with(SERVICE)?;
   zbus::block_on(async {
     ActivitiesProxy::new(&conn, SERVICE)
       .await?

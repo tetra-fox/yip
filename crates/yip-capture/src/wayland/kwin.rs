@@ -12,13 +12,12 @@ use std::os::fd::AsFd;
 
 use anyhow::{Context, Result, anyhow, bail};
 use wayland_client::protocol::wl_shm;
-use zbus::fdo::DBusProxy;
-use zbus::names::BusName;
-use zbus::{Connection, Fd, Variant};
+use zbus::{Fd, Variant};
 
 use crate::Picture;
 use crate::{BufferTransform, OutputInfo};
 
+use super::dbus::session_bus_with;
 use super::shm;
 
 const SERVICE: &str = "org.kde.KWin.ScreenShot2";
@@ -152,28 +151,6 @@ fn call_with_pipe(
   drop(write);
   let frame = RawFrame::from_reply(&reply.map_err(call_error)?)?;
   Ok((frame, read))
-}
-
-/// connects to the session bus if something owns `service` on it
-///
-/// KWin's services are only there under KWin, so this doubles as KWin
-/// detection
-pub fn session_bus_with(service: &str) -> Result<Connection> {
-  zbus::block_on(async {
-    let conn = Connection::session()
-      .await
-      .context("connecting to the D-Bus session bus")?;
-    let name =
-      BusName::try_from(service).with_context(|| format!("parsing bus name {service:?}"))?;
-    let owned = async { DBusProxy::new(&conn).await?.name_has_owner(name).await }
-      .await
-      .with_context(|| format!("asking the session bus who owns {service}"))?;
-    if !owned {
-      bail!("nothing owns {service} on the session bus");
-    }
-    tracing::debug!(service, "session bus service found");
-    Ok(conn)
-  })
 }
 
 /// wraps a D-Bus error, hinting at older Plasma's allowlist

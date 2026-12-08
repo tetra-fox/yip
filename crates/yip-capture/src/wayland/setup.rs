@@ -23,6 +23,7 @@ use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_e
 use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1;
 
 use super::kwin::KwinScreenshot;
+use super::mutter::Mutter;
 use super::{Bindings, ExtCapture, OutputPath, State};
 use crate::Compositor;
 
@@ -90,8 +91,8 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
 
 /// picks the output capture path the compositor supports
 ///
-/// ext-image-copy-capture when the compositor has it, else KWin's D-Bus
-/// screenshot interface. the bus is only touched when ext is missing
+/// ext-image-copy-capture when the compositor has it, else KWin's or
+/// mutter's D-Bus interfaces. the bus is only touched when ext is missing
 fn bind_output_path(
   globals: &GlobalList,
   qh: &QueueHandle<State>,
@@ -117,11 +118,18 @@ fn bind_output_path(
       toplevel_source_mgr,
     }));
   }
-  if compositor != Compositor::Kwin {
-    bail!(
+  match compositor {
+    Compositor::Kwin => {}
+    Compositor::Gnome => {
+      let mutter =
+        Mutter::connect().context("GNOME without mutter's ScreenCast D-Bus interface")?;
+      tracing::info!("no ext-image-copy-capture-v1, capturing over mutter ScreenCast");
+      return Ok(OutputPath::Mutter(mutter));
+    }
+    Compositor::Hyprland | Compositor::Sway | Compositor::Cosmic | Compositor::Other => bail!(
       "{compositor:?} exposes no ext-image-copy-capture-v1 \
        (ext_output_image_capture_source_manager_v1 + ext_image_copy_capture_manager_v1)"
-    );
+    ),
   }
   let stills = KwinScreenshot::connect().context(
     "KWin exposes neither ext-image-copy-capture-v1 nor its ScreenShot2 D-Bus interface",

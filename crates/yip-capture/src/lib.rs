@@ -8,7 +8,8 @@
 //! - the [`Capturer`] trait and the types below
 //! - the recording [`stream`] surface
 //! - the [`shm`] row decoding
-//! - the [`kwin`] D-Bus session
+//! - the [`dbus`] session bus connection
+//! - the [`pipewire`] frame reader
 
 use anyhow::Result;
 
@@ -42,7 +43,6 @@ pub mod stream {
   #[cfg(target_os = "linux")]
   pub use crate::wayland::{
     WaylandCapturer,
-    screencast::Screencast,
     stream::{Feed, OutputStream, STREAM_BUFFERS, WaitOutcome},
   };
   #[cfg(target_os = "windows")]
@@ -55,10 +55,20 @@ pub mod shm {
   pub use crate::wayland::shm::{bytes_per_pixel, decode_region, decode_rows, decodes};
 }
 
-/// KWin D-Bus helpers: the session bus connection
+/// the session bus connection the compositors' D-Bus interfaces share
 #[cfg(target_os = "linux")]
-pub mod kwin {
-  pub use crate::wayland::kwin::session_bus_with;
+pub mod dbus {
+  pub use crate::wayland::dbus::session_bus_with;
+}
+
+/// reading video frames from a PipeWire node, and the stop handshake every
+/// thread running a PipeWire loop uses
+#[cfg(target_os = "linux")]
+pub mod pipewire {
+  pub use crate::wayland::pipewire::{
+    Frame, FrameSink, Negotiated, Offer, PipewireNode, PipewireStream, StreamEvent,
+  };
+  pub use crate::wayland::pw_thread::stop as stop_thread;
 }
 
 /// the program's name, for anything named after it at runtime

@@ -3186,6 +3186,7 @@ dependencies = [
  "drm-fourcc",
  "gbm",
  "libc",
+ "pipewire",
  "postcard-schema",
  "rayon",
  "serde",

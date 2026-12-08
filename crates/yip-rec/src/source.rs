@@ -5,8 +5,8 @@
 //! streams, gpu conversion, undoing a rotated or mirrored source, crops
 //!
 //! on linux, two impls: the wayland one (ext-image-copy-capture stream and
-//! wgpu convert) and a PipeWire node's dmabuf frames, which is how KWin
-//! records (`source/pipewire.rs`). the windows impl (desktop duplication and
+//! wgpu convert) and a PipeWire node's dmabuf frames, which is how KWin and
+//! GNOME record (`source/pipewire.rs`). the windows impl (desktop duplication and
 //! d3d readback) sits at the bottom of this file
 
 use std::time::Instant;

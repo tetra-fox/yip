@@ -10,7 +10,7 @@ use pipewire as pw;
 /// outliving the caller. `pw::channel` sends succeed whether or not the loop
 /// still runs, so a failed send means the signal never arrived. joining then
 /// would block forever, so the thread is left running and logged
-pub(crate) fn stop<T>(commands: &pw::channel::Sender<T>, stop: T, thread: JoinHandle<()>) {
+pub fn stop<T>(commands: &pw::channel::Sender<T>, stop: T, thread: JoinHandle<()>) {
   // owned, since join consumes the handle the name borrows from
   let name = thread.thread().name().map(str::to_owned);
   if commands.send(stop).is_err() {

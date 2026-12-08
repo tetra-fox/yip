@@ -215,7 +215,7 @@ fn pick_format(offered: &[wl_shm::Format]) -> Option<wl_shm::Format> {
 ///
 /// wl_shm reserves 0 and 1 for argb8888 and xrgb8888, every other code is
 /// the fourcc itself
-fn shm_format(fourcc: u32) -> wl_shm::Format {
+pub(super) fn shm_format(fourcc: u32) -> wl_shm::Format {
   let code = match DrmFourcc::try_from(fourcc) {
     Ok(DrmFourcc::Argb8888) => 0,
     Ok(DrmFourcc::Xrgb8888) => 1,

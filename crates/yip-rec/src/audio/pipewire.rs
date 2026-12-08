@@ -36,7 +36,7 @@ struct PipewireBackend {
 impl AudioBackend for PipewireBackend {
   fn stop(&mut self) {
     if let Some(thread) = self.thread.take() {
-      crate::pw_thread::stop(&self.stop, (), thread);
+      yip_capture::pipewire::stop_thread(&self.stop, (), thread);
     }
   }
 }

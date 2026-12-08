@@ -13,8 +13,11 @@
 //!   serving both output and window sessions
 //! - `kwin.rs`: output and window stills over KWin's ScreenShot2 D-Bus
 //!   interface, for KWin without ext-image-copy-capture
+//! - `mutter.rs`: output stills and casts over mutter's ScreenCast D-Bus
+//!   interface, for GNOME
 //! - `stream.rs` / `screencast.rs`: recording feeds, an ext-image-copy-capture
-//!   session or a PipeWire node from KWin's screencast protocol
+//!   session or a PipeWire node from KWin's screencast protocol or mutter
+//! - `pipewire.rs`: reading frames from a PipeWire node
 
 use std::collections::HashMap;
 
@@ -46,10 +49,14 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLi
 use wayland_protocols_hyprland::toplevel_export::v1::client::hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1;
 use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1;
 
+pub(crate) mod dbus;
 mod dispatch;
 mod dmabuf;
 mod hyprland;
-pub(crate) mod kwin;
+mod kwin;
+pub(crate) mod mutter;
+pub(crate) mod pipewire;
+pub(crate) mod pw_thread;
 pub(crate) mod screencast;
 mod setup;
 pub(crate) mod shm;
@@ -101,6 +108,8 @@ pub(super) enum OutputPath {
     stills: kwin::KwinScreenshot,
     screencast: Option<ZkdeScreencastUnstableV1>,
   },
+  /// GNOME: stills and recording through mutter's ScreenCast casts
+  Mutter(mutter::Mutter),
 }
 
 /// the ext-image-capture-source + ext-image-copy-capture globals
@@ -479,6 +488,12 @@ impl crate::Capturer for WaylandCapturer {
       (OutputPath::Kwin { stills, .. }, _) => {
         tracing::debug!("capturing outputs over KWin ScreenShot2");
         let frames = stills.capture_outputs(outputs, include_cursor)?;
+        Ok(shm_frames_to_captures(outputs, frames))
+      }
+      // mutter's still frames arrive in memory, so a gpu request uploads them
+      (OutputPath::Mutter(mutter), _) => {
+        tracing::debug!("capturing outputs over mutter ScreenCast");
+        let frames = mutter.capture_outputs(outputs, include_cursor)?;
         Ok(shm_frames_to_captures(outputs, frames))
       }
       (OutputPath::Ext(ext), OutputDelivery::Cpu) => {

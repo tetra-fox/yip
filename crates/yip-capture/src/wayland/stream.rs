@@ -32,7 +32,8 @@ use crate::dmabuf::{Allocator, DmabufHandle, pick_dmabuf_format};
 use super::dmabuf::allocate_wl_buffer;
 use crate::{BufferTransform, ModifierQuery, OutputInfo, WindowHandle};
 
-use super::screencast::{Cast, Screencast};
+use super::pipewire::PipewireNode;
+use super::screencast::Cast;
 use super::{
   ExtCapture, OutputPath, SessionState, State, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts,
 };
@@ -97,15 +98,16 @@ pub enum WaitOutcome {
 pub enum Feed<'a> {
   /// an ext-image-copy-capture session pumped through this connection
   Ext(OutputStream<'a>),
-  /// KWin's cast into a PipeWire node, which the recorder reads directly
-  Pipewire(Screencast),
+  /// a compositor's cast into a PipeWire node, which the recorder reads
+  /// directly
+  Pipewire(PipewireNode),
 }
 
 impl WaylandCapturer {
   /// opens a recording feed on `output`
   ///
-  /// the one place that picks the ext session or KWin's screencast for an
-  /// output
+  /// the one place that picks the ext session or a compositor's cast for
+  /// an output
   pub fn open_output_feed<'a>(
     &'a mut self,
     output: &OutputInfo,
@@ -124,7 +126,15 @@ impl WaylandCapturer {
       OutputPath::Kwin { .. } => {
         tracing::debug!(output = ?output.name, "recording output over KWin screencast");
         Ok(Feed::Pipewire(
-          self.open_screencast(Cast::Output(output), include_cursor)?,
+          self
+            .open_screencast(Cast::Output(output), include_cursor)?
+            .into(),
+        ))
+      }
+      OutputPath::Mutter(mutter) => {
+        tracing::debug!(output = ?output.name, "recording output over mutter ScreenCast");
+        Ok(Feed::Pipewire(
+          mutter.cast(output, include_cursor, true)?.into(),
         ))
       }
     }
@@ -147,7 +157,9 @@ impl WaylandCapturer {
     if let WindowHandle::Kwin { uuid } = handle {
       tracing::debug!(uuid, "recording window over KWin screencast");
       return Ok(Feed::Pipewire(
-        self.open_screencast(Cast::Window(uuid), include_cursor)?,
+        self
+          .open_screencast(Cast::Window(uuid), include_cursor)?
+          .into(),
       ));
     }
     let identifier = handle.ext_identifier().context(

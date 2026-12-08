@@ -185,9 +185,9 @@ impl<'cap> Video<'cap> {
         tracing::debug!("video through an ext-image-copy-capture stream");
         Self::Wayland(stream)
       }
-      Feed::Pipewire(cast) => {
-        tracing::debug!(node = cast.node, "video through a KWin screencast node");
-        Self::Pipewire(PipewireFrameSource::connect(cast, warmed, fps)?)
+      Feed::Pipewire(node) => {
+        tracing::debug!(node = node.id, "video through a PipeWire node");
+        Self::Pipewire(PipewireFrameSource::connect(node, warmed, fps)?)
       }
     })
   }

@@ -144,7 +144,7 @@ struct Kwin {
 
 impl Kwin {
   fn connect() -> Result<Self> {
-    let conn = yip_capture::kwin::session_bus_with(KWIN_SERVICE)?;
+    let conn = yip_capture::dbus::session_bus_with(KWIN_SERVICE)?;
     let proxy =
       zbus::block_on(KwinDbusProxy::new(&conn, KWIN_SERVICE)).context("creating the KWin proxy")?;
     Ok(Self { proxy })
