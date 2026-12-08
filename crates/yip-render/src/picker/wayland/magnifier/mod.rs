@@ -258,5 +258,5 @@ fn pool(state: &mut AppState, size: usize) -> Option<&mut SlotPool> {
       }
     }
   }
-  state.mag.as_mut()?.pool.as_mut()
+  mag.pool.as_mut()
 }
