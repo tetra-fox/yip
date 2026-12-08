@@ -270,7 +270,10 @@ mod tests {
   fn merge_identifiers_keeps_an_identifier_the_capturer_lists() {
     // same app_id and title on the toplevel side, so no pass could pair
     // them again
-    let rects = vec![sway("foot", "vim", "foot-1"), sway("foot", "htop", "foot-2")];
+    let rects = vec![
+      sway("foot", "vim", "foot-1"),
+      sway("foot", "htop", "foot-2"),
+    ];
     let tops = vec![top("foot", "foot", "foot-1"), top("foot", "foot", "foot-2")];
     let out = merge_identifiers(rects, tops);
     assert_eq!(identifier(&out[0]), Some("foot-1"));

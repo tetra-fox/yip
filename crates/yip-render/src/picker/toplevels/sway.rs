@@ -75,15 +75,7 @@ fn content_rect(n: &Node) -> yip_capture::Rect {
 impl WindowSource for SwaySource {
   fn list(mut self: Box<Self>) -> Result<Vec<WindowRect>> {
     let tree = self.conn.get_tree().context("swaymsg get_tree")?;
-    let mut views = Vec::new();
-    collect_views(tree, &mut views);
-    let total = views.len();
-    views
-      .retain(|n| n.visible == Some(true) && n.window_rect.width > 0 && n.window_rect.height > 0);
-    // a fullscreen view covers its workspace, so it goes above the rest.
-    // the sort is stable, keeping the focus order within each group
-    views.sort_by_key(|n| n.fullscreen_mode.unwrap_or(0) == 0);
-    tracing::debug!(total, visible = views.len(), "sway windows");
+    let views = stacked_views(tree);
     Ok(
       views
         .into_iter()
@@ -105,22 +97,66 @@ impl WindowSource for SwaySource {
   }
 }
 
-/// moves the views under `node` into `out`, topmost first
+/// the visible views in `tree`, topmost first
+fn stacked_views(tree: Node) -> Vec<Node> {
+  let global_fullscreen = tree.iter().any(|n| n.fullscreen_mode == Some(2));
+  let mut views = Vec::new();
+  collect_views(tree, Layer::Tiled, global_fullscreen, &mut views);
+  let total = views.len();
+  views.retain(|(_, n)| {
+    n.visible == Some(true) && n.window_rect.width > 0 && n.window_rect.height > 0
+  });
+  // stable, so each layer keeps the focus order
+  views.sort_by_key(|&(layer, _)| layer);
+  tracing::debug!(total, visible = views.len(), "sway windows");
+  views.into_iter().map(|(_, n)| n).collect()
+}
+
+/// the layers sway draws views in, topmost first
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Layer {
+  /// floating on a workspace that shows a fullscreen view. the only such
+  /// views left visible are its dialogs, which sway draws above it
+  OverFullscreen,
+  Fullscreen,
+  Floating,
+  Tiled,
+}
+
+/// moves the views under `node` into `out` with their layer, in focus order
 ///
-/// floating children sit above tiled ones, and siblings go in sway's focus
-/// order, most recent first. sway has no stacking order over IPC, so focus
-/// stands in for it as on hyprland
-fn collect_views(mut node: Node, out: &mut Vec<Node>) {
+/// siblings go in sway's focus order, most recent first. sway has no
+/// stacking order over IPC, so focus stands in for it as on hyprland.
+/// `over_fullscreen` is set under a workspace showing a fullscreen view
+fn collect_views(
+  mut node: Node,
+  layer: Layer,
+  over_fullscreen: bool,
+  out: &mut Vec<(Layer, Node)>,
+) {
+  let layer = if node.fullscreen_mode.unwrap_or(0) == 0 {
+    layer
+  } else {
+    Layer::Fullscreen
+  };
   let is_view = matches!(node.node_type, NodeType::Con | NodeType::FloatingCon)
     && node.nodes.is_empty()
     && node.floating_nodes.is_empty();
   if is_view {
-    out.push(node);
+    out.push((layer, node));
     return;
   }
-  for mut children in [
-    std::mem::take(&mut node.floating_nodes),
-    std::mem::take(&mut node.nodes),
+  let over_fullscreen = over_fullscreen
+    || (node.node_type == NodeType::Workspace
+      && node.iter().any(|n| n.fullscreen_mode.unwrap_or(0) != 0));
+  let floating = if over_fullscreen {
+    Layer::OverFullscreen
+  } else {
+    Layer::Floating
+  };
+  for (mut children, layer) in [
+    (std::mem::take(&mut node.floating_nodes), floating),
+    (std::mem::take(&mut node.nodes), layer),
   ] {
     children.sort_by_key(|c| {
       node
@@ -130,7 +166,61 @@ fn collect_views(mut node: Node, out: &mut Vec<Node>) {
         .unwrap_or(usize::MAX)
     });
     for child in children {
-      collect_views(child, out);
+      collect_views(child, layer, over_fullscreen, out);
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// a node whose focus order is its tiled children, then its floating ones
+  fn node(id: i64, kind: &str, fullscreen: u8, nodes: Vec<Node>, floating: Vec<Node>) -> Node {
+    let rect = serde_json::json!({ "x": 0, "y": 0, "width": 100, "height": 100 });
+    let focus: Vec<i64> = nodes.iter().chain(&floating).map(|n| n.id).collect();
+    let view = nodes.is_empty() && floating.is_empty();
+    serde_json::from_value(serde_json::json!({
+      "id": id,
+      "type": kind,
+      "border": "none",
+      "current_border_width": 0,
+      "layout": "splith",
+      "orientation": "none",
+      "rect": rect,
+      "window_rect": rect,
+      "deco_rect": rect,
+      "geometry": rect,
+      "urgent": false,
+      "focused": false,
+      "focus": focus,
+      "nodes": nodes,
+      "floating_nodes": floating,
+      "sticky": false,
+      "marks": [],
+      "fullscreen_mode": fullscreen,
+      "visible": view.then_some(true),
+    }))
+    .expect("a valid sway node")
+  }
+
+  fn ids(views: &[Node]) -> Vec<i64> {
+    views.iter().map(|n| n.id).collect()
+  }
+
+  #[test]
+  fn dialogs_stack_over_their_fullscreen_view() {
+    // the fullscreen browser has focus over its file dialog, and a floating
+    // view on another output reaches onto this one
+    let browser = node(10, "con", 1, vec![], vec![]);
+    let dialog = node(11, "floating_con", 0, vec![], vec![]);
+    let ws1 = node(2, "workspace", 0, vec![browser], vec![dialog]);
+    let other = node(21, "floating_con", 0, vec![], vec![]);
+    let tiled = node(22, "con", 0, vec![], vec![]);
+    let ws2 = node(3, "workspace", 0, vec![tiled], vec![other]);
+    let out1 = node(4, "output", 0, vec![ws1], vec![]);
+    let out2 = node(5, "output", 0, vec![ws2], vec![]);
+    let root = node(1, "root", 0, vec![out1, out2], vec![]);
+    assert_eq!(ids(&stacked_views(root)), [11, 10, 21, 22]);
   }
 }
