@@ -77,19 +77,13 @@ fn read_payload<R: std::io::Read>(reader: &mut R) -> Result<Picture> {
 }
 
 /// spawns the clipboard-serve helper and waits until it serves
-///
-/// pipes `picture` to the detached `yip clipboard-serve` helper, then
-/// blocks until the helper's readiness byte says the clipboard selection
-/// is being served. reporting success any earlier would lie: the helper
-/// PNG-encodes before it can take the selection, and for big captures
-/// that gap is long enough for the user to paste stale content
 #[cfg(target_os = "linux")]
 fn spawn_server(picture: &Picture) -> Result<()> {
   use std::process::{Command, Stdio};
   // /proc/self/exe execs this process's own image even after a rebuild or
   // reinstall replaced the file at its path, which a long-lived daemon
   // outlives. current_exe would name the new file, or a deleted one
-  let mut child = Command::new("/proc/self/exe")
+  let child = Command::new("/proc/self/exe")
     .arg("clipboard-serve")
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -104,6 +98,41 @@ fn spawn_server(picture: &Picture) -> Result<()> {
     height = picture.height,
     "clipboard-serve helper spawned",
   );
+  hand_off(child, picture)
+}
+
+/// pipes `picture` to the helper and waits until it serves
+///
+/// returns once the helper's readiness byte says the clipboard selection is
+/// being served. reporting success any earlier would lie: the helper
+/// PNG-encodes before it can take the selection, and for big captures that
+/// gap is long enough for the user to paste stale content
+#[cfg(target_os = "linux")]
+fn hand_off(mut child: std::process::Child, picture: &Picture) -> Result<()> {
+  if let Err(e) = handshake(&mut child, picture) {
+    // reaped here, since the daemon lives on and keeps every unreaped helper
+    // as a zombie. wait closes stdin first, so a helper still reading its
+    // payload exits
+    if let Err(wait) = child.wait() {
+      tracing::debug!("reaping the failed clipboard-serve helper: {wait}");
+    }
+    return Err(e);
+  }
+  tracing::debug!("clipboard-serve helper took the clipboard");
+  // reap from a parked thread. the one-shot exits before the helper and
+  // init adopts it, but the daemon lives on, and an unreaped helper
+  // would sit as a zombie in its process table after every copy
+  std::thread::spawn(move || {
+    // exit status intentionally unobserved: once the helper serves the
+    // clipboard there is no channel left to report its failures on
+    let _ = child.wait();
+  });
+  Ok(())
+}
+
+/// writes the payload and reads the helper's tag
+#[cfg(target_os = "linux")]
+fn handshake(child: &mut std::process::Child, picture: &Picture) -> Result<()> {
   let mut stdin = child.stdin.take().expect("stdin was piped");
   write_payload(&mut stdin, picture).context("handing image to clipboard-serve")?;
   drop(stdin);
@@ -121,15 +150,6 @@ fn spawn_server(picture: &Picture) -> Result<()> {
       .context("reading why clipboard-serve failed")?;
     anyhow::bail!("{reason}");
   }
-  tracing::debug!("clipboard-serve helper took the clipboard");
-  // reap from a parked thread. the one-shot exits before the helper and
-  // init adopts it, but the daemon lives on, and an unreaped helper
-  // would sit as a zombie in its process table after every copy
-  std::thread::spawn(move || {
-    // exit status intentionally unobserved: once the helper serves the
-    // clipboard there is no channel left to report its failures on
-    let _ = child.wait();
-  });
   Ok(())
 }
 
@@ -216,5 +236,31 @@ mod tests {
     let out = super::read_payload(&mut std::io::Cursor::new(buf)).unwrap();
     assert_eq!((out.width, out.height), (pic.width, pic.height));
     assert_eq!(out.rgba, pic.rgba);
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn failed_handoff_reaps_the_helper() {
+    use std::process::{Command, Stdio};
+    // stands in for a helper that can't take the selection: the daemon
+    // would keep it as a zombie for its whole life
+    let child = Command::new("/bin/sh")
+      .args([
+        "-c",
+        "cat >/dev/null; printf -- '-no data-control protocol'",
+      ])
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .spawn()
+      .unwrap();
+    let pid = child.id();
+    let pic = super::Picture {
+      rgba: vec![0; 4],
+      width: 1,
+      height: 1,
+    };
+    let err = super::hand_off(child, &pic).unwrap_err();
+    assert_eq!(err.to_string(), "no data-control protocol");
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
   }
 }
