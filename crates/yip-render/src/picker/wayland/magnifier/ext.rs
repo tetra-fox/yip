@@ -56,8 +56,8 @@ struct Session {
   front: Option<Front>,
   in_flight: Option<InFlight>,
   /// when the last capture failed, which holds off the next one a poll
-  /// interval so a failing compositor doesn't spin us. new constraints
-  /// lift it
+  /// interval so a failing compositor doesn't keep yip busy. new
+  /// constraints lift it
   failed_at: Option<Instant>,
   /// the region and front generation last decoded, which a repeat request
   /// skips
