@@ -76,10 +76,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 /// starts the timer that keeps the magnifier tracking changing content
 ///
-/// frame callbacks give paint-speed updates only when the compositor fires
-/// them for the picker's surface, and small damage elsewhere on the output
-/// may fire none. unchanged captures are skipped by a byte compare, so an idle
-/// poll costs one small region copy
+/// - screencopy: catches paints that fire no frame callback. frame callbacks
+///   give paint-speed updates only when the compositor fires them for the
+///   picker's surface, and small damage elsewhere on the output may fire
+///   none. unchanged captures are skipped by a byte compare, so an idle poll
+///   costs one small region copy
+/// - ext: retries after a failed capture's hold or a failed buffer
+///   allocation. the capture in flight follows content changes by itself
 pub(super) fn start_poll_timer(handle: &LoopHandle<'static, AppState>) -> Result<()> {
   handle
     .insert_source(Timer::from_duration(POLL_INTERVAL), |_, (), state| {
