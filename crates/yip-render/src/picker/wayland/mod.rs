@@ -195,7 +195,7 @@ pub(crate) fn run(
     .map_err(registry_error)
     .context("registry init for picker")?;
   let qh: QueueHandle<AppState> = event_queue.handle();
-  let host = Compositor::detect(&globals);
+  let host = Compositor::detect(&conn, &globals);
   // enumerate toplevels on a worker thread so it overlaps the picker's
   // globals bind and configure roundtrips. joined just before
   // create_picker_state consumes it. the capturer-side snapshot moves into

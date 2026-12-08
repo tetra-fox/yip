@@ -21,6 +21,7 @@ bytemuck.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu.workspace = true
 libc.workspace = true
+rustix.workspace = true
 wayland-client.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-protocols.workspace = true

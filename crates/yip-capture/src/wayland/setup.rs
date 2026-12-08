@@ -55,7 +55,7 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
   // lets a window be captured by its ext identifier, which hyprland stills
   // fall back to and every ext window recording needs
   let toplevel_list_bound = state.advertises::<ExtForeignToplevelListV1>();
-  let compositor = Compositor::detect(&globals);
+  let compositor = Compositor::detect(conn, &globals);
   let output_path = bind_output_path(&globals, &qh, compositor, toplevel_list_bound)?;
   // Hyprland-only, preferred when present (address-based capture has no
   // metadata-matching ambiguity). other compositors use the ext path

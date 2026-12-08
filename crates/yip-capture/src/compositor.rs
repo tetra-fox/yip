@@ -1,7 +1,10 @@
 //! which compositor is running, for the paths that treat one differently
 
 use std::fmt;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 
+use wayland_client::Connection;
 use wayland_client::globals::GlobalList;
 
 /// the running wayland compositor, as far as yip treats it differently
@@ -16,17 +19,18 @@ pub enum Compositor {
 }
 
 impl Compositor {
-  /// detects the compositor from the globals it advertises
+  /// detects the compositor serving `conn` from the globals it advertises
   ///
   /// globals first, since environment variables leak into a nested
   /// compositor's clients. sway has no global of its own, so its socket
-  /// variable decides only once no global matched
-  pub fn detect(globals: &GlobalList) -> Self {
+  /// variable decides only once no global matched, and only when the sway
+  /// behind it also serves `conn`
+  pub fn detect(conn: &Connection, globals: &GlobalList) -> Self {
     let found = globals
       .contents()
       .with_list(|list| from_globals(list.iter().map(|g| g.interface.as_str())));
     let compositor = found.unwrap_or_else(|| {
-      if std::env::var_os("SWAYSOCK").is_some() {
+      if sway_serves(conn) {
         Self::Sway
       } else {
         Self::Other
@@ -67,6 +71,34 @@ fn from_globals<'a>(interfaces: impl IntoIterator<Item = &'a str>) -> Option<Com
   // mutter advertises gtk-shell to every client and declines layer-shell.
   // wayfire ships both
   (gtk_shell && !layer_shell).then_some(Compositor::Gnome)
+}
+
+/// whether the process behind `SWAYSOCK` is the one serving `conn`
+///
+/// a compositor nested in sway inherits the variable, so it alone doesn't
+/// say which compositor this connection talks to
+fn sway_serves(conn: &Connection) -> bool {
+  let Some(path) = std::env::var_os("SWAYSOCK") else {
+    return false;
+  };
+  let sway = match UnixStream::connect(&path) {
+    Ok(sway) => sway,
+    Err(e) => {
+      tracing::debug!(?path, "SWAYSOCK is set but doesn't connect: {e}");
+      return false;
+    }
+  };
+  let peer = |fd| rustix::net::sockopt::socket_peercred(fd).map(|cred| cred.pid);
+  match (peer(sway.as_fd()), peer(conn.backend().poll_fd())) {
+    (Ok(sway), Ok(wayland)) => {
+      tracing::debug!(?sway, ?wayland, "SWAYSOCK and wayland server pids");
+      sway == wayland
+    }
+    (Err(e), _) | (_, Err(e)) => {
+      tracing::debug!("no peer pid to match SWAYSOCK against: {e}");
+      false
+    }
+  }
 }
 
 #[cfg(test)]
