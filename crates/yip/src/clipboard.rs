@@ -107,12 +107,20 @@ fn spawn_server(picture: &Picture) -> Result<()> {
   let mut stdin = child.stdin.take().expect("stdin was piped");
   write_payload(&mut stdin, picture).context("handing image to clipboard-serve")?;
   drop(stdin);
-  // EOF instead of the byte means the helper died before taking the
+  // anything but the serving tag means the helper failed before taking the
   // selection (no data-control protocol, encode failure). surface that
   // instead of printing a summary that claims the copy happened
-  let mut ready = [0u8; 1];
-  std::io::Read::read_exact(child.stdout.as_mut().expect("stdout was piped"), &mut ready)
+  let stdout = child.stdout.as_mut().expect("stdout was piped");
+  let mut tag = [0u8; 1];
+  std::io::Read::read_exact(stdout, &mut tag)
     .context("clipboard-serve helper exited before taking the clipboard")?;
+  if tag != SERVING {
+    // the helper exits after its reason, so the read ends
+    let mut reason = String::new();
+    std::io::Read::read_to_string(stdout, &mut reason)
+      .context("reading why clipboard-serve failed")?;
+    anyhow::bail!("{reason}");
+  }
   tracing::debug!("clipboard-serve helper took the clipboard");
   // reap from a parked thread. the one-shot exits before the helper and
   // init adopts it, but the daemon lives on, and an unreaped helper
@@ -125,6 +133,15 @@ fn spawn_server(picture: &Picture) -> Result<()> {
   Ok(())
 }
 
+/// the helper's first stdout byte once it serves the selection
+///
+/// [`FAILED`] followed by the error chain says why it won't. its stderr goes
+/// nowhere, so stdout is the only way back to the launching process
+#[cfg(target_os = "linux")]
+const SERVING: [u8; 1] = *b"+";
+#[cfg(target_os = "linux")]
+const FAILED: [u8; 1] = *b"-";
+
 /// runs the hidden `yip clipboard-serve` subcommand
 ///
 /// reads the payload from stdin, PNG-encodes it, takes the clipboard
@@ -135,12 +152,35 @@ fn spawn_server(picture: &Picture) -> Result<()> {
 pub(crate) fn serve() -> Result<()> {
   use std::io::Write;
 
-  use wl_clipboard_rs::copy::{MimeType, Options, Source};
   // detach from the launching session so signals aimed at that
   // terminal's jobs can't kill the clipboard later
   // SAFETY: setsid takes no arguments and touches no memory. a freshly
   // spawned child is never a process-group leader, so it can't fail
   unsafe { libc::setsid() };
+  let mut stdout = std::io::stdout();
+  let prepared = match prepare_serve() {
+    Ok(prepared) => prepared,
+    Err(e) => {
+      stdout.write_all(&FAILED)?;
+      write!(stdout, "{e:#}")?;
+      stdout.flush()?;
+      return Err(e);
+    }
+  };
+  // the selection request is queued and serve()'s first dispatch sends
+  // it. signaling before that leaves the same short gap wl-copy's fork
+  // does, after the encode is already done
+  stdout.write_all(&SERVING)?;
+  stdout.flush()?;
+  prepared.serve().context("serving the clipboard")?;
+  Ok(())
+}
+
+/// reads and encodes the payload, and readies the selection
+#[cfg(target_os = "linux")]
+fn prepare_serve() -> Result<wl_clipboard_rs::copy::PreparedCopy> {
+  use wl_clipboard_rs::copy::{MimeType, Options, Source};
+
   let picture = read_payload(&mut std::io::stdin().lock())?;
   // encode here rather than letting a clipboard crate do it: the parent
   // blocks on the readiness byte, so encode time is the -c latency the
@@ -151,20 +191,12 @@ pub(crate) fn serve() -> Result<()> {
   drop(picture);
   let mut opts = Options::new();
   opts.foreground(true);
-  let prepared = opts
+  opts
     .prepare_copy(
       Source::Bytes(png.into_boxed_slice()),
       MimeType::Specific(String::from("image/png")),
     )
-    .context("preparing the clipboard copy")?;
-  // the selection request is queued and serve()'s first dispatch sends
-  // it. signaling before that leaves the same short gap wl-copy's fork
-  // does, after the encode is already done
-  let mut stdout = std::io::stdout();
-  stdout.write_all(b"r")?;
-  stdout.flush()?;
-  prepared.serve().context("serving the clipboard")?;
-  Ok(())
+    .context("preparing the clipboard copy")
 }
 
 #[cfg(test)]
