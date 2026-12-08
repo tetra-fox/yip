@@ -15,8 +15,9 @@
 //! dmabuf fails negotiation instead of falling back to memory
 //!
 //! dmabuf streams ask for explicit sync when a render node can wait on
-//! timeline syncobjs: each frame then waits on its acquire point and signals
-//! its release point once the sink has read it. a producer that answers with
+//! timeline syncobjs: the frame the sink reads waits on its acquire point,
+//! and every buffer handed back has its release point signaled, read or
+//! skipped. a producer that answers with
 //! plain dmabufs gets the implicit fence wait in [`wait_for_writes`]. mutter
 //! on NVIDIA hands out dmabufs only with explicit sync, since that driver
 //! attaches no implicit fences
@@ -31,7 +32,7 @@
 //! sink built for the new size
 
 use std::cell::RefCell;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -190,6 +191,24 @@ struct Shared {
 }
 
 impl Shared {
+  /// releases a frame that goes back to the producer unread
+  ///
+  /// explicit sync producers reuse a buffer only past its release point.
+  /// it needs no acquire wait: the release point counts as reached only once
+  /// the producer's earlier points have
+  fn release_unread(&self, buffer: &mut pw::buffer::Buffer<'_>) -> Result<()> {
+    let Some(timeline) = timeline(buffer)? else {
+      return Ok(());
+    };
+    let sync = self
+      .sync
+      .as_ref()
+      .context("the producer sent syncobjs, which yip didn't ask for")?;
+    // SAFETY: the fd belongs to `buffer`, still dequeued while borrowed here
+    let release = unsafe { BorrowedFd::borrow_raw(timeline.release) };
+    sync.release(release, timeline.release_point)
+  }
+
   fn report(&self, event: StreamEvent) {
     // fails only when the reader is gone, and it stopped listening on
     // purpose then
@@ -677,10 +696,12 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
       .is_some_and(|d| d.chunk().flags().contains(ChunkFlags::CORRUPTED))
     {
       tracing::trace!("skipping a corrupted video chunk");
+      shared.borrow().release_unread(&mut buffer)?;
       continue;
     }
-    // replacing drops the older buffer, which queues it back
-    newest = Some(buffer);
+    if let Some(mut older) = newest.replace(buffer) {
+      shared.borrow().release_unread(&mut older)?;
+    }
   }
   let Some(mut buffer) = newest else {
     return Ok(());
@@ -689,38 +710,25 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
   let s = &mut *shared.borrow_mut();
   let Some((sink, _)) = s.sink.as_mut() else {
     tracing::debug!("dropping a frame from before the stream started");
-    return Ok(());
+    return s.release_unread(&mut buffer);
   };
-  let format = s.format.expect("buffers flow only after a format");
-  // copied out, since the datas borrow the buffer mutably
-  let points = buffer
-    .find_meta::<MetaSyncTimeline>()
-    .map(|t| (t.acquire_point(), t.release_point()));
-  let (data, timeline) = match buffer.datas_mut() {
-    [data] => (data, None),
-    [data, acquire, release]
-      if acquire.type_().as_raw() == spa::sys::SPA_DATA_SyncObj
-        && release.type_().as_raw() == spa::sys::SPA_DATA_SyncObj =>
-    {
-      let (acquire_point, release_point) =
-        points.context("the producer sent syncobjs without timeline points")?;
+  let timeline = timeline(&mut buffer)?;
+  let sync = match timeline {
+    Some(timeline) => {
       let sync = s
         .sync
         .as_ref()
         .context("the producer sent syncobjs, which yip didn't ask for")?;
-      // SAFETY: both fds belong to the dequeued buffer, which stays dequeued
+      // SAFETY: the fd belongs to the dequeued buffer, which stays dequeued
       // until `buffer` drops at the end of this function
-      let (acquire, release) = unsafe {
-        (
-          BorrowedFd::borrow_raw(acquire.fd()),
-          BorrowedFd::borrow_raw(release.fd()),
-        )
-      };
-      sync.wait(acquire, acquire_point)?;
-      (data, Some((sync, release, release_point)))
+      let acquire = unsafe { BorrowedFd::borrow_raw(timeline.acquire) };
+      sync.wait(acquire, timeline.acquire_point)?;
+      Some((sync, timeline))
     }
-    _ => bail!("the producer sent a multi-plane frame: yip reads single-plane frames"),
+    None => None,
   };
+  let format = s.format.expect("buffers flow only after a format");
+  let data = &mut buffer.datas_mut()[0];
   let chunk = data.chunk();
   let stride = u32::try_from(chunk.stride())
     .with_context(|| format!("frame stride {} is negative", chunk.stride()))?;
@@ -730,7 +738,7 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
       // SAFETY: the fd belongs to the dequeued buffer, which stays dequeued
       // until `buffer` drops at the end of this function
       let fd = unsafe { BorrowedFd::borrow_raw(data.fd()) };
-      if timeline.is_none() {
+      if sync.is_none() {
         wait_for_writes(fd)?;
       }
       Frame::Dmabuf(DmabufHandle {
@@ -761,15 +769,54 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
     (other, _) => bail!("the producer sent a {other:?} frame, which yip didn't ask for"),
   };
   let notify = sink(frame);
-  // signaled whatever the sink made of the frame, since the producer won't
+  // released whatever the sink made of the frame, since the producer won't
   // reuse the buffer before it
-  if let Some((sync, release, point)) = timeline {
-    sync.signal(release, point)?;
+  if let Some((sync, timeline)) = sync {
+    // SAFETY: the fd belongs to the dequeued buffer, which stays dequeued
+    // until `buffer` drops at the end of this function
+    let release = unsafe { BorrowedFd::borrow_raw(timeline.release) };
+    sync.release(release, timeline.release_point)?;
   }
   if notify? {
     s.report(StreamEvent::Frame);
   }
   Ok(())
+}
+
+/// the syncobjs and points of a frame sent with explicit sync
+///
+/// the fds stay the buffer's, valid while it is dequeued
+#[derive(Clone, Copy)]
+struct Timeline {
+  acquire: RawFd,
+  release: RawFd,
+  acquire_point: u64,
+  release_point: u64,
+}
+
+/// reads the buffer's explicit sync, `None` for a plain single-plane frame
+fn timeline(buffer: &mut pw::buffer::Buffer<'_>) -> Result<Option<Timeline>> {
+  // copied out, since the datas borrow the buffer mutably
+  let points = buffer
+    .find_meta::<MetaSyncTimeline>()
+    .map(|t| (t.acquire_point(), t.release_point()));
+  match buffer.datas_mut() {
+    [_] => Ok(None),
+    [_, acquire, release]
+      if acquire.type_().as_raw() == spa::sys::SPA_DATA_SyncObj
+        && release.type_().as_raw() == spa::sys::SPA_DATA_SyncObj =>
+    {
+      let (acquire_point, release_point) =
+        points.context("the producer sent syncobjs without timeline points")?;
+      Ok(Some(Timeline {
+        acquire: acquire.fd(),
+        release: release.fd(),
+        acquire_point,
+        release_point,
+      }))
+    }
+    _ => bail!("the producer sent a multi-plane frame: yip reads single-plane frames"),
+  }
 }
 
 /// a DRM render node that can wait on and signal timeline syncobjs
@@ -851,15 +898,29 @@ impl SyncDevice {
   }
 
   /// tells the producer the frame's buffer is free again
-  fn signal(&self, syncobj: BorrowedFd<'_>, point: u64) -> Result<()> {
+  fn release(&self, syncobj: BorrowedFd<'_>, point: u64) -> Result<()> {
     let handle = self
       .fd_to_syncobj(syncobj, false)
       .context("importing the frame's release syncobj")?;
-    let signaled = self
-      .syncobj_timeline_signal(&[handle], &[point])
-      .context("signaling the frame's release point");
+    let released = self.release_handle(handle, point);
     self.destroy(handle);
-    signaled
+    released
+  }
+
+  fn release_handle(&self, handle: drm::control::syncobj::Handle, point: u64) -> Result<()> {
+    // producers advance the timeline only on frames they rendered, so a
+    // corrupted chunk's point may be reached already. signaling it again
+    // would add a point out of order
+    let mut reached = [0];
+    self
+      .syncobj_timeline_query(&[handle], &mut reached, false)
+      .context("querying the frame's release point")?;
+    if reached[0] >= point {
+      return Ok(());
+    }
+    self
+      .syncobj_timeline_signal(&[handle], &[point])
+      .context("signaling the frame's release point")
   }
 
   fn destroy(&self, handle: drm::control::syncobj::Handle) {
