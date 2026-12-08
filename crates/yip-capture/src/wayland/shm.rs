@@ -335,7 +335,8 @@ impl Layout {
   }
 }
 
-/// `None` for formats [`decode_rows`] can't read
+/// returns how many bytes one pixel of `format` takes in a shm row, `None`
+/// for formats [`decode_rows`] can't read
 pub fn bytes_per_pixel(format: wl_shm::Format) -> Option<u32> {
   layout(format).map(Layout::bytes_per_pixel)
 }
