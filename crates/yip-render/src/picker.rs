@@ -124,7 +124,7 @@ pub enum Scene {
 }
 
 impl Scene {
-  /// whether the picker shows its captures rather than the live desktop
+  /// whether the picker shows its captures
   pub(crate) const fn frozen(self) -> bool {
     match self {
       Self::Screenshot | Self::FrozenRecording => true,
