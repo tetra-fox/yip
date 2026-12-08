@@ -313,8 +313,13 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, usize> for AppState {
       return;
     };
     // a constraint after done starts a new set, after a resize or mode
-    // change. buffers sized for the old one can't be captured into
+    // change. buffers sized for the old one can't be captured into, and the
+    // frame in flight goes with them so its late events don't index the new
+    // list and the compositor stops writing into slots the new buffers reuse
     if session.constraints_done && !matches!(event, Event::Done) {
+      if let Some(f) = session.in_flight.take() {
+        f.frame.destroy();
+      }
       session.constraints_done = false;
       session.formats.clear();
       session.buffers.clear();
