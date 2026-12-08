@@ -1,4 +1,4 @@
-//! the session bus connection the compositors' D-Bus interfaces share
+//! connecting to the session bus when a compositor's service is on it
 
 use anyhow::{Context, Result, bail};
 use zbus::Connection;

@@ -56,7 +56,7 @@ pub mod shm {
   pub use crate::wayland::shm::{bytes_per_pixel, decode_region, decode_rows, decodes};
 }
 
-/// the session bus connection the compositors' D-Bus interfaces share
+/// connecting to the session bus when a compositor's service is on it
 #[cfg(target_os = "linux")]
 pub mod dbus {
   pub use crate::wayland::dbus::session_bus_with;
