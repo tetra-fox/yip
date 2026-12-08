@@ -3,7 +3,7 @@
 use smithay_client_toolkit::{
   compositor::CompositorHandler,
   delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-  delegate_registry, delegate_seat, delegate_shm,
+  delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
   output::{OutputHandler, OutputState},
   registry::{ProvidesRegistryState, RegistryState},
   registry_handlers,
@@ -15,6 +15,7 @@ use smithay_client_toolkit::{
   shell::{
     WaylandSurface,
     wlr_layer::{LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+    xdg::window::{Window as XdgWindow, WindowConfigure, WindowHandler},
   },
   shm::{Shm, ShmHandler},
 };
@@ -363,11 +364,34 @@ fn send_pointer_moved(state: &mut AppState, window: usize, surface_x: f64, surfa
   route_input(state, PickerInput::PointerMoved { position });
 }
 
-impl LayerShellHandler for AppState {
-  fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-    tracing::debug!("picker layer surface closed by the compositor");
+impl AppState {
+  /// a compositor closed an overlay, which cancels the pick
+  fn overlay_closed(&mut self) {
+    tracing::debug!("picker surface closed by the compositor");
     self.outcome = Some(PickerOutcome::Cancelled);
     self.loop_signal.stop();
+  }
+
+  /// applies a configure to the window on `surface`, sized `size` in logical
+  /// pixels or left to us
+  ///
+  /// sctk ack_configure'd before calling us
+  fn overlay_configured(&mut self, surface: &WlSurface, size: Option<(u32, u32)>) {
+    let Some(&idx) = self.surface_to_window.get(&surface.id()) else {
+      return;
+    };
+    // an overlay covers its output, so a size left to us is the output's
+    let (w, h) = size.unwrap_or(self.windows[idx].output_size);
+    self.windows[idx].logical_w = w.max(1);
+    self.windows[idx].logical_h = h.max(1);
+    self.windows[idx].configured = true;
+    apply_scaling_change(self, idx);
+  }
+}
+
+impl LayerShellHandler for AppState {
+  fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+    self.overlay_closed();
   }
   fn configure(
     &mut self,
@@ -377,19 +401,27 @@ impl LayerShellHandler for AppState {
     configure: LayerSurfaceConfigure,
     _serial: u32,
   ) {
-    // sctk ack_configure'd before calling us
-    let layer_id = layer.wl_surface().id();
-    let Some(idx) = self
-      .windows
-      .iter()
-      .position(|w| w.layer.wl_surface().id() == layer_id)
-    else {
-      return;
+    self.overlay_configured(layer.wl_surface(), Some(configure.new_size));
+  }
+}
+
+impl WindowHandler for AppState {
+  fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &XdgWindow) {
+    self.overlay_closed();
+  }
+  fn configure(
+    &mut self,
+    _: &Connection,
+    _: &QueueHandle<Self>,
+    window: &XdgWindow,
+    configure: WindowConfigure,
+    _serial: u32,
+  ) {
+    let size = match configure.new_size {
+      (Some(w), Some(h)) => Some((w.get(), h.get())),
+      _ => None,
     };
-    self.windows[idx].logical_w = configure.new_size.0.max(1);
-    self.windows[idx].logical_h = configure.new_size.1.max(1);
-    self.windows[idx].configured = true;
-    apply_scaling_change(self, idx);
+    self.overlay_configured(window.wl_surface(), size);
   }
 }
 
@@ -437,6 +469,8 @@ delegate_seat!(AppState);
 delegate_keyboard!(AppState);
 delegate_pointer!(AppState);
 delegate_layer!(AppState);
+delegate_xdg_shell!(AppState);
+delegate_xdg_window!(AppState);
 delegate_registry!(AppState);
 delegate_shm!(AppState);
 

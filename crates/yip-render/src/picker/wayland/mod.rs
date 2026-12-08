@@ -1,6 +1,6 @@
 //! wayland picker backend
 //!
-//! a `wlr-layer-shell` OVERLAY surface per output keeps tiling compositors
+//! an overlay surface per output (`crate::overlay`) keeps tiling compositors
 //! from laying it out. built on sctk, with `wp_fractional_scale_v1`,
 //! `wp_viewporter`, the pointer warps and the magnifier's capture protocols
 //! bound by hand since sctk has no modules for them. each `run` opens a `wl_display`
@@ -22,10 +22,7 @@ use smithay_client_toolkit::{
   reexports::calloop::{EventLoop, LoopHandle, LoopSignal},
   registry::RegistryState,
   seat::{SeatState, pointer::ThemedPointer},
-  shell::{
-    WaylandSurface,
-    wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerSurface},
-  },
+  shell::wlr_layer::KeyboardInteractivity,
   shm::Shm,
 };
 use wayland_backend::client::ObjectId;
@@ -47,7 +44,9 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 };
 
 use crate::gpu::Prewarmed;
-use crate::overlay::{dispatch_error, registry_error, roundtrip_error};
+use crate::overlay::{
+  OverlayShell, OverlaySurface, dispatch_error, registry_error, roundtrip_error,
+};
 use yip_capture::{Compositor, OutputCapture};
 
 use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
@@ -81,8 +80,11 @@ enum Scaling {
 }
 
 struct Window {
-  layer: LayerSurface,
+  overlay: OverlaySurface,
   placement_index: usize,
+  /// the output's logical size, which a configure that leaves the size to
+  /// us gets
+  output_size: (u32, u32),
   /// last surface-local logical size from a Configure event
   logical_w: u32,
   logical_h: u32,
@@ -129,7 +131,7 @@ struct AppState {
   compositor: CompositorState,
   seat: SeatState,
   shm: Shm,
-  layer_shell: LayerShell,
+  shell: OverlayShell,
 
   viewporter: Option<WpViewporter>,
   fractional_mgr: Option<WpFractionalScaleManagerV1>,
@@ -184,7 +186,7 @@ pub(crate) fn run(
   tooltip_space: yip_capture::CoordinateSpace,
   initial_mode: PickerMode,
   capturer_toplevels: Vec<ToplevelInfo>,
-  freeze: bool,
+  scene: crate::picker::Scene,
 ) -> Result<Option<crate::picker::Picked>> {
   let conn = Connection::connect_to_env().context("connecting to wayland for picker")?;
   let display_ptr = conn.backend().display_ptr() as *mut c_void;
@@ -208,8 +210,7 @@ pub(crate) fn run(
   let compositor = CompositorState::bind(&globals, &qh).context("binding wl_compositor")?;
   let seat = SeatState::new(&globals, &qh);
   let shm = Shm::bind(&globals, &qh).context("binding wl_shm")?;
-  let layer_shell = LayerShell::bind(&globals, &qh)
-    .context("binding zwlr_layer_shell_v1, which the picker needs")?;
+  let shell = OverlayShell::bind(&globals, &qh).context("binding a shell for the picker")?;
   let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
   let fractional_mgr: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
   // pointer-warp-v1 is the standard way to move the pointer within our own
@@ -234,7 +235,7 @@ pub(crate) fn run(
       "move the pointer with the picker's arrow keys".into(),
     );
   }
-  let mag = if freeze {
+  let mag = if scene.frozen() {
     None
   } else {
     Magnifier::bind(&globals, &qh)
@@ -261,7 +262,7 @@ pub(crate) fn run(
     compositor,
     seat,
     shm,
-    layer_shell,
+    shell,
     viewporter,
     fractional_mgr,
     virtual_pointer_mgr,
@@ -316,21 +317,18 @@ pub(crate) fn run(
       .ok_or_else(|| anyhow!("no wl_output named {cap_name:?} for capture {i} (hot-unplugged?)"))?;
 
     let surface = state.compositor.create_surface(&qh);
-    let layer = state.layer_shell.create_layer_surface(
+    let overlay = state.shell.create(
       &qh,
       surface,
-      Layer::Overlay,
-      Some(crate::overlay::namespace(host)),
-      Some(&wl_output),
+      &wl_output,
+      host,
+      KeyboardInteractivity::Exclusive,
     );
-    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-    layer.set_exclusive_zone(-1);
 
     let scaling = if let (Some(vp), Some(fsm)) = (&state.viewporter, &state.fractional_mgr) {
-      let fractional = fsm.get_fractional_scale(layer.wl_surface(), &qh, i);
-      let viewport = vp.get_viewport(layer.wl_surface(), &qh, ());
-      layer.wl_surface().set_buffer_scale(1);
+      let fractional = fsm.get_fractional_scale(overlay.wl_surface(), &qh, i);
+      let viewport = vp.get_viewport(overlay.wl_surface(), &qh, ());
+      overlay.wl_surface().set_buffer_scale(1);
       Scaling::Fractional {
         viewport,
         _fractional: fractional,
@@ -339,21 +337,22 @@ pub(crate) fn run(
     } else {
       let scale =
         crate::overlay::integer_buffer_scale(capture.physical_size.0, capture.logical_size.0);
-      layer.wl_surface().set_buffer_scale(scale as i32);
+      overlay.wl_surface().set_buffer_scale(scale as i32);
       Scaling::Integer { scale }
     };
     tracing::debug!(
       output = cap_name,
       fractional = matches!(scaling, Scaling::Fractional { .. }),
-      "picker layer surface created",
+      "picker surface created",
     );
 
-    layer.commit();
+    overlay.commit();
 
-    state.surface_to_window.insert(layer.wl_surface().id(), i);
+    state.surface_to_window.insert(overlay.wl_surface().id(), i);
     state.windows.push(Window {
-      layer,
+      overlay,
       placement_index: i,
+      output_size: capture.logical_size,
       logical_w: 0,
       logical_h: 0,
       configured: false,
@@ -364,7 +363,7 @@ pub(crate) fn run(
     });
   }
 
-  // wait for the initial Configure on every layer surface so we know its
+  // wait for the initial Configure on every surface so we know its
   // logical size (physical derives from that + scale). don't wait for
   // preferred_scale: Hyprland sometimes emits it only after the first
   // buffer commit, so blocking on it would deadlock
@@ -372,7 +371,7 @@ pub(crate) fn run(
     !s.windows.iter().all(|w| w.configured) && s.outcome.is_none()
   })?;
   if let Some(o) = state.outcome.take() {
-    // a layer surface closed before every window configured, which is
+    // a surface closed before every window configured, which is
     // always Cancelled
     return finish(state, &conn, o);
   }
@@ -382,7 +381,7 @@ pub(crate) fn run(
   ));
   let mut backend_surfaces = Vec::with_capacity(state.windows.len());
   for win in &state.windows {
-    let surface_ptr = win.layer.wl_surface().id().as_ptr() as *mut c_void;
+    let surface_ptr = win.overlay.wl_surface().id().as_ptr() as *mut c_void;
     let window_handle = RawWindowHandle::Wayland(WaylandWindowHandle::new(
       NonNull::new(surface_ptr).ok_or_else(|| anyhow!("null wl_surface ptr"))?,
     ));
@@ -401,13 +400,7 @@ pub(crate) fn run(
     .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
   tracing::debug!(count = toplevels.len(), "picker toplevels");
 
-  let base = if freeze {
-    super::render::PickerBase::Frozen
-  } else {
-    super::render::PickerBase::Live {
-      magnifier: state.mag.is_some(),
-    }
-  };
+  let base = super::render::PickerBase::new(scene, state.mag.is_some());
   let mut picker = create_picker_state(
     captures,
     warmed,
@@ -518,7 +511,7 @@ fn pump_dirty(state: &mut AppState) {
     // user_data = surface clone so CompositorHandler::frame knows which
     // window. render_window's present() commits this surface right after,
     // so the frame request lands on that commit
-    let surface = window.layer.wl_surface().clone();
+    let surface = window.overlay.wl_surface().clone();
     surface.frame(qh, surface.clone());
     match render_window(picker, idx) {
       Ok(presented) => window.frame_pending = presented,
@@ -638,7 +631,7 @@ fn warp_cursor(state: &AppState, (dx, dy): (f64, f64)) {
       };
       let origin = picker.placements[window.placement_index].logical_origin;
       warp.warp_pointer(
-        window.layer.wl_surface(),
+        window.overlay.wl_surface(),
         pointer.pointer(),
         x - f64::from(origin.0),
         y - f64::from(origin.1),

@@ -104,8 +104,41 @@ pub fn pick_for_recording(
     tooltip_space,
     InitialMode::Region,
     toplevels,
-    false,
+    Scene::Recording,
   )
+}
+
+/// what the picker shows under its dim, and what the pick is for
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scene {
+  /// a screenshot, over frozen captures
+  Screenshot,
+  /// a recording, over the live desktop
+  ///
+  /// the drag keeps to one monitor with even sides, since one encoder takes
+  /// one fixed size
+  Recording,
+  /// a recording over frozen captures, where the picker's surfaces can't
+  /// show the desktop through them (GNOME)
+  FrozenRecording,
+}
+
+impl Scene {
+  /// whether the picker shows its captures rather than the live desktop
+  pub(crate) const fn frozen(self) -> bool {
+    match self {
+      Self::Screenshot | Self::FrozenRecording => true,
+      Self::Recording => false,
+    }
+  }
+
+  /// whether the recording drag rules apply
+  pub(crate) const fn recording(self) -> bool {
+    match self {
+      Self::Recording | Self::FrozenRecording => true,
+      Self::Screenshot => false,
+    }
+  }
 }
 
 /// runs the interactive picker over `captures`
@@ -127,19 +160,19 @@ pub fn pick(
   tooltip_space: CoordinateSpace,
   initial_mode: InitialMode,
   toplevels: Vec<ToplevelInfo>,
-  freeze: bool,
+  scene: Scene,
 ) -> Result<Option<Picked>> {
   if captures.is_empty() {
     bail!("no captures supplied to picker");
   }
-  tracing::info!(?initial_mode, freeze, "picker opened");
+  tracing::info!(?initial_mode, ?scene, "picker opened");
   let picked = run_backend(
     captures,
     warmed,
     tooltip_space,
     initial_mode,
     toplevels,
-    freeze,
+    scene,
   );
   match &picked {
     Ok(Some(p)) => tracing::info!(rect = ?p.rect, window = p.handle.is_some(), "picker selected"),
@@ -157,7 +190,7 @@ fn run_backend(
   tooltip_space: CoordinateSpace,
   initial_mode: InitialMode,
   toplevels: Vec<ToplevelInfo>,
-  freeze: bool,
+  scene: Scene,
 ) -> Result<Option<Picked>> {
   #[cfg(target_os = "linux")]
   {
@@ -167,7 +200,7 @@ fn run_backend(
       tooltip_space,
       initial_mode.into(),
       toplevels,
-      freeze,
+      scene,
     )
   }
   #[cfg(target_os = "windows")]
@@ -178,7 +211,7 @@ fn run_backend(
       tooltip_space,
       initial_mode.into(),
       toplevels,
-      freeze,
+      scene,
     )
   }
   #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -189,7 +222,7 @@ fn run_backend(
       tooltip_space,
       initial_mode,
       toplevels,
-      freeze,
+      scene,
     );
     bail!("picker not yet implemented on this platform");
   }

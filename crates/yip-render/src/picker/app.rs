@@ -55,7 +55,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       let Some(vd) = state.cursor_vd else {
         return PickerOutcome::Continue;
       };
-      if !state.freeze {
+      if state.recording {
         // the drag clamps to the mouse-down monitor: a recording
         // region can't cross seams (one encoder, one coordinate
         // system), so the constraint is visible from the start

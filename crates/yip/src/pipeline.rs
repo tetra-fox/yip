@@ -384,7 +384,7 @@ fn run_picker(
     cli.picker_space,
     initial_mode,
     toplevels,
-    true,
+    yip_render::picker::Scene::Screenshot,
   )?
   else {
     return Ok(None);

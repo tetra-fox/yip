@@ -272,12 +272,23 @@ enum PickedArea {
 /// `Ok(None)` means cancelled
 fn pick_recording_area(
   outputs: &[OutputInfo],
+  stills: Option<Vec<yip_capture::OutputCapture>>,
   toplevels: Vec<yip_capture::ToplevelInfo>,
   warmed: &gpu::Prewarmed,
   space: yip_capture::CoordinateSpace,
 ) -> Result<Option<PickedArea>> {
-  let Some(picked) = yip_render::picker::pick_for_recording(outputs, toplevels, warmed, space)?
-  else {
+  let picked = match stills {
+    Some(stills) => yip_render::picker::pick(
+      stills,
+      warmed,
+      space,
+      yip_render::picker::InitialMode::Region,
+      toplevels,
+      yip_render::picker::Scene::FrozenRecording,
+    )?,
+    None => yip_render::picker::pick_for_recording(outputs, toplevels, warmed, space)?,
+  };
+  let Some(picked) = picked else {
     return Ok(None);
   };
   let sel = picked.rect;
@@ -351,7 +362,19 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
       toplevels = toplevels.len(),
       "opening the recording picker"
     );
-    match pick_recording_area(&outputs, toplevels, &warmed, *space)? {
+    // mutter backs the picker's surfaces with black where they aren't
+    // opaque, so on GNOME the picker shows a still instead of the live
+    // desktop
+    let stills = if compositor == Compositor::Gnome {
+      Some(capturer.capture_outputs(yip_capture::OutputRequest {
+        outputs: &outputs,
+        delivery: yip_capture::OutputDelivery::Cpu,
+        include_cursor: false,
+      })?)
+    } else {
+      None
+    };
+    match pick_recording_area(&outputs, stills, toplevels, &warmed, *space)? {
       None => bail!("selection cancelled, nothing written"),
       Some(PickedArea::Region(output, crop)) => {
         tracing::debug!(output = ?output.name, ?crop, "picked a region");

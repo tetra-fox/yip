@@ -106,11 +106,12 @@ pub(crate) struct PickerState {
   pub(super) mode: PickerMode,
   /// whether the base scene is a frozen capture rather than the live desktop
   ///
-  /// true: a frozen capture (screenshots). false: the live desktop shows
-  /// through (recording), and implies the recording drag rules
-  /// (single-monitor clamp, even snapping), and the magnifier only with
+  /// false: the live desktop shows through, with the magnifier only with
   /// `live_mag`
   pub(super) freeze: bool,
+  /// whether the pick is for a recording, which brings the recording drag
+  /// rules (single-monitor clamp, even snapping)
+  pub(super) recording: bool,
   /// see [`DragClamp`]. `None` outside recording or before a press
   pub(super) drag_clamp: Option<DragClamp>,
   /// one-shot flag for the "no windows to snap to" hint

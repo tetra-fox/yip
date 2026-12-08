@@ -2,7 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shm::slot::Buffer;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, protocol::wl_shm};
 use wayland_protocols_wlr::screencopy::v1::client::{
@@ -166,7 +165,7 @@ fn arm_frame(state: &mut AppState, window: usize) {
   let Some(surface) = state
     .windows
     .get(window)
-    .map(|w| w.layer.wl_surface().clone())
+    .map(|w| w.overlay.wl_surface().clone())
   else {
     return;
   };

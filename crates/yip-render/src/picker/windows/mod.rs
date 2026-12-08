@@ -129,7 +129,7 @@ pub(crate) fn run(
   tooltip_space: yip_capture::CoordinateSpace,
   initial_mode: PickerMode,
   _capturer_toplevels: Vec<ToplevelInfo>,
-  freeze: bool,
+  scene: crate::picker::Scene,
 ) -> Result<Option<Picked>> {
   // SAFETY: None asks for this executable's own module handle
   let hmodule = unsafe { GetModuleHandleW(None) }.context("GetModuleHandleW")?;
@@ -163,13 +163,8 @@ pub(crate) fn run(
     });
   }
 
-  // screenshots freeze the captured desktop. the live base for recording
-  // isn't ported to windows yet
-  let base = if freeze {
-    PickerBase::Frozen
-  } else {
-    PickerBase::Live { magnifier: false }
-  };
+  // the live magnifier isn't ported to windows yet
+  let base = PickerBase::new(scene, false);
   // enumerate toplevels for window mode. each rect carries its bounds so the
   // picker can highlight the hovered window and crop it from the desktop
   let toplevels = crate::picker::toplevels::list();

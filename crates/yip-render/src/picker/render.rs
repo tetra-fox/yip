@@ -585,13 +585,29 @@ fn build_picker_pipeline(
 /// for the live desktop, also whether a live magnifier source exists
 #[derive(Copy, Clone)]
 pub(crate) enum PickerBase {
-  /// frozen captures: the screenshot picker. magnifier samples them
-  Frozen,
+  /// frozen captures, which the magnifier samples
+  ///
+  /// `recording` brings the recording drag rules
+  Frozen { recording: bool },
   /// transparent overlay on the live desktop, for the recording picker
   ///
   /// `magnifier` is true when the backend can stream region captures into
-  /// the placement textures (wlr-screencopy bound)
+  /// the placement textures
   Live { magnifier: bool },
+}
+
+impl PickerBase {
+  /// the base for `scene`, with `magnifier` saying whether a live one has a
+  /// live magnifier
+  pub(crate) const fn new(scene: crate::picker::Scene, magnifier: bool) -> Self {
+    if scene.frozen() {
+      Self::Frozen {
+        recording: scene.recording(),
+      }
+    } else {
+      Self::Live { magnifier }
+    }
+  }
 }
 
 #[tracing::instrument(
@@ -609,7 +625,8 @@ pub(crate) fn create_picker_state(
   initial_mode: PickerMode,
   base: PickerBase,
 ) -> Result<PickerState> {
-  let freeze = matches!(base, PickerBase::Frozen);
+  let freeze = matches!(base, PickerBase::Frozen { .. });
+  let recording = !matches!(base, PickerBase::Frozen { recording: false });
   let live_mag = matches!(base, PickerBase::Live { magnifier: true });
   // wgpu handles are Arc-backed. cloning yields handles to the same
   // instance/adapter/device/queue, so the daemon keeps its long-lived
@@ -866,6 +883,7 @@ pub(crate) fn create_picker_state(
     toplevels,
     mode: initial_mode,
     freeze,
+    recording,
     hud_visible: true,
     drag_clamp: None,
     window_mode_hint_shown: false,
@@ -1165,6 +1183,7 @@ mod tests {
       toplevels: Vec::new(),
       mode: PickerMode::Drag,
       freeze: false,
+      recording: true,
       hud_visible: true,
       drag_clamp: None,
       window_mode_hint_shown: false,
