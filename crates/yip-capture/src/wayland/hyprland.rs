@@ -257,8 +257,8 @@ impl WaylandCapturer {
 /// returns the shm pool's byte size for the announced layout
 ///
 /// the compositor announces the layout, and it's checked before anything is
-/// sized from it. decode reads `width * 4` bytes from each stride-spaced
-/// row, and `wl_shm.create_pool` takes an i32
+/// sized from it. decode reads `width * bytes_per_pixel` bytes from each
+/// stride-spaced row, and `wl_shm.create_pool` takes an i32
 fn shm_pool_size(width: u32, height: u32, stride: u32, bytes_per_pixel: u32) -> Result<usize> {
   if width == 0 || height == 0 {
     anyhow::bail!("compositor advertised a {width}x{height} buffer for hyprland export");
