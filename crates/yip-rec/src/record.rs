@@ -148,6 +148,20 @@ fn area_crop(
   Ok(Some(Crop { x, y, w, h }))
 }
 
+/// the crop that shaves an odd edge pixel off a whole `w`x`h` frame
+///
+/// H.265 4:2:0 needs even sides, and neither window nor output sizes are
+/// constrained to them. `None` when both sides are already even
+fn even_crop(w: u32, h: u32) -> Option<Crop> {
+  let (ew, eh) = (w & !1, h & !1);
+  ((ew, eh) != (w, h)).then_some(Crop {
+    x: 0,
+    y: 0,
+    w: ew,
+    h: eh,
+  })
+}
+
 /// the video half of a recording
 ///
 /// opened and sized before the countdown, started when it ends
@@ -378,30 +392,20 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
         Some(c) if (c.w, c.h) != (screen_w, screen_h) => ui::UiMode::Region { crop: c },
         _ => ui::UiMode::Fullscreen,
       };
+      let crop = crop.or_else(|| even_crop(screen_w, screen_h));
       (video, crop, ui_mode, output)
     }
     Setup::Window(handle, output, rect) => {
       let feed = capturer.open_window_feed(&handle, &query, !rec.no_cursor)?;
       let video = Video::open(feed, &warmed, fps)?;
-      // window sizes aren't even-constrained. shave the odd edge pixel at
-      // the converter crop
       let (w, h) = video.size();
-      let (ew, eh) = (w & !1, h & !1);
-      let crop = ((ew, eh) != (w, h)).then_some(Crop {
-        x: 0,
-        y: 0,
-        w: ew,
-        h: eh,
-      });
+      let crop = even_crop(w, h);
       // chrome around the window's rect at pick time, following it where
       // the compositor reports window geometry
       (video, crop, ui::UiMode::Window { rect, handle }, output)
     }
   };
   let (width, height) = crop.map_or_else(|| video.size(), |c| (c.w, c.h));
-  if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-    bail!("odd capture size {width}x{height}: H.265 4:2:0 needs even dimensions");
-  }
   let (source_w, source_h) = video.size();
   tracing::debug!(
     source_w,
