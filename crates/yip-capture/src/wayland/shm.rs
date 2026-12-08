@@ -279,7 +279,8 @@ pub fn decode_region(
     bail!("unsupported shm format: {format:?}");
   };
   let (sw, sh) = transform.screen_size(buffer_size);
-  if w == 0 || h == 0 || x + w > sw || y + h > sh {
+  let fits = |start: u32, len: u32, end: u32| start.checked_add(len).is_some_and(|e| e <= end);
+  if w == 0 || h == 0 || !fits(x, w, sw) || !fits(y, h, sh) {
     bail!("region {x},{y} {w}x{h} is not on the {sw}x{sh} screen");
   }
   // a transform maps a rect to a rect, so the corners bound the buffer rect
@@ -294,13 +295,19 @@ pub fn decode_region(
   let by = corners.iter().map(|c| c.1).min().expect("four corners");
   let bw = corners.iter().map(|c| c.0).max().expect("four corners") - bx + 1;
   let bh = corners.iter().map(|c| c.1).max().expect("four corners") - by + 1;
-  let offset = by as usize * stride as usize + (bx * bytes_per_pixel) as usize;
-  let rows = decode_rows(&data[offset..], bw, bh, stride, format, false)?;
+  let offset = by as usize * stride as usize + bx as usize * bytes_per_pixel as usize;
+  let rows_data = data.get(offset..).with_context(|| {
+    format!(
+      "region {x},{y} {w}x{h} starts past the {}-byte shm buffer",
+      data.len()
+    )
+  })?;
+  let rows = decode_rows(rows_data, bw, bh, stride, format, false)?;
   if transform == BufferTransform::Normal {
     return Ok(rows);
   }
   let rows_px = rows.as_chunks::<4>().0;
-  let mut rgba = vec![0u8; (w * h * 4) as usize];
+  let mut rgba = vec![0u8; w as usize * h as usize * 4];
   for (i, d) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
     let (px, py) = (x + i as u32 % w, y + i as u32 / w);
     let (qx, qy) = transform.buffer_pixel(px, py, buffer_size);
@@ -356,7 +363,8 @@ const fn layout(format: wl_shm::Format) -> Option<Layout> {
 ///
 /// bottom row first when `y_invert`. alpha comes out 0xff for every format,
 /// since the GPU stitch drops it too and one capture must not differ by
-/// path. fails on a format [`decodes`] rejects
+/// path. fails on a format [`decodes`] rejects, or when `data` and `stride`
+/// can't hold `height` rows of `width` pixels
 pub fn decode_rows(
   data: &[u8],
   width: u32,
@@ -372,6 +380,23 @@ pub fn decode_rows(
   let h = height as usize;
   let stride = stride as usize;
   let src_bytes = w * layout.bytes_per_pixel() as usize;
+  if w == 0 || h == 0 {
+    return Ok(Vec::new());
+  }
+  if stride < src_bytes {
+    bail!("shm stride {stride} is too short for {width} pixels of {format:?}");
+  }
+  // the last row needs only its pixels, not a whole stride
+  let needed = (h - 1)
+    .checked_mul(stride)
+    .and_then(|n| n.checked_add(src_bytes))
+    .with_context(|| format!("a {width}x{height} shm buffer with stride {stride} overflows"))?;
+  if data.len() < needed {
+    bail!(
+      "shm buffer holds {} bytes, a {width}x{height} {format:?} image with stride {stride} needs {needed}",
+      data.len()
+    );
+  }
   let mut rgba = vec![0u8; h * w * 4];
   for (y, dst) in rgba.chunks_exact_mut(w * 4).enumerate() {
     let sy = if y_invert { h - 1 - y } else { y };
@@ -508,5 +533,21 @@ mod tests {
     let bgr888 = [0x30, 0x20, 0x10, 0x60, 0x50, 0x40, 0, 0];
     let rgba = decode_rows(&bgr888, 2, 1, 8, wl_shm::Format::Bgr888, false).unwrap();
     assert_eq!(rgba, want);
+  }
+
+  #[test]
+  fn decode_rejects_layouts_it_cant_read() {
+    let data = [0u8; 8];
+    let abgr = wl_shm::Format::Abgr8888;
+    // stride shorter than a row
+    assert!(decode_rows(&data, 4, 1, 8, abgr, false).is_err());
+    // a second row past the end of the data
+    assert!(decode_rows(&data, 2, 2, 8, abgr, false).is_err());
+    assert!(decode_rows(&data, 1, 2, u32::MAX, abgr, false).is_err());
+    // the last row needs only its own pixels
+    assert_eq!(decode_rows(&data, 1, 2, 4, abgr, false).unwrap().len(), 8);
+    assert_eq!(decode_rows(&data, 0, 1, 8, abgr, false).unwrap(), []);
+    let region = (u32::MAX, 0, 2, 1);
+    assert!(decode_region(&data, (2, 1), 8, abgr, BufferTransform::Normal, region).is_err());
   }
 }
