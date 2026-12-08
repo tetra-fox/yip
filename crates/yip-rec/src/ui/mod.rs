@@ -72,9 +72,9 @@ pub(crate) enum UiMode {
   Region { crop: Crop },
   /// ring + control panel around a window, allowed to overlap it
   ///
-  /// on Hyprland and KWin both follow the window's geometry. elsewhere (no
-  /// compositor ipc for toplevel geometry) they stay where the window was
-  /// picked
+  /// on Hyprland, KWin, sway and COSMIC both follow the window's geometry.
+  /// elsewhere (no compositor ipc for toplevel geometry) they stay where the
+  /// window was picked
   Window {
     /// local to the primary output at pick time
     rect: Rect,

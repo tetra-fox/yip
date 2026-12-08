@@ -1,7 +1,8 @@
 //! screen capture behind [`Capturer`], one private backend per platform
 //!
 //! the wayland backend falls back to KWin's ScreenShot2 and screencast
-//! interfaces where ext-image-copy-capture is missing. the windows backend uses
+//! interfaces, or mutter's ScreenCast, where ext-image-copy-capture is
+//! missing. the windows backend uses
 //! DXGI desktop duplication, and PrintWindow for single windows
 //!
 //! callers use:
@@ -188,13 +189,15 @@ pub type ModifierQuery<'a> = &'a dyn Fn(u32) -> Vec<u64>;
 ///
 /// the backend picks the protocol path that satisfies it
 pub enum OutputDelivery<'a> {
-  /// CPU-side RGBA from wl_shm, KWin's ScreenShot2 pipe or DXGI duplication
+  /// CPU-side RGBA from wl_shm, KWin's ScreenShot2 pipe, a mutter cast or
+  /// DXGI duplication
   ///
   /// always available, needs no wgpu device
   Cpu,
   /// a zero-copy dmabuf for import into wgpu where one can be negotiated
   ///
-  /// shm otherwise. KWin's ScreenShot2 path and windows always deliver shm.
+  /// shm otherwise. KWin's ScreenShot2, mutter and windows always deliver
+  /// shm.
   /// the [`ModifierQuery`] reports the driver's supported modifiers during
   /// negotiation
   GpuPreferred(ModifierQuery<'a>),
