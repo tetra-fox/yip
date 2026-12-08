@@ -143,13 +143,19 @@ fn area_crop(
   let y = fy.round() as u32;
   let w = (fw.floor() as u32).min(screen_w.saturating_sub(x)) & !1;
   let h = (fh.floor() as u32).min(screen_h.saturating_sub(y)) & !1;
+  sized_crop(Crop { x, y, w, h }).map(Some)
+}
+
+/// refuses a crop with a side under `MIN_RECORD_SIDE_PX`
+fn sized_crop(c: Crop) -> Result<Crop> {
+  let Crop { w, h, .. } = c;
   if w < MIN_RECORD_SIDE_PX || h < MIN_RECORD_SIDE_PX {
     bail!(
       "region is {w}x{h} physical pixels, under the encoder's \
        {MIN_RECORD_SIDE_PX}x{MIN_RECORD_SIDE_PX} minimum"
     );
   }
-  Ok(Some(Crop { x, y, w, h }))
+  Ok(c)
 }
 
 /// the crop that shaves an odd edge pixel off a whole `w`x`h` frame
@@ -303,7 +309,8 @@ fn pick_recording_area(
   };
   let sel = picked.rect;
   let (cx, cy) = sel.center();
-  // the picker clamps the drag to one monitor, so the midpoint finds it
+  // a drag stays on one monitor, and a window records on the one holding
+  // its center
   let output = outputs
     .iter()
     .find(|o| o.contains_logical(cx, cy))
@@ -329,17 +336,26 @@ fn pick_recording_area(
       rect,
     }));
   }
-  let x = ((sel.min_x - f64::from(output.logical_x)) * rx)
-    .round()
-    .max(0.0) as u32;
-  let y = ((sel.min_y - f64::from(output.logical_y)) * ry)
-    .round()
-    .max(0.0) as u32;
-  // the picker already snapped drag rects to even physical dims. the round
-  // and mask only guard float noise
-  let w = ((sel.width() * rx).round() as u32).min(output.physical_width.saturating_sub(x)) & !1;
-  let h = ((sel.height() * ry).round() as u32).min(output.physical_height.saturating_sub(y)) & !1;
-  Ok(Some(PickedArea::Region(output, Crop { x, y, w, h })))
+  let crop = picked_region_crop(sel, &output)?;
+  Ok(Some(PickedArea::Region(output, crop)))
+}
+
+/// maps a picked rect onto the part of `o` it covers, in on-screen pixels
+///
+/// a window click can hang off the monitor, and only the part on `o` is
+/// recorded. sides round to the nearest pixel and then down to even
+fn picked_region_crop(sel: yip_capture::Rect, o: &OutputInfo) -> Result<Crop> {
+  // the caller found `o` by the rect's center, so the overlap has area
+  let on = sel
+    .intersect(&o.logical_rect())
+    .context("picked selection is outside its monitor")?;
+  let rx = f64::from(o.physical_width) / f64::from(o.logical_width);
+  let ry = f64::from(o.physical_height) / f64::from(o.logical_height);
+  let x = ((on.min_x - f64::from(o.logical_x)) * rx).round() as u32;
+  let y = ((on.min_y - f64::from(o.logical_y)) * ry).round() as u32;
+  let w = ((on.width() * rx).round() as u32).min(o.physical_width.saturating_sub(x)) & !1;
+  let h = ((on.height() * ry).round() as u32).min(o.physical_height.saturating_sub(y)) & !1;
+  sized_crop(Crop { x, y, w, h })
 }
 
 #[tracing::instrument(level = "info", name = "rec", skip_all)]
@@ -511,6 +527,23 @@ mod tests {
     };
     assert!(is_whole_output(whole, 1279, 719));
     assert!(!is_whole_output(Crop { w: 640, ..whole }, 1279, 719));
+  }
+
+  #[test]
+  fn window_off_the_left_edge_records_only_its_visible_part() {
+    let o = OutputInfo {
+      id: 0,
+      name: None,
+      logical_x: 0,
+      logical_y: 0,
+      logical_width: 1920,
+      logical_height: 1080,
+      physical_width: 1920,
+      physical_height: 1080,
+    };
+    let sel = yip_capture::Rect::from_xywh(-100.0, 200.0, 800.0, 600.0);
+    let crop = picked_region_crop(sel, &o).unwrap();
+    assert_eq!((crop.x, crop.y, crop.w, crop.h), (0, 200, 700, 600));
   }
 
   #[test]
