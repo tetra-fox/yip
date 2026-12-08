@@ -393,8 +393,9 @@ pub(crate) fn run(
     });
   }
 
-  // join the toplevel enumeration started at run() entry. a panic there is
-  // a bug, raised here as it is under the release profile's panic = "abort"
+  // join the toplevel enumeration spawned after the registry listing. a panic
+  // there is a bug, raised here as it is under the release profile's
+  // panic = "abort"
   let toplevels = toplevels_handle
     .join()
     .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
