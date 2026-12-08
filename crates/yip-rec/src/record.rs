@@ -2,7 +2,7 @@
 //!
 //! - resolves the target, through the picker when it is interactive
 //! - opens the frame source: a wayland dmabuf stream, or a PipeWire node for
-//!   KWin, each with a gpu converter
+//!   KWin and GNOME, each with a gpu converter
 //! - installs SIGINT and SIGTERM handling and spawns the chrome
 //! - hands off to the shared loop in [`super::session`]
 //!
@@ -275,8 +275,9 @@ enum PickedArea {
   },
 }
 
-/// runs the transparent recording picker and maps the selection
+/// runs the recording picker and maps the selection
 ///
+/// the picker shows `stills` when given, and the live desktop otherwise.
 /// `Ok(None)` means cancelled
 fn pick_recording_area(
   capturer: &WaylandCapturer,
