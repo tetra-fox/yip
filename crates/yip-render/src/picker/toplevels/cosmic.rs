@@ -302,11 +302,6 @@ impl Dispatch<ZcosmicToplevelInfoV1, ()> for State {
     _: &QueueHandle<Self>,
   ) {
   }
-
-  // the v1 toplevel event, which a v2 or later binding never gets
-  event_created_child!(State, ZcosmicToplevelInfoV1, [
-    zcosmic_toplevel_info_v1::EVT_TOPLEVEL_OPCODE => (ZcosmicToplevelHandleV1, ObjectId::null()),
-  ]);
 }
 
 /// user data: the ext handle's id, which keys the toplevel
