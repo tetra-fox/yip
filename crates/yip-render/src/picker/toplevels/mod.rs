@@ -11,6 +11,8 @@ use yip_capture::Compositor;
 use yip_capture::WindowHandle;
 
 #[cfg(target_os = "linux")]
+pub(super) mod cosmic;
+#[cfg(target_os = "linux")]
 pub(super) mod hyprland;
 #[cfg(target_os = "linux")]
 mod kwin;
@@ -64,7 +66,8 @@ pub(crate) fn list(compositor: Compositor) -> Vec<WindowRect> {
     Compositor::Hyprland => hyprland::detect(),
     Compositor::Kwin => kwin::detect(),
     Compositor::Sway => sway::detect(),
-    Compositor::Cosmic | Compositor::Gnome | Compositor::Other => None,
+    Compositor::Cosmic => cosmic::detect(),
+    Compositor::Gnome | Compositor::Other => None,
   };
   source.map_or_else(Vec::new, list_from)
 }

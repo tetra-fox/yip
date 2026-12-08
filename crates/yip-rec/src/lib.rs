@@ -49,7 +49,7 @@ pub struct RecCli {
   /// on hyprland, the display under the cursor. on KDE, the display KWin
   /// considers active, which is where the pointer last moved or a window
   /// was last activated. on sway, the focused display, since sway doesn't
-  /// say where the cursor is
+  /// say where the cursor is. on COSMIC, the display of the active window
   #[arg(long, conflicts_with_all = ["display", "region"])]
   pub fullscreen: bool,
 

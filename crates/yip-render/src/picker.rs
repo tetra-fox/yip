@@ -21,6 +21,9 @@ pub(crate) mod render;
 pub(crate) mod state;
 pub(crate) mod toplevels;
 
+/// COSMIC toplevel queries the recording panel uses to follow a window
+#[cfg(target_os = "linux")]
+pub use toplevels::cosmic::CosmicSource;
 /// hyprland IPC queries the recording panel uses to follow a window
 #[cfg(target_os = "linux")]
 pub use toplevels::hyprland::HyprlandSource;

@@ -6,20 +6,21 @@
 //! (--fullscreen errors toward -d, the recording chrome stays where the
 //! window was picked)
 //!
-//! implemented for hyprland and sway, over their ipc sockets, and KWin, over
-//! D-Bus. the windows port answers both from win32 in its own backend instead
+//! implemented for hyprland and sway, over their ipc sockets, KWin, over
+//! D-Bus, and COSMIC, over its toplevel-info protocol. the windows port answers both from win32 in its own backend instead
 
 use anyhow::{Context, Result, bail};
 
 use yip_capture::{Compositor, OutputInfo, WindowHandle};
-use yip_render::picker::{HyprlandSource, SwaySource};
+use yip_render::picker::{CosmicSource, HyprlandSource, SwaySource};
 
 pub(crate) trait CompositorInfo {
   /// returns the output the user is on
   ///
   /// the one under the pointer on hyprland. on KWin, its active output, which
   /// follows pointer motion and window activation. on sway, the focused
-  /// output, since sway IPC has no pointer position
+  /// output, since sway IPC has no pointer position. on COSMIC, the
+  /// activated window's output
   fn active_output<'o>(&mut self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo>;
 
   /// returns a window's rect in global logical coords
@@ -39,7 +40,8 @@ pub(crate) fn detect(compositor: Compositor) -> Option<Box<dyn CompositorInfo>> 
       .map(|ipc| Box::new(Hyprland { ipc }) as _),
     Compositor::Kwin => Kwin::connect().map(|kwin| Box::new(kwin) as _),
     Compositor::Sway => SwaySource::connect().map(|ipc| Box::new(Sway { ipc }) as _),
-    Compositor::Cosmic | Compositor::Gnome | Compositor::Other => {
+    Compositor::Cosmic => CosmicSource::connect().map(|info| Box::new(Cosmic { info }) as _),
+    Compositor::Gnome | Compositor::Other => {
       tracing::debug!(?compositor, "no compositor introspection");
       return None;
     }
@@ -75,6 +77,28 @@ impl CompositorInfo for Hyprland {
       bail!("{handle:?} is not a hyprland window");
     };
     self.ipc.client_rect(address)
+  }
+}
+
+struct Cosmic {
+  info: CosmicSource,
+}
+
+impl CompositorInfo for Cosmic {
+  fn active_output<'o>(&mut self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
+    let name = self.info.active_output()?;
+    tracing::debug!(name = %name, "COSMIC active window's output");
+    outputs
+      .iter()
+      .find(|o| o.name.as_deref() == Some(name.as_str()))
+      .with_context(|| format!("COSMIC's active output {name:?} is not among the monitors"))
+  }
+
+  fn window_rect(&mut self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
+    let WindowHandle::Cosmic { identifier } = handle else {
+      bail!("{handle:?} is not a COSMIC window");
+    };
+    self.info.window_rect(identifier)
   }
 }
 

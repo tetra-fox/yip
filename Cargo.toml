@@ -52,6 +52,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-hyprland = { version = "1", features = ["client"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 swayipc = "4"
+cosmic-protocols = { version = "0.2", default-features = false, features = ["client"] }
 smithay-client-toolkit = "0.20"
 # the versions smithay-client-toolkit pulls in
 calloop = "0.14.4"

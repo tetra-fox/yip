@@ -36,6 +36,7 @@ wayland-protocols.workspace = true
 wayland-protocols-wlr.workspace = true
 wayland-protocols-plasma.workspace = true
 swayipc.workspace = true
+cosmic-protocols.workspace = true
 smithay-client-toolkit.workspace = true
 # unused directly, declared so it builds with log
 calloop-wayland-source.workspace = true
