@@ -469,6 +469,11 @@ mod tests {
     for transform in [
       BufferTransform::Normal,
       BufferTransform::Rotate90,
+      BufferTransform::Rotate180,
+      BufferTransform::Rotate270,
+      BufferTransform::Flipped,
+      BufferTransform::Flipped90,
+      BufferTransform::Flipped180,
       BufferTransform::Flipped270,
     ] {
       let whole = decode_to_rgba(&data, 3, 2, 12, wl_shm::Format::Abgr8888, transform).unwrap();
