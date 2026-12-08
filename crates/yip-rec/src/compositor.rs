@@ -6,25 +6,26 @@
 //! (--fullscreen errors toward -d, the recording chrome stays where the
 //! window was picked)
 //!
-//! implemented for hyprland, over its ipc socket, and KWin, over D-Bus. the
-//! windows port answers both from win32 in its own backend instead
+//! implemented for hyprland and sway, over their ipc sockets, and KWin, over
+//! D-Bus. the windows port answers both from win32 in its own backend instead
 
 use anyhow::{Context, Result, bail};
 
 use yip_capture::{Compositor, OutputInfo, WindowHandle};
-use yip_render::picker::HyprlandSource;
+use yip_render::picker::{HyprlandSource, SwaySource};
 
 pub(crate) trait CompositorInfo {
   /// returns the output the user is on
   ///
   /// the one under the pointer on hyprland. on KWin, its active output, which
-  /// follows pointer motion and window activation
-  fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo>;
+  /// follows pointer motion and window activation. on sway, the focused
+  /// output, since sway IPC has no pointer position
+  fn active_output<'o>(&mut self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo>;
 
   /// returns a window's rect in global logical coords
   ///
   /// errors on a handle from another compositor
-  fn window_rect(&self, handle: &WindowHandle) -> Result<yip_capture::Rect>;
+  fn window_rect(&mut self, handle: &WindowHandle) -> Result<yip_capture::Rect>;
 }
 
 /// returns the running compositor's introspection impl
@@ -37,7 +38,8 @@ pub(crate) fn detect(compositor: Compositor) -> Option<Box<dyn CompositorInfo>> 
       .and_then(|ipc| ipc.context("HYPRLAND_INSTANCE_SIGNATURE is unset"))
       .map(|ipc| Box::new(Hyprland { ipc }) as _),
     Compositor::Kwin => Kwin::connect().map(|kwin| Box::new(kwin) as _),
-    Compositor::Sway | Compositor::Cosmic | Compositor::Gnome | Compositor::Other => {
+    Compositor::Sway => SwaySource::connect().map(|ipc| Box::new(Sway { ipc }) as _),
+    Compositor::Cosmic | Compositor::Gnome | Compositor::Other => {
       tracing::debug!(?compositor, "no compositor introspection");
       return None;
     }
@@ -59,7 +61,7 @@ struct Hyprland {
 }
 
 impl CompositorInfo for Hyprland {
-  fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
+  fn active_output<'o>(&mut self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
     let (x, y) = self.ipc.cursor_pos()?;
     tracing::debug!(x, y, "hyprland cursor position");
     outputs
@@ -68,11 +70,33 @@ impl CompositorInfo for Hyprland {
       .with_context(|| format!("no monitor contains the cursor at {x},{y}"))
   }
 
-  fn window_rect(&self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
+  fn window_rect(&mut self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
     let WindowHandle::Hyprland { address, .. } = handle else {
       bail!("{handle:?} is not a hyprland window");
     };
     self.ipc.client_rect(address)
+  }
+}
+
+struct Sway {
+  ipc: SwaySource,
+}
+
+impl CompositorInfo for Sway {
+  fn active_output<'o>(&mut self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
+    let name = self.ipc.focused_output()?;
+    tracing::debug!(name = %name, "sway focused output");
+    outputs
+      .iter()
+      .find(|o| o.name.as_deref() == Some(name.as_str()))
+      .with_context(|| format!("sway's focused output {name:?} is not among the monitors"))
+  }
+
+  fn window_rect(&mut self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
+    let &WindowHandle::Sway { con_id, .. } = handle else {
+      bail!("{handle:?} is not a sway window");
+    };
+    self.ipc.window_rect(con_id)
   }
 }
 
@@ -104,7 +128,7 @@ impl Kwin {
 }
 
 impl CompositorInfo for Kwin {
-  fn active_output<'o>(&self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
+  fn active_output<'o>(&mut self, outputs: &'o [OutputInfo]) -> Result<&'o OutputInfo> {
     let name = zbus::block_on(self.proxy.active_output_name())
       .context("asking KWin for its active output")?;
     tracing::debug!(name = %name, "KWin active output");
@@ -114,7 +138,7 @@ impl CompositorInfo for Kwin {
       .with_context(|| format!("KWin's active output {name:?} is not among the monitors"))
   }
 
-  fn window_rect(&self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
+  fn window_rect(&mut self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
     let WindowHandle::Kwin { uuid } = handle else {
       bail!("{handle:?} is not a KWin window");
     };

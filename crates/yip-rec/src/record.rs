@@ -44,7 +44,7 @@ fn resolve_target(
   compositor: Compositor,
 ) -> Result<ResolvedTarget> {
   let active_output = || -> Result<OutputInfo> {
-    let desk = crate::compositor::detect(compositor).context(
+    let mut desk = crate::compositor::detect(compositor).context(
       "--fullscreen needs the compositor to report the active monitor, and \
        this compositor doesn't. pick the monitor with -d",
     )?;

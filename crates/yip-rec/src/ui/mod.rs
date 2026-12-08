@@ -290,12 +290,12 @@ fn apply_input_region(state: &mut UiState) -> Result<()> {
 
 /// moves the chrome along with the recorded window's geometry
 ///
-/// the geometry comes from Hyprland ipc or KWin's D-Bus
+/// the geometry comes from the compositor's ipc
 fn track_window(state: &mut UiState, qh: &QueueHandle<UiState>) {
   let UiMode::Window { handle, .. } = &state.spec.mode else {
     return;
   };
-  let Some(desk) = &state.desk else {
+  let Some(desk) = &mut state.desk else {
     return;
   };
   if state
