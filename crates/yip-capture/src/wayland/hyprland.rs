@@ -253,11 +253,12 @@ impl WaylandCapturer {
 
 /// returns the shm pool's byte size for the announced layout
 ///
-/// the compositor announces the layout, and a layout decode can't read is a
-/// protocol error once it reaches `create_pool` or `create_buffer`. a layout
-/// that passes has a stride of at least one pixel and a pool that fits the
-/// i32 `create_pool` takes, so width, height and stride fit `create_buffer`'s
-/// i32s too
+/// the compositor announces the layout. a zero size or a stride shorter than a
+/// row is a protocol error once it reaches `create_pool` or `create_buffer`,
+/// and a format decode can't read would only waste the copy. a layout that
+/// passes has a stride of at least one row and a pool that fits the i32
+/// `create_pool` takes, so width, height and stride fit `create_buffer`'s i32s
+/// too
 fn shm_pool_size(width: u32, height: u32, stride: u32, format: wl_shm::Format) -> Result<usize> {
   if width == 0 || height == 0 {
     anyhow::bail!("compositor advertised a {width}x{height} buffer for hyprland export");
@@ -288,7 +289,7 @@ mod tests {
   use super::shm_pool_size;
 
   #[test]
-  fn shm_pool_size_rejects_layouts_create_pool_cant_take() {
+  fn shm_pool_size_rejects_layouts_wl_shm_refuses() {
     let argb = Format::Argb8888;
     assert!(shm_pool_size(0, 10, 400, argb).is_err());
     assert!(shm_pool_size(100, 0, 400, argb).is_err());
@@ -297,7 +298,12 @@ mod tests {
     // shorter than a row, which create_buffer refuses
     assert!(shm_pool_size(100, 10, 0, argb).is_err());
     assert!(shm_pool_size(100, 10, 399, argb).is_err());
-    assert!(shm_pool_size(100, 10, 400, Format::Rgb565).is_err());
+  }
+
+  #[test]
+  fn shm_pool_size_rejects_formats_decode_cant_read() {
+    // hyprland announces this for window shares on a 10-bit output
+    assert!(shm_pool_size(100, 10, 400, Format::Xbgr2101010).is_err());
   }
 
   #[test]
