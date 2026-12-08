@@ -130,6 +130,13 @@ impl WaylandCapturer {
     }
   }
 
+  /// whether [`Self::open_window_feed`] has a feed for `handle`
+  ///
+  /// a window without one records as the region it covers
+  pub fn has_window_feed(handle: &WindowHandle) -> bool {
+    matches!(handle, WindowHandle::Kwin { .. }) || handle.ext_identifier().is_some()
+  }
+
   /// opens a recording feed on the window `handle` names
   pub fn open_window_feed<'a>(
     &'a mut self,
@@ -137,25 +144,21 @@ impl WaylandCapturer {
     modifier_query: ModifierQuery<'a>,
     include_cursor: bool,
   ) -> Result<Feed<'a>> {
-    match handle {
-      WindowHandle::Hyprland { identifier, .. } => {
-        let identifier = identifier.as_deref().context(
-          "this window matched no ext-foreign-toplevel-list entry, which recording a hyprland window needs",
-        )?;
-        tracing::debug!(identifier, "recording window over ext-image-copy-capture");
-        Ok(Feed::Ext(self.open_toplevel_stream(
-          identifier,
-          modifier_query,
-          include_cursor,
-        )?))
-      }
-      WindowHandle::Kwin { uuid } => {
-        tracing::debug!(uuid, "recording window over KWin screencast");
-        Ok(Feed::Pipewire(
-          self.open_screencast(Cast::Window(uuid), include_cursor)?,
-        ))
-      }
+    if let WindowHandle::Kwin { uuid } = handle {
+      tracing::debug!(uuid, "recording window over KWin screencast");
+      return Ok(Feed::Pipewire(
+        self.open_screencast(Cast::Window(uuid), include_cursor)?,
+      ));
     }
+    let identifier = handle.ext_identifier().context(
+      "this window matched no ext-foreign-toplevel-list entry, which recording it needs",
+    )?;
+    tracing::debug!(identifier, "recording window over ext-image-copy-capture");
+    Ok(Feed::Ext(self.open_toplevel_stream(
+      identifier,
+      modifier_query,
+      include_cursor,
+    )?))
   }
 
   /// opens a recording stream on `output`

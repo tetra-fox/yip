@@ -81,7 +81,7 @@ fn list_from(source: Box<dyn WindowSource>) -> Vec<WindowRect> {
   })
 }
 
-/// pairs hyprland rects with ext toplevel identifiers in two passes
+/// pairs window rects with ext toplevel identifiers in two passes
 ///
 /// each pass commits a match only when it's 1-to-1 on both sides, so
 /// same-app windows never pair by arbitrary iteration order:
@@ -92,8 +92,8 @@ fn list_from(source: Box<dyn WindowSource>) -> Vec<WindowRect> {
 ///    one unmatched toplevel. covers hyprctl reporting a live page title
 ///    ("X - Mozilla Firefox") while the ext Title is the bare window name
 ///
-/// remaining ambiguity stays unmatched and keeps only its hyprland
-/// address, so recording falls back to the region the window covers.
+/// remaining ambiguity stays unmatched and keeps only its compositor's own
+/// key, so recording falls back to the region the window covers.
 /// wayland can't tell same-(app_id, title) windows apart, so an arbitrary
 /// match could capture the wrong one
 #[cfg(target_os = "linux")]
@@ -146,13 +146,11 @@ pub(crate) fn merge_identifiers(
   rects
 }
 
-/// pairs each unmatched hyprland rect with its one matching toplevel
+/// pairs each unmatched rect with its one matching toplevel
 ///
 /// the match is the one unconsumed toplevel sharing its key, made only when
-/// both sides have exactly one candidate
-///
-/// only hyprland handles take part, since only they have a slot for the
-/// ext identifier
+/// both sides have exactly one candidate. only handles with an empty ext
+/// identifier slot take part
 #[cfg(target_os = "linux")]
 fn match_unique_pass(
   rects: &mut [WindowRect],
@@ -160,14 +158,10 @@ fn match_unique_pass(
   rect_matches: impl Fn(&WindowRect, &WindowRect) -> bool,
   toplevel_matches: impl Fn(&yip_capture::ToplevelInfo, &WindowRect) -> bool,
 ) {
-  const fn unmatched(r: &WindowRect) -> bool {
-    matches!(
-      r.handle,
-      Some(WindowHandle::Hyprland {
-        identifier: None,
-        ..
-      })
-    )
+  fn unmatched(r: &WindowRect) -> bool {
+    r.handle
+      .as_ref()
+      .is_some_and(WindowHandle::awaits_identifier)
   }
   for i in 0..rects.len() {
     let anchor = &rects[i];
@@ -189,8 +183,8 @@ fn match_unique_pass(
       continue;
     };
     let toplevel = slot.take().expect("the filter only yields filled slots");
-    if let Some(WindowHandle::Hyprland { identifier, .. }) = &mut rects[i].handle {
-      *identifier = Some(toplevel.identifier);
+    if let Some(handle) = &mut rects[i].handle {
+      handle.fill_identifier(toplevel.identifier);
     }
   }
 }
@@ -213,10 +207,7 @@ mod tests {
   }
 
   fn identifier(r: &WindowRect) -> Option<&str> {
-    match &r.handle {
-      Some(WindowHandle::Hyprland { identifier, .. }) => identifier.as_deref(),
-      other => panic!("expected a hyprland handle, got {other:?}"),
-    }
+    r.handle.as_ref().and_then(WindowHandle::ext_identifier)
   }
 
   fn top(app: &str, title: &str, id: &str) -> ToplevelInfo {

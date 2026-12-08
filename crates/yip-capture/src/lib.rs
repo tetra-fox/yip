@@ -91,22 +91,32 @@ pub struct ToplevelInfo {
 /// a window as the platform's capture protocols name it
 ///
 /// each variant carries the keys its own capture and geometry paths need, so
-/// a handle reaches only the protocol it belongs to
+/// a handle reaches only the protocol it belongs to. an `identifier` is the
+/// window's ext-foreign-toplevel-list identifier, which ext toplevel capture
+/// and recording take. on hyprland and sway it's set only when the picker
+/// paired the window 1-to-1 by `(app_id, title)`
 #[derive(Clone, Debug)]
 pub enum WindowHandle {
   /// a hyprctl client, by its hex address
   ///
   /// `address` is hyprctl's hex `address` field (e.g. `"0x55cba2a0c0a0"`),
-  /// which `hyprland-toplevel-export-v1` takes directly. `identifier` is the
-  /// ext-foreign-toplevel-list-v1 identifier, set only when the picker paired
-  /// this window 1-to-1 by `(app_id, title)`. stills fall back to it when the
-  /// hyprland protocol is missing, and recording needs it for the ext
-  /// toplevel stream
+  /// which `hyprland-toplevel-export-v1` takes directly. stills fall back to
+  /// `identifier` when the hyprland protocol is missing
   #[cfg(target_os = "linux")]
   Hyprland {
     address: String,
     identifier: Option<String>,
   },
+  /// a sway container, by its ipc id
+  #[cfg(target_os = "linux")]
+  Sway {
+    con_id: i64,
+    identifier: Option<String>,
+  },
+  /// a COSMIC toplevel, which its toplevel-info protocol maps to its
+  /// identifier exactly
+  #[cfg(target_os = "linux")]
+  Cosmic { identifier: String },
   /// a KWin window by its braced internal uuid
   ///
   /// KWin sends it braced (`{...}`). it's the key KWin's window management,
@@ -116,6 +126,45 @@ pub enum WindowHandle {
   /// a win32 HWND as an isize address, grabbed with PrintWindow
   #[cfg(target_os = "windows")]
   Win32 { hwnd: isize },
+}
+
+#[cfg(target_os = "linux")]
+impl WindowHandle {
+  /// the window's ext-foreign-toplevel-list identifier, when known
+  pub fn ext_identifier(&self) -> Option<&str> {
+    match self {
+      Self::Hyprland { identifier, .. } | Self::Sway { identifier, .. } => identifier.as_deref(),
+      Self::Cosmic { identifier } => Some(identifier),
+      Self::Kwin { .. } => None,
+    }
+  }
+
+  /// whether the handle has an identifier slot a picker match still has to
+  /// fill
+  pub const fn awaits_identifier(&self) -> bool {
+    matches!(
+      self,
+      Self::Hyprland {
+        identifier: None,
+        ..
+      } | Self::Sway {
+        identifier: None,
+        ..
+      }
+    )
+  }
+
+  /// fills the slot [`Self::awaits_identifier`] reports
+  ///
+  /// a handle with its identifier already set keeps it
+  pub fn fill_identifier(&mut self, ext_identifier: String) {
+    match self {
+      Self::Hyprland { identifier, .. } | Self::Sway { identifier, .. } => {
+        identifier.get_or_insert(ext_identifier);
+      }
+      Self::Cosmic { .. } | Self::Kwin { .. } => {}
+    }
+  }
 }
 
 /// the driver's supported dmabuf modifiers for a DRM fourcc

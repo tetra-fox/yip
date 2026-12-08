@@ -573,26 +573,22 @@ impl crate::Capturer for WaylandCapturer {
       OutputDelivery::Cpu => None,
       OutputDelivery::GpuPreferred(query) => Some(query),
     };
-    let (address, identifier) = match handle {
-      WindowHandle::Hyprland {
-        address,
-        identifier,
-      } => (address, identifier),
-      WindowHandle::Kwin { uuid } => {
-        let OutputPath::Kwin { stills, .. } = &self.bindings.output_path else {
-          anyhow::bail!(
-            "capturing a KWin window needs KWin's screenshot interface, which yip only uses without ext-image-copy-capture"
-          );
-        };
-        tracing::debug!("capturing window over KWin ScreenShot2");
-        return stills
-          .capture_window(uuid, include_cursor)
-          .map(OutputCapture::from_toplevel_frame);
-      }
-    };
+    if let WindowHandle::Kwin { uuid } = handle {
+      let OutputPath::Kwin { stills, .. } = &self.bindings.output_path else {
+        anyhow::bail!(
+          "capturing a KWin window needs KWin's screenshot interface, which yip only uses without ext-image-copy-capture"
+        );
+      };
+      tracing::debug!("capturing window over KWin ScreenShot2");
+      return stills
+        .capture_window(uuid, include_cursor)
+        .map(OutputCapture::from_toplevel_frame);
+    }
     // hyprland-native path first: no metadata matching, no ambiguity
     // between same-app duplicate windows
-    if self.bindings.hypr_export_mgr.is_some() {
+    if let WindowHandle::Hyprland { address, .. } = handle
+      && self.bindings.hypr_export_mgr.is_some()
+    {
       match hyprland::parse_hyprland_address(address) {
         Ok(toplevel) => {
           tracing::debug!("capturing window over hyprland-toplevel-export-v1");
@@ -603,15 +599,13 @@ impl crate::Capturer for WaylandCapturer {
         }
       }
     }
-    // ext path: portable, but the picker's (app_id, title) matcher
-    // only yields an identifier when the pair is unambiguous both sides
-    if let Some(identifier) = identifier.as_deref() {
+    if let Some(identifier) = handle.ext_identifier() {
       tracing::debug!("capturing window over ext-foreign-toplevel image capture");
       return self.capture_ext_toplevel(identifier, modifier_query, include_cursor);
     }
     anyhow::bail!(
-      "no usable handle for hyprland window {address:?}: hyprland-toplevel-export-v1 is missing \
-       or the address didn't parse, and the window matched no ext-foreign-toplevel-list entry"
+      "no way to capture window {handle:?}: it matched no ext-foreign-toplevel-list entry, \
+       and no compositor-specific window capture applies"
     );
   }
 }

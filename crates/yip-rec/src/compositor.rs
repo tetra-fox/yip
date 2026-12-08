@@ -69,10 +69,10 @@ impl CompositorInfo for Hyprland {
   }
 
   fn window_rect(&self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
-    match handle {
-      WindowHandle::Hyprland { address, .. } => self.ipc.client_rect(address),
-      WindowHandle::Kwin { .. } => bail!("a KWin window has no hyprland address"),
-    }
+    let WindowHandle::Hyprland { address, .. } = handle else {
+      bail!("{handle:?} is not a hyprland window");
+    };
+    self.ipc.client_rect(address)
   }
 }
 
@@ -116,7 +116,7 @@ impl CompositorInfo for Kwin {
 
   fn window_rect(&self, handle: &WindowHandle) -> Result<yip_capture::Rect> {
     let WindowHandle::Kwin { uuid } = handle else {
-      bail!("a hyprland window has no KWin uuid");
+      bail!("{handle:?} is not a KWin window");
     };
     let info = zbus::block_on(self.proxy.get_window_info(uuid))
       .context("asking KWin for the window's geometry")?;

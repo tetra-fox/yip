@@ -290,15 +290,8 @@ fn pick_recording_area(
     .context("picked selection is outside every monitor")?;
   let rx = f64::from(output.physical_width) / f64::from(output.logical_width);
   let ry = f64::from(output.physical_height) / f64::from(output.logical_height);
-  // a hyprland window with no ext identifier has no feed of its own, so it
-  // records as the region it covers
-  if let Some(
-    handle @ (WindowHandle::Hyprland {
-      identifier: Some(_),
-      ..
-    }
-    | WindowHandle::Kwin { .. }),
-  ) = picked.handle
+  if let Some(handle) = picked.handle
+    && WaylandCapturer::has_window_feed(&handle)
   {
     // window click: recorded by the window's feed, not a monitor crop. the
     // rect only places the panel, and stays signed since windows can hang
