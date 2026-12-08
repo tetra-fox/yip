@@ -83,7 +83,7 @@ struct Window {
   overlay: OverlaySurface,
   placement_index: usize,
   /// the output's logical size, which a configure that leaves the size to
-  /// us gets
+  /// the client gets
   output_size: (u32, u32),
   /// last surface-local logical size from a Configure event
   logical_w: u32,
@@ -596,7 +596,7 @@ fn apply_scaling_change(state: &mut AppState, idx: usize) {
 /// all take wl_fixed_t (24.8) coordinates, so sub-pixel nudges on HiDPI hit
 /// exact pixels and the compositor's Motion echo matches `cursor_vd`
 enum WaylandWarp {
-  /// pointer-warp-v1, to a position on one of our surfaces
+  /// pointer-warp-v1, to a position on one of the picker's surfaces
   PointerWarp(WpPointerWarpV1),
   /// wlr-virtual-pointer-v1's relative `motion` (wlroots, Hyprland)
   VirtualPointer(ZwlrVirtualPointerV1),

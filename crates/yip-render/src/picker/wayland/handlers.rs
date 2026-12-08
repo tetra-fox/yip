@@ -373,14 +373,14 @@ impl AppState {
   }
 
   /// applies a configure to the window on `surface`, sized `size` in logical
-  /// pixels or left to us
+  /// pixels or left to the client
   ///
-  /// sctk ack_configure'd before calling us
+  /// sctk acks the configure before calling this
   fn overlay_configured(&mut self, surface: &WlSurface, size: Option<(u32, u32)>) {
     let Some(&idx) = self.surface_to_window.get(&surface.id()) else {
       return;
     };
-    // an overlay covers its output, so a size left to us is the output's
+    // an overlay covers its output, so a size left to the client is the output's
     let (w, h) = size.unwrap_or(self.windows[idx].output_size);
     self.windows[idx].logical_w = w.max(1);
     self.windows[idx].logical_h = h.max(1);
