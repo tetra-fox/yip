@@ -478,8 +478,8 @@ delegate_shm!(AppState);
 delegate_noop!(AppState: WpViewporter);
 delegate_noop!(AppState: WpViewport);
 delegate_noop!(AppState: WpFractionalScaleManagerV1);
-// virtual-pointer protocol: no events at the manager or per-pointer object
 delegate_noop!(AppState: WpPointerWarpV1);
+// virtual-pointer protocol: no events at the manager or per-pointer object
 delegate_noop!(AppState: ZwlrVirtualPointerManagerV1);
 delegate_noop!(AppState: ZwlrVirtualPointerV1);
 // KWin fake input: requests only, the protocol defines no events
