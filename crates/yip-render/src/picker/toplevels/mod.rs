@@ -44,8 +44,7 @@ pub(crate) struct WindowRect {
   /// handle the picker passes to `capture_toplevel` when the rect is clicked
   ///
   /// a hyprland handle's ext identifier starts `None` and
-  /// [`merge_identifiers`] fills it when the match is 1-to-1. it drops a
-  /// sway handle's identifier that the capturer can't capture
+  /// [`merge_identifiers`] fills it when the match is 1-to-1
   pub handle: Option<WindowHandle>,
 }
 
@@ -90,11 +89,10 @@ fn list_from(source: Box<dyn WindowSource>) -> Vec<WindowRect> {
 
 /// pairs window rects with ext toplevel identifiers in two passes
 ///
-/// first it clears every optional identifier `toplevels` doesn't list, so
-/// a compositor-supplied one reaches capture only when the capturer can
-/// capture that toplevel. sway 1.11 reports identifiers but has no toplevel
-/// capture source. each pass commits a match only when it's 1-to-1 on both sides, so
-/// same-app windows never pair by arbitrary iteration order:
+/// a rect whose compositor already reported its identifier keeps it, and
+/// its toplevel pairs with no other rect. each pass commits a match only
+/// when it's 1-to-1 on both sides, so same-app windows never pair by
+/// arbitrary iteration order:
 ///
 /// 1. exact `(app_id, title)`, when the pair appears exactly once on each
 ///    side
@@ -116,17 +114,18 @@ pub(crate) fn merge_identifiers(
     toplevels = toplevels.len(),
     "merging window identifiers",
   );
-  for handle in rects.iter_mut().filter_map(|r| r.handle.as_mut()) {
-    if handle
-      .ext_identifier()
-      .is_some_and(|id| !toplevels.iter().any(|t| t.identifier == id))
-    {
-      handle.clear_identifier();
-    }
-  }
-  // `Option` so take() removes consumed entries without resizing the vec
-  let mut unconsumed: Vec<Option<yip_capture::ToplevelInfo>> =
-    toplevels.into_iter().map(Some).collect();
+  // `Option` so take() removes consumed entries without resizing the vec.
+  // a toplevel a rect already names is taken, so no other rect pairs with it
+  let mut unconsumed: Vec<Option<yip_capture::ToplevelInfo>> = toplevels
+    .into_iter()
+    .map(|t| {
+      let named = rects
+        .iter()
+        .filter_map(|r| r.handle.as_ref()?.ext_identifier())
+        .any(|id| id == t.identifier);
+      (!named).then_some(t)
+    })
+    .collect();
 
   match_unique_pass(
     &mut rects,
@@ -259,25 +258,24 @@ mod tests {
   }
 
   #[test]
-  fn merge_identifiers_drops_an_identifier_the_capturer_lacks() {
-    // sway 1.11 reports identifiers over ipc without toplevel capture, so
-    // the capturer's snapshot is empty
-    let out = merge_identifiers(vec![sway("foot", "shell", "foot-1")], Vec::new());
-    assert!(identifier(&out[0]).is_none());
+  fn merge_identifiers_never_swaps_a_reported_identifier() {
+    // a snapshot taken before "b" mapped. "a" must not land on it too
+    let rects = vec![sway("foot", "foot", "a"), sway("foot", "foot", "b")];
+    let tops = vec![top("foot", "foot", "a")];
+    let out = merge_identifiers(rects, tops);
+    assert_eq!(identifier(&out[0]), Some("a"));
+    assert_eq!(identifier(&out[1]), Some("b"));
   }
 
   #[test]
-  fn merge_identifiers_keeps_an_identifier_the_capturer_lists() {
-    // same app_id and title on the toplevel side, so no pass could pair
-    // them again
-    let rects = vec![
-      sway("foot", "vim", "foot-1"),
-      sway("foot", "htop", "foot-2"),
-    ];
-    let tops = vec![top("foot", "foot", "foot-1"), top("foot", "foot", "foot-2")];
+  fn merge_identifiers_skips_toplevels_a_rect_already_names() {
+    // the sway rect names "a", so the hyprland-style rect must not pair
+    // with it by app_id
+    let rects = vec![sway("foot", "vim", "a"), rect("foot", "htop")];
+    let tops = vec![top("foot", "vim", "a")];
     let out = merge_identifiers(rects, tops);
-    assert_eq!(identifier(&out[0]), Some("foot-1"));
-    assert_eq!(identifier(&out[1]), Some("foot-2"));
+    assert_eq!(identifier(&out[0]), Some("a"));
+    assert!(identifier(&out[1]).is_none());
   }
 
   #[test]

@@ -2,9 +2,8 @@
 //!
 //! reads the container tree over `$SWAYSOCK`. sway 1.11 and later report each
 //! view's ext-foreign-toplevel-list identifier there, which pairs a rect with
-//! its capture source exactly. toplevel capture arrived in sway 1.12, so on
-//! 1.11 [`super::merge_identifiers`] drops the identifier and a window
-//! records as the region it covers
+//! its toplevel exactly. capturing that toplevel needs sway 1.12, the first
+//! with ext-foreign-toplevel-image-capture-source-manager-v1
 
 use anyhow::{Context, Result};
 use swayipc::{Connection, Node, NodeType};
