@@ -14,6 +14,13 @@
 //! the driver's modifiers and nothing else, so a producer that can't share a
 //! dmabuf fails negotiation instead of falling back to memory
 //!
+//! dmabuf streams ask for explicit sync when a render node can wait on
+//! timeline syncobjs: each frame then waits on its acquire point and signals
+//! its release point once the sink has read it. a producer that answers with
+//! plain dmabufs gets the implicit fence wait in [`wait_for_writes`]. mutter
+//! on NVIDIA hands out dmabufs only with explicit sync, since that driver
+//! attaches no implicit fences
+//!
 //! PipeWire negotiates a format only for an active stream, so the stream
 //! connects active and pauses as soon as the producer has fixated one. that
 //! settles the frame size before the caller builds its sink, and nothing
@@ -24,18 +31,20 @@
 //! sink built for the new size
 
 use std::cell::RefCell;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use drm::control::Device as _;
 use drm_fourcc::DrmFourcc;
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 use pw::stream::{StreamFlags, StreamRc, StreamState};
+use spa::buffer::meta::MetaSyncTimeline;
 use spa::buffer::{ChunkFlags, DataType};
 use spa::param::ParamType;
 use spa::param::format::{FormatProperties, MediaSubtype, MediaType};
@@ -66,6 +75,9 @@ const SPA_FORMATS: [(u32, VideoFormat); 4] = [
 ///
 /// past this the stream gives up on a stalled negotiation
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// how long a frame waits for the producer to reach its acquire point
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// a PipeWire node a compositor casts into, and the cast feeding it
 ///
@@ -169,6 +181,11 @@ struct Shared {
   /// set by [`Command::Start`]. frames from before that are handed straight
   /// back
   sink: Option<(FrameSink, (u32, u32))>,
+  /// the device dmabuf frames wait and signal syncobjs on
+  ///
+  /// `None` for memory streams, and where no render node has timeline
+  /// syncobjs. the stream then asks for no explicit sync
+  sync: Option<SyncDevice>,
   events: Sender<StreamEvent>,
 }
 
@@ -308,9 +325,18 @@ fn stream_thread(
     *pw::keys::MEDIA_ROLE => "Screen",
   };
   let stream = StreamRc::new(core, "yip-video", props)?;
+  let sync = if memory {
+    None
+  } else {
+    // without one, frames fall back to the implicit fence wait
+    SyncDevice::open()
+      .inspect_err(|e| tracing::debug!("no explicit sync for the PipeWire stream: {e:#}"))
+      .ok()
+  };
   let shared = Rc::new(RefCell::new(Shared {
     format: None,
     sink: None,
+    sync,
     events,
   }));
   let listener = stream
@@ -546,27 +572,14 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
   // trace, since a resizing cast window renegotiates every animation frame
   tracing::trace!(?format, "producer fixated a format");
   let first = shared.borrow_mut().format.replace(format).is_none();
-  let data_types = if format.modifier.is_some() {
-    1 << DataType::DmaBuf.as_raw()
-  } else {
-    (1 << DataType::MemFd.as_raw()) | (1 << DataType::MemPtr.as_raw())
-  };
-  let buffers = serialize(Object {
-    type_: SpaTypes::ObjectParamBuffers.as_raw(),
-    id: ParamType::Buffers.as_raw(),
-    properties: vec![Property::new(
-      spa::sys::SPA_PARAM_BUFFERS_dataType,
-      Value::Choice(ChoiceValue::Int(Choice(
-        ChoiceFlags::empty(),
-        ChoiceEnum::Flags {
-          default: data_types,
-          flags: vec![data_types],
-        },
-      ))),
-    )],
-  })?;
+  let explicit_sync = format.modifier.is_some() && shared.borrow().sync.is_some();
+  let params = buffer_params(format.modifier.is_some(), explicit_sync)?;
+  let mut pods = params
+    .iter()
+    .map(|bytes| Pod::from_bytes(bytes).context("buffers pod"))
+    .collect::<Result<Vec<_>>>()?;
   stream
-    .update_params(&mut [Pod::from_bytes(&buffers).context("buffers pod")?])
+    .update_params(&mut pods)
     .context("answering the format with its buffers")?;
   if first {
     stream
@@ -575,6 +588,67 @@ fn on_format(stream: &pw::stream::Stream, shared: &RefCell<Shared>, param: &Pod)
   }
   shared.borrow().report(StreamEvent::Format(format));
   Ok(())
+}
+
+/// the Buffers and Meta params that answer a fixated format
+///
+/// the explicit sync layout comes first, with two extra blocks for the
+/// acquire and release syncobjs. the plain layout after it is what a
+/// producer without explicit sync picks
+fn buffer_params(dmabuf: bool, explicit_sync: bool) -> Result<Vec<Vec<u8>>> {
+  let data_types = if dmabuf {
+    1 << DataType::DmaBuf.as_raw()
+  } else {
+    (1 << DataType::MemFd.as_raw()) | (1 << DataType::MemPtr.as_raw())
+  };
+  let data_type = || {
+    Property::new(
+      spa::sys::SPA_PARAM_BUFFERS_dataType,
+      Value::Choice(ChoiceValue::Int(Choice(
+        ChoiceFlags::empty(),
+        ChoiceEnum::Flags {
+          default: data_types,
+          flags: vec![data_types],
+        },
+      ))),
+    )
+  };
+  let mut params = Vec::new();
+  if explicit_sync {
+    params.push(serialize(Object {
+      type_: SpaTypes::ObjectParamBuffers.as_raw(),
+      id: ParamType::Buffers.as_raw(),
+      properties: vec![
+        data_type(),
+        Property::new(spa::sys::SPA_PARAM_BUFFERS_blocks, Value::Int(3)),
+        Property {
+          key: spa::sys::SPA_PARAM_BUFFERS_metaType,
+          flags: PropertyFlags::MANDATORY,
+          value: Value::Int(1 << spa::sys::SPA_META_SyncTimeline),
+        },
+      ],
+    })?);
+  }
+  params.push(serialize(Object {
+    type_: SpaTypes::ObjectParamBuffers.as_raw(),
+    id: ParamType::Buffers.as_raw(),
+    properties: vec![data_type()],
+  })?);
+  if explicit_sync {
+    let size = i32::try_from(size_of::<MetaSyncTimeline>()).expect("a meta struct fits an i32");
+    params.push(serialize(Object {
+      type_: SpaTypes::ObjectParamMeta.as_raw(),
+      id: ParamType::Meta.as_raw(),
+      properties: vec![
+        Property::new(
+          spa::sys::SPA_PARAM_META_type,
+          Value::Id(Id(spa::sys::SPA_META_SyncTimeline)),
+        ),
+        Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(size)),
+      ],
+    })?);
+  }
+  Ok(params)
 }
 
 /// passes the newest queued frame to the sink
@@ -618,8 +692,34 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
     return Ok(());
   };
   let format = s.format.expect("buffers flow only after a format");
-  let [data] = buffer.datas_mut() else {
-    bail!("the producer sent a multi-plane frame: yip reads single-plane frames");
+  // copied out, since the datas borrow the buffer mutably
+  let points = buffer
+    .find_meta::<MetaSyncTimeline>()
+    .map(|t| (t.acquire_point(), t.release_point()));
+  let (data, timeline) = match buffer.datas_mut() {
+    [data] => (data, None),
+    [data, acquire, release]
+      if acquire.type_().as_raw() == spa::sys::SPA_DATA_SyncObj
+        && release.type_().as_raw() == spa::sys::SPA_DATA_SyncObj =>
+    {
+      let (acquire_point, release_point) =
+        points.context("the producer sent syncobjs without timeline points")?;
+      let sync = s
+        .sync
+        .as_ref()
+        .context("the producer sent syncobjs, which yip didn't ask for")?;
+      // SAFETY: both fds belong to the dequeued buffer, which stays dequeued
+      // until `buffer` drops at the end of this function
+      let (acquire, release) = unsafe {
+        (
+          BorrowedFd::borrow_raw(acquire.fd()),
+          BorrowedFd::borrow_raw(release.fd()),
+        )
+      };
+      sync.wait(acquire, acquire_point)?;
+      (data, Some((sync, release, release_point)))
+    }
+    _ => bail!("the producer sent a multi-plane frame: yip reads single-plane frames"),
   };
   let chunk = data.chunk();
   let stride = u32::try_from(chunk.stride())
@@ -630,7 +730,9 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
       // SAFETY: the fd belongs to the dequeued buffer, which stays dequeued
       // until `buffer` drops at the end of this function
       let fd = unsafe { BorrowedFd::borrow_raw(data.fd()) };
-      wait_for_writes(fd)?;
+      if timeline.is_none() {
+        wait_for_writes(fd)?;
+      }
       Frame::Dmabuf(DmabufHandle {
         fd: fd.try_clone_to_owned().context("dup dmabuf fd")?,
         width: format.width,
@@ -658,17 +760,134 @@ fn on_process(stream: &pw::stream::Stream, shared: &RefCell<Shared>) -> Result<(
     }
     (other, _) => bail!("the producer sent a {other:?} frame, which yip didn't ask for"),
   };
-  if sink(frame)? {
+  let notify = sink(frame);
+  // signaled whatever the sink made of the frame, since the producer won't
+  // reuse the buffer before it
+  if let Some((sync, release, point)) = timeline {
+    sync.signal(release, point)?;
+  }
+  if notify? {
     s.report(StreamEvent::Frame);
   }
   Ok(())
 }
 
+/// a DRM render node that can wait on and signal timeline syncobjs
+///
+/// syncobjs are DRM core objects, so any such node takes the producer's,
+/// whichever gpu it renders on
+struct SyncDevice(std::fs::File);
+
+impl AsFd for SyncDevice {
+  fn as_fd(&self) -> BorrowedFd<'_> {
+    self.0.as_fd()
+  }
+}
+
+impl drm::Device for SyncDevice {}
+impl drm::control::Device for SyncDevice {}
+
+impl SyncDevice {
+  /// opens the first render node with timeline syncobjs
+  fn open() -> Result<Self> {
+    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+      .context("listing /dev/dri")?
+      .filter_map(|entry| {
+        // an entry that can't be read is a node this can't open either
+        let path = entry.ok()?.path();
+        path
+          .file_name()?
+          .to_str()?
+          .starts_with("renderD")
+          .then_some(path)
+      })
+      .collect();
+    nodes.sort();
+    for path in nodes {
+      let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+      {
+        Ok(file) => file,
+        Err(e) => {
+          tracing::debug!(path = %path.display(), "opening a render node for syncobjs: {e}");
+          continue;
+        }
+      };
+      let device = Self(file);
+      match drm::Device::get_driver_capability(&device, drm::DriverCapability::TimelineSyncObj) {
+        Ok(0) => tracing::debug!(path = %path.display(), "render node has no timeline syncobjs"),
+        Ok(_) => {
+          tracing::debug!(path = %path.display(), "timeline syncobjs on this render node");
+          return Ok(device);
+        }
+        Err(e) => tracing::debug!(path = %path.display(), "querying timeline syncobjs: {e}"),
+      }
+    }
+    bail!("no render node has timeline syncobjs")
+  }
+
+  /// waits until the producer's syncobj reaches `point`
+  fn wait(&self, syncobj: BorrowedFd<'_>, point: u64) -> Result<()> {
+    let handle = self
+      .fd_to_syncobj(syncobj, false)
+      .context("importing the frame's acquire syncobj")?;
+    let deadline = monotonic_nanos().saturating_add(
+      i64::try_from(ACQUIRE_TIMEOUT.as_nanos()).expect("the acquire timeout fits an i64"),
+    );
+    // waits for submit too, in case the producer queued the frame before its
+    // rendering had a fence
+    let waited = self
+      .syncobj_timeline_wait(&[handle], &[point], deadline, true, true, false)
+      .with_context(|| {
+        format!(
+          "waiting {}s for the frame's acquire point",
+          ACQUIRE_TIMEOUT.as_secs()
+        )
+      });
+    self.destroy(handle);
+    waited.map(drop)
+  }
+
+  /// tells the producer the frame's buffer is free again
+  fn signal(&self, syncobj: BorrowedFd<'_>, point: u64) -> Result<()> {
+    let handle = self
+      .fd_to_syncobj(syncobj, false)
+      .context("importing the frame's release syncobj")?;
+    let signaled = self
+      .syncobj_timeline_signal(&[handle], &[point])
+      .context("signaling the frame's release point");
+    self.destroy(handle);
+    signaled
+  }
+
+  fn destroy(&self, handle: drm::control::syncobj::Handle) {
+    // the handle is only this device's name for the producer's syncobj, so
+    // a leak costs a table slot and nothing the producer sees
+    if let Err(e) = self.destroy_syncobj(handle) {
+      tracing::debug!("destroying a syncobj handle: {e}");
+    }
+  }
+}
+
+/// CLOCK_MONOTONIC in nanoseconds, the clock syncobj waits take deadlines on
+fn monotonic_nanos() -> i64 {
+  let mut now = libc::timespec {
+    tv_sec: 0,
+    tv_nsec: 0,
+  };
+  // SAFETY: one valid timespec. CLOCK_MONOTONIC always exists on linux
+  unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+  now.tv_sec * 1_000_000_000 + now.tv_nsec
+}
+
 /// waits until the producer's gpu writes to the dmabuf have landed
 ///
-/// a producer without explicit sync may queue the buffer with its rendering
-/// still in flight, and polling a dmabuf for reading waits on its write
-/// fences. returns at once when none are pending
+/// for producers that picked the layout without explicit sync. they may
+/// queue the buffer with rendering still in flight, and polling a dmabuf for
+/// reading waits on its write fences. returns at once when none are pending.
+/// a driver that attaches no fences leaves nothing to wait on
 fn wait_for_writes(fd: BorrowedFd<'_>) -> Result<()> {
   let mut pfd = libc::pollfd {
     fd: fd.as_raw_fd(),
