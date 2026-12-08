@@ -23,7 +23,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 
 use yip_capture::BufferTransform;
 
-use super::{POLL_INTERVAL, Source, Target, pool, upload};
+use super::{Magnifier, POLL_INTERVAL, Source, Target, pool, upload};
 use crate::picker::wayland::AppState;
 
 pub(super) struct Ext {
@@ -115,22 +115,30 @@ fn ext(state: &mut AppState) -> Option<&mut Ext> {
 /// shows the region around the cursor from the last ready frame, and keeps
 /// one capture in flight on the cursor's output
 pub(super) fn request(state: &mut AppState, target: &Target) {
-  let qh = state.qh.clone();
   let window = target.window;
-  let Some(ext) = ext(state) else {
+  let AppState {
+    mag:
+      Some(Magnifier {
+        source:
+          Source::Ext(Ext {
+            sources,
+            capture,
+            sessions,
+          }),
+        ..
+      }),
+    qh,
+    ..
+  } = state
+  else {
     return;
   };
-  let Ext {
-    sources,
-    capture,
-    sessions,
-  } = ext;
   let session = sessions.entry(window).or_insert_with(|| {
     tracing::debug!(window, "magnifier capture session opened");
-    let source = sources.create_source(&target.wl_output, &qh, ());
+    let source = sources.create_source(&target.wl_output, qh, ());
     // cursor excluded: its sprite would sit exactly on the pixels being
     // magnified
-    let session = capture.create_session(&source, Options::empty(), &qh, window);
+    let session = capture.create_session(&source, Options::empty(), qh, window);
     Session {
       source,
       session,
@@ -204,8 +212,18 @@ fn allocate(state: &mut AppState, window: usize) -> bool {
 /// captures into the buffer that isn't the front, unless a capture is
 /// already in flight
 fn start_capture(state: &mut AppState, window: usize) {
-  let qh = state.qh.clone();
-  let Some(session) = ext(state).and_then(|e| e.sessions.get_mut(&window)) else {
+  let AppState {
+    mag: Some(Magnifier {
+      source: Source::Ext(ext),
+      ..
+    }),
+    qh,
+    ..
+  } = state
+  else {
+    return;
+  };
+  let Some(session) = ext.sessions.get_mut(&window) else {
     return;
   };
   if session.in_flight.is_some()
@@ -217,7 +235,7 @@ fn start_capture(state: &mut AppState, window: usize) {
   }
   let index = session.front.map_or(0, |f| 1 - f.buffer);
   let buffer = &mut session.buffers[index];
-  let frame = session.session.create_frame(&qh, window);
+  let frame = session.session.create_frame(qh, window);
   frame.attach_buffer(buffer.buffer.wl_buffer());
   if let Some(Damage(x0, y0, x1, y1)) = buffer.owed.take() {
     frame.damage_buffer(x0, y0, x1 - x0, y1 - y0);

@@ -9,7 +9,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
   zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
-use super::{Source, Target, pool, upload};
+use super::{Magnifier, Source, Target, pool, upload};
 use crate::picker::wayland::AppState;
 
 pub(super) struct Screencopy {
@@ -83,8 +83,15 @@ fn screencopy(state: &mut AppState) -> Option<&mut Screencopy> {
 /// captures pace themselves at about the compositor's rate. a capture that
 /// can never succeed turns the magnifier off instead
 pub(super) fn request(state: &mut AppState, target: &Target) {
-  let qh = state.qh.clone();
-  let Some(sc) = screencopy(state) else {
+  let AppState {
+    mag: Some(Magnifier {
+      source: Source::Screencopy(sc),
+      ..
+    }),
+    qh,
+    ..
+  } = state
+  else {
     return;
   };
   if sc.capture.is_some()
@@ -109,7 +116,7 @@ pub(super) fn request(state: &mut AppState, target: &Target) {
     region.min_y as i32,
     region.width() as i32,
     region.height() as i32,
-    &qh,
+    qh,
     (),
   );
   sc.capture = Some(MagCapture {
@@ -159,24 +166,26 @@ fn finish(state: &mut AppState) {
 /// with the empty commit that latches it, so the compositor's next paint
 /// triggers the capture
 fn arm_frame(state: &mut AppState, window: usize) {
-  if state.outcome.is_some() {
-    return;
-  }
-  let Some(surface) = state
-    .windows
-    .get(window)
-    .map(|w| w.overlay.wl_surface().clone())
+  let AppState {
+    mag: Some(Magnifier {
+      source: Source::Screencopy(sc),
+      ..
+    }),
+    qh,
+    windows,
+    outcome: None,
+    ..
+  } = state
   else {
-    return;
-  };
-  let qh = state.qh.clone();
-  let Some(sc) = screencopy(state) else {
     return;
   };
   if sc.frame_window.is_some() {
     return;
   }
-  surface.frame(&qh, surface.clone());
+  let Some(surface) = windows.get(window).map(|w| w.overlay.wl_surface()) else {
+    return;
+  };
+  surface.frame(qh, surface.clone());
   surface.commit();
   sc.frame_window = Some(window);
 }
