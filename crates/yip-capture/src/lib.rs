@@ -106,8 +106,8 @@ pub struct ToplevelInfo {
 /// window's ext-foreign-toplevel-list identifier, which ext toplevel capture
 /// and recording take. on hyprland it's set only when the picker paired the
 /// window 1-to-1 with a listed toplevel, by `(app_id, title)` or else by
-/// `app_id` alone. sway reports it over ipc, and the
-/// picker pairs a sway view only when sway reports none for it
+/// `app_id` alone. sway reports it over ipc, and the picker keeps it only
+/// when the capturer lists that toplevel
 #[derive(Clone, Debug)]
 pub enum WindowHandle {
   /// a hyprctl client, by its hex address
@@ -175,6 +175,16 @@ impl WindowHandle {
       Self::Hyprland { identifier, .. } | Self::Sway { identifier, .. } => {
         identifier.get_or_insert(ext_identifier);
       }
+      Self::Cosmic { .. } | Self::Kwin { .. } => {}
+    }
+  }
+
+  /// empties the slot [`Self::fill_identifier`] fills
+  ///
+  /// a COSMIC handle has no such slot and keeps its identifier
+  pub fn clear_identifier(&mut self) {
+    match self {
+      Self::Hyprland { identifier, .. } | Self::Sway { identifier, .. } => *identifier = None,
       Self::Cosmic { .. } | Self::Kwin { .. } => {}
     }
   }

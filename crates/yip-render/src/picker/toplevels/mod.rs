@@ -44,7 +44,8 @@ pub(crate) struct WindowRect {
   /// handle the picker passes to `capture_toplevel` when the rect is clicked
   ///
   /// a hyprland handle's ext identifier starts `None` and
-  /// [`merge_identifiers`] fills it when the match is 1-to-1
+  /// [`merge_identifiers`] fills it when the match is 1-to-1. it drops a
+  /// sway handle's identifier that the capturer can't capture
   pub handle: Option<WindowHandle>,
 }
 
@@ -89,7 +90,10 @@ fn list_from(source: Box<dyn WindowSource>) -> Vec<WindowRect> {
 
 /// pairs window rects with ext toplevel identifiers in two passes
 ///
-/// each pass commits a match only when it's 1-to-1 on both sides, so
+/// first it clears every optional identifier `toplevels` doesn't list, so
+/// a compositor-supplied one reaches capture only when the capturer can
+/// capture that toplevel. sway 1.11 reports identifiers but has no toplevel
+/// capture source. each pass commits a match only when it's 1-to-1 on both sides, so
 /// same-app windows never pair by arbitrary iteration order:
 ///
 /// 1. exact `(app_id, title)`, when the pair appears exactly once on each
@@ -112,6 +116,14 @@ pub(crate) fn merge_identifiers(
     toplevels = toplevels.len(),
     "merging window identifiers",
   );
+  for handle in rects.iter_mut().filter_map(|r| r.handle.as_mut()) {
+    if handle
+      .ext_identifier()
+      .is_some_and(|id| !toplevels.iter().any(|t| t.identifier == id))
+    {
+      handle.clear_identifier();
+    }
+  }
   // `Option` so take() removes consumed entries without resizing the vec
   let mut unconsumed: Vec<Option<yip_capture::ToplevelInfo>> =
     toplevels.into_iter().map(Some).collect();
@@ -234,6 +246,35 @@ mod tests {
     let out = merge_identifiers(rects, tops);
     assert_eq!(identifier(&out[0]), Some("kitty-1"));
     assert_eq!(identifier(&out[1]), Some("fx-1"));
+  }
+
+  fn sway(app: &str, title: &str, id: &str) -> WindowRect {
+    WindowRect {
+      handle: Some(WindowHandle::Sway {
+        con_id: 1,
+        identifier: Some(id.into()),
+      }),
+      ..rect(app, title)
+    }
+  }
+
+  #[test]
+  fn merge_identifiers_drops_an_identifier_the_capturer_lacks() {
+    // sway 1.11 reports identifiers over ipc without toplevel capture, so
+    // the capturer's snapshot is empty
+    let out = merge_identifiers(vec![sway("foot", "shell", "foot-1")], Vec::new());
+    assert!(identifier(&out[0]).is_none());
+  }
+
+  #[test]
+  fn merge_identifiers_keeps_an_identifier_the_capturer_lists() {
+    // same app_id and title on the toplevel side, so no pass could pair
+    // them again
+    let rects = vec![sway("foot", "vim", "foot-1"), sway("foot", "htop", "foot-2")];
+    let tops = vec![top("foot", "foot", "foot-1"), top("foot", "foot", "foot-2")];
+    let out = merge_identifiers(rects, tops);
+    assert_eq!(identifier(&out[0]), Some("foot-1"));
+    assert_eq!(identifier(&out[1]), Some("foot-2"));
   }
 
   #[test]
