@@ -51,8 +51,6 @@ struct State {
   toplevels: Vec<Toplevel>,
   /// whether each workspace is active, by workspace object
   workspaces: HashMap<ObjectId, bool>,
-  /// set when a cosmic handle is requested, cleared by the info's done
-  awaiting_done: bool,
 }
 
 struct Toplevel {
@@ -63,6 +61,9 @@ struct Toplevel {
   minimized: bool,
   activated: bool,
   workspaces: Vec<ObjectId>,
+  /// set by the handle's first state event, which COSMIC sends together
+  /// with its outputs, geometry and workspaces
+  described: bool,
 }
 
 impl CosmicSource {
@@ -89,17 +90,20 @@ impl CosmicSource {
       info,
       toplevels: Vec::new(),
       workspaces: HashMap::new(),
-      awaiting_done: false,
     };
-    // the first roundtrip lists the toplevels, whose handlers request their
-    // cosmic handles. those answer by the info's done. outputs place their
-    // geometry, and know their position once xdg-output has sent it
+    // not the info's done, which COSMIC withholds while any window keeps
+    // changing. a handle's first state comes in one batch with its geometry
+    // and workspaces, so a roundtrip after the last reads the rest. outputs
+    // know their position once xdg-output has sent it
     queue.roundtrip(&mut state).context("listing toplevels")?;
-    while state.awaiting_done || !state.outputs_placed() {
+    while !state.toplevels.iter().all(|t| t.described) || !state.outputs_placed() {
       queue
         .blocking_dispatch(&mut state)
         .context("reading toplevel geometry")?;
     }
+    queue
+      .roundtrip(&mut state)
+      .context("reading toplevel geometry")?;
     Ok(Self { queue, state })
   }
 
@@ -257,7 +261,6 @@ impl ForeignToplevelListHandler for State {
     ext: ExtForeignToplevelHandleV1,
   ) {
     let cosmic = self.info.get_cosmic_toplevel(&ext, qh, ext.id());
-    self.awaiting_done = true;
     self.toplevels.push(Toplevel {
       ext,
       cosmic,
@@ -265,6 +268,7 @@ impl ForeignToplevelListHandler for State {
       minimized: false,
       activated: false,
       workspaces: Vec::new(),
+      described: false,
     });
   }
 
@@ -290,16 +294,13 @@ impl ForeignToplevelListHandler for State {
 
 impl Dispatch<ZcosmicToplevelInfoV1, ()> for State {
   fn event(
-    state: &mut Self,
+    _: &mut Self,
     _: &ZcosmicToplevelInfoV1,
-    event: zcosmic_toplevel_info_v1::Event,
+    _: zcosmic_toplevel_info_v1::Event,
     (): &(),
     _: &Connection,
     _: &QueueHandle<Self>,
   ) {
-    if matches!(event, zcosmic_toplevel_info_v1::Event::Done) {
-      state.awaiting_done = false;
-    }
   }
 
   // the v1 toplevel event, which a v2 or later binding never gets
@@ -343,6 +344,7 @@ impl Dispatch<ZcosmicToplevelHandleV1, ObjectId> for State {
           .collect();
         t.minimized = states.contains(&(zcosmic_toplevel_handle_v1::State::Minimized as u32));
         t.activated = states.contains(&(zcosmic_toplevel_handle_v1::State::Activated as u32));
+        t.described = true;
       }
       Event::ExtWorkspaceEnter { workspace } => t.workspaces.push(workspace.id()),
       Event::ExtWorkspaceLeave { workspace } => t.workspaces.retain(|w| *w != workspace.id()),
