@@ -273,6 +273,7 @@ mod tests {
 
   fn window_spec(rect: Rect) -> UiSpec {
     UiSpec {
+      compositor: yip_capture::Compositor::Other,
       outputs: vec![OutputInfo {
         id: 0,
         name: Some("DP-1".into()),

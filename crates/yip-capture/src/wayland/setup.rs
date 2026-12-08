@@ -24,6 +24,7 @@ use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v
 
 use super::kwin::KwinScreenshot;
 use super::{Bindings, ExtCapture, OutputPath, State};
+use crate::Compositor;
 
 /// binds globals and waits for every output's layout
 ///
@@ -53,7 +54,8 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
   // gives hyprland windows an ext identifier, which their stills fall back
   // to and their recording needs
   let toplevel_list_bound = state.advertises::<ExtForeignToplevelListV1>();
-  let output_path = bind_output_path(&globals, &qh, toplevel_list_bound)?;
+  let compositor = Compositor::detect(&globals);
+  let output_path = bind_output_path(&globals, &qh, compositor, toplevel_list_bound)?;
   // Hyprland-only, preferred when present (address-based capture has no
   // metadata-matching ambiguity). other compositors use the ext path
   let hypr_export_mgr: Option<HyprlandToplevelExportManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
@@ -75,6 +77,7 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
 
   Ok((
     Bindings {
+      compositor,
       output_path,
       linux_dmabuf,
       hypr_export_mgr,
@@ -92,6 +95,7 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
 fn bind_output_path(
   globals: &GlobalList,
   qh: &QueueHandle<State>,
+  compositor: Compositor,
   toplevel_list_bound: bool,
 ) -> Result<OutputPath> {
   let source_mgr: Option<ExtOutputImageCaptureSourceManagerV1> = globals.bind(qh, 1..=1, ()).ok();
@@ -113,10 +117,14 @@ fn bind_output_path(
       toplevel_source_mgr,
     }));
   }
+  if compositor != Compositor::Kwin {
+    bail!(
+      "{compositor:?} exposes no ext-image-copy-capture-v1 \
+       (ext_output_image_capture_source_manager_v1 + ext_image_copy_capture_manager_v1)"
+    );
+  }
   let stills = KwinScreenshot::connect().context(
-    "compositor exposes neither ext-image-copy-capture-v1 \
-     (ext_output_image_capture_source_manager_v1 + ext_image_copy_capture_manager_v1) \
-     nor KWin's org.kde.KWin.ScreenShot2 D-Bus interface",
+    "KWin exposes neither ext-image-copy-capture-v1 nor its ScreenShot2 D-Bus interface",
   )?;
   // stills don't need it. a missing global only fails a recording, which
   // says so when it asks

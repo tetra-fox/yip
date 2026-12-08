@@ -54,13 +54,13 @@ use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use yip_render::overlay::{Host, dispatch_error, registry_error, roundtrip_error};
+use yip_render::overlay::{dispatch_error, registry_error, roundtrip_error};
 
 use crate::session::{PHASE_COUNTDOWN, PHASE_DONE, PHASE_RECORDING, UiControl};
 use draw::redraw;
 use geom::Geom;
 pub(crate) use geom::Rect;
-use yip_capture::OutputInfo;
+use yip_capture::{Compositor, OutputInfo};
 use yip_render::frames::Crop;
 
 mod draw;
@@ -86,6 +86,7 @@ pub(crate) enum UiMode {
 }
 
 pub(crate) struct UiSpec {
+  pub compositor: Compositor,
   /// every monitor
   ///
   /// the window-follow chrome re-homes its surface when the window's center
@@ -218,7 +219,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize)
     qh,
     surface,
     Layer::Overlay,
-    Some(state.host.namespace()),
+    Some(yip_render::overlay::namespace(state.host)),
     Some(&wl_output),
   );
   layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -228,7 +229,7 @@ fn rehome_surface(state: &mut UiState, qh: &QueueHandle<UiState>, target: usize)
   // top or overlay surface that accepts focus as soon as it maps, so there
   // the chrome accepts focus only from a panel click until the keyboard
   // leaves
-  layer.set_keyboard_interactivity(if is_region && state.host != Host::Kwin {
+  layer.set_keyboard_interactivity(if is_region && state.host != Compositor::Kwin {
     KeyboardInteractivity::OnDemand
   } else {
     KeyboardInteractivity::None
@@ -439,7 +440,7 @@ struct UiState {
   failed_home: Option<usize>,
   viewporter: Option<WpViewporter>,
   /// read once from this connection's registry and reused by every re-home
-  host: Host,
+  host: Compositor,
   /// the compositor's introspection, `None` when the chrome can't follow
   ///
   /// without it the chrome stays where the window was picked
@@ -538,12 +539,12 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   let shm = Shm::bind(&globals, &qh).context("binding wl_shm")?;
   let layer_shell = LayerShell::bind(&globals, &qh).context("binding zwlr_layer_shell_v1")?;
   let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
-  let host = Host::detect(&globals);
+  let host = spec.compositor;
   let pool = SlotPool::new(4096, &shm).context("creating the shm pool")?;
 
   // only window mode asks, and detecting can cost a D-Bus round trip
   let desk = matches!(spec.mode, UiMode::Window { .. })
-    .then(crate::compositor::detect)
+    .then(|| crate::compositor::detect(host))
     .flatten();
   tracing::debug!(
     ?host,

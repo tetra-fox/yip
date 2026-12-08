@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 
 use yip_capture::stream::WaylandCapturer;
 use yip_capture::stream::{Feed, OutputStream};
-use yip_capture::{BufferTransform, Capturer, OutputInfo, WindowHandle};
+use yip_capture::{BufferTransform, Capturer, Compositor, OutputInfo, WindowHandle};
 use yip_render::gpu;
 use yip_render::picker::MIN_RECORD_SIDE_PX;
 
@@ -38,9 +38,13 @@ enum Area {
   Physical(yip_capture::Region),
 }
 
-fn resolve_target(target: &RecTarget, outputs: &[OutputInfo]) -> Result<ResolvedTarget> {
+fn resolve_target(
+  target: &RecTarget,
+  outputs: &[OutputInfo],
+  compositor: Compositor,
+) -> Result<ResolvedTarget> {
   let active_output = || -> Result<OutputInfo> {
-    let desk = crate::compositor::detect().context(
+    let desk = crate::compositor::detect(compositor).context(
       "--fullscreen needs the compositor to report the active monitor, and \
        this compositor doesn't. pick the monitor with -d",
     )?;
@@ -338,6 +342,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
 
   let prewarm = gpu::start_prewarm(true);
   let mut capturer = WaylandCapturer::new()?;
+  let compositor = capturer.compositor();
   let outputs = capturer.ready_outputs();
   let warmed = prewarm.wait()?;
   // the picker target resolves interactively, since its overlay needs the
@@ -369,7 +374,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
       }
     }
   } else {
-    let resolved = resolve_target(&target, &outputs)?;
+    let resolved = resolve_target(&target, &outputs, compositor)?;
     tracing::debug!(output = ?resolved.output.name, "resolved the target output");
     Setup::Output(resolved.output, resolved.area, None)
   };
@@ -424,6 +429,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     .position(|o| o.id == output.id)
     .expect("the recorded output was picked from this list");
   let mut chrome = ui::spawn(ui::UiSpec {
+    compositor,
     outputs,
     primary,
     mode: ui_mode,
@@ -488,7 +494,7 @@ mod tests {
       h: 1,
     };
     for target in [RecTarget::Region(r.clone()), RecTarget::RegionPhysical(r)] {
-      assert!(resolve_target(&target, &outputs).is_err());
+      assert!(resolve_target(&target, &outputs, Compositor::Other).is_err());
     }
   }
 }

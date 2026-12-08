@@ -2,10 +2,12 @@
 //!
 //! this module is the backend-agnostic side. no portable wayland protocol
 //! gives window bounds, so each compositor or host gets its own sibling
-//! module here. [`detect`] picks the first that matches
+//! module here. [`list`] picks the running compositor's
 
 use anyhow::Result;
 
+#[cfg(target_os = "linux")]
+use yip_capture::Compositor;
 use yip_capture::WindowHandle;
 
 #[cfg(target_os = "linux")]
@@ -50,46 +52,33 @@ trait WindowSource {
   fn list(self: Box<Self>) -> Result<Vec<WindowRect>>;
 }
 
-/// lists the visible toplevels of the running compositor or host
+/// lists the visible toplevels of the running compositor
 ///
-/// empty when no backend matches or the listing fails, which leaves window
-/// mode on the per-monitor fallback. a failure is logged with its cause
-pub(crate) fn list() -> Vec<WindowRect> {
-  let Some(source) = detect() else {
-    return Vec::new();
+/// empty when the compositor has no window source or the listing fails,
+/// which leaves window mode on the per-monitor fallback
+#[cfg(target_os = "linux")]
+pub(crate) fn list(compositor: Compositor) -> Vec<WindowRect> {
+  let source = match compositor {
+    Compositor::Hyprland => hyprland::detect(),
+    Compositor::Kwin => kwin::detect(),
+    Compositor::Sway | Compositor::Cosmic | Compositor::Gnome | Compositor::Other => None,
   };
+  source.map_or_else(Vec::new, list_from)
+}
+
+/// lists the visible top-level windows
+#[cfg(target_os = "windows")]
+pub(crate) fn list() -> Vec<WindowRect> {
+  list_from(windows::detect())
+}
+
+/// a failure is logged with its cause and lists nothing
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn list_from(source: Box<dyn WindowSource>) -> Vec<WindowRect> {
   source.list().unwrap_or_else(|e| {
     tracing::warn!("listing windows: {e:#}");
     Vec::new()
   })
-}
-
-/// picks the window source for the running compositor or host
-///
-/// `None` when no backend matches, leaving window mode on the per-monitor
-/// fallback. hyprland is found by its instance env var, KWin by its
-/// `org_kde_plasma_window_management` global. win32 always has a source,
-/// and other platforms have no backend
-#[cfg_attr(
-  target_os = "windows",
-  expect(
-    clippy::unnecessary_wraps,
-    reason = "the linux backends can find no compositor"
-  )
-)]
-fn detect() -> Option<Box<dyn WindowSource>> {
-  #[cfg(target_os = "linux")]
-  {
-    hyprland::detect().or_else(kwin::detect)
-  }
-  #[cfg(target_os = "windows")]
-  {
-    Some(windows::detect())
-  }
-  #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-  {
-    None
-  }
 }
 
 /// pairs hyprland rects with ext toplevel identifiers in two passes

@@ -6,13 +6,12 @@
 //! (--fullscreen errors toward -d, the recording chrome stays where the
 //! window was picked)
 //!
-//! implemented for hyprland, found by its env var, and KWin, found by its
-//! D-Bus service. both answer window geometry. the windows port answers both
-//! from win32 in its own backend instead of through this detection
+//! implemented for hyprland, over its ipc socket, and KWin, over D-Bus. the
+//! windows port answers both from win32 in its own backend instead
 
 use anyhow::{Context, Result, bail};
 
-use yip_capture::{OutputInfo, WindowHandle};
+use yip_capture::{Compositor, OutputInfo, WindowHandle};
 use yip_render::picker::HyprlandSource;
 
 pub(crate) trait CompositorInfo {
@@ -30,23 +29,23 @@ pub(crate) trait CompositorInfo {
 
 /// returns the running compositor's introspection impl
 ///
-/// `None` when it has no known ipc for these questions
-pub(crate) fn detect() -> Option<Box<dyn CompositorInfo>> {
-  match HyprlandSource::from_env() {
-    Ok(Some(ipc)) => {
-      tracing::debug!("compositor introspection through hyprland ipc");
-      return Some(Box::new(Hyprland { ipc }));
-    }
-    Ok(None) => {}
-    Err(e) => {
-      tracing::debug!("no compositor introspection: {e:#}");
+/// `None` when it has no known ipc for these questions, or its ipc is
+/// unreachable
+pub(crate) fn detect(compositor: Compositor) -> Option<Box<dyn CompositorInfo>> {
+  let info: Result<Box<dyn CompositorInfo>> = match compositor {
+    Compositor::Hyprland => HyprlandSource::from_env()
+      .and_then(|ipc| ipc.context("HYPRLAND_INSTANCE_SIGNATURE is unset"))
+      .map(|ipc| Box::new(Hyprland { ipc }) as _),
+    Compositor::Kwin => Kwin::connect().map(|kwin| Box::new(kwin) as _),
+    Compositor::Sway | Compositor::Cosmic | Compositor::Gnome | Compositor::Other => {
+      tracing::debug!(?compositor, "no compositor introspection");
       return None;
     }
-  }
-  match Kwin::connect() {
-    Ok(kwin) => {
-      tracing::debug!("compositor introspection through KWin D-Bus");
-      Some(Box::new(kwin))
+  };
+  match info {
+    Ok(info) => {
+      tracing::debug!(?compositor, "compositor introspection connected");
+      Some(info)
     }
     Err(e) => {
       tracing::debug!("no compositor introspection: {e:#}");

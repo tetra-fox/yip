@@ -373,6 +373,7 @@ fn on_screen_mode(modes: &[Mode], transform: wl_output::Transform) -> (u32, u32)
 /// sibling modules in `wayland` reach the fields directly. outside callers go
 /// through [`WaylandCapturer`]
 pub(super) struct Bindings {
+  pub(super) compositor: crate::Compositor,
   pub(super) output_path: OutputPath,
   /// `None` if the compositor doesn't expose linux-dmabuf-v1 (shm only)
   pub(super) linux_dmabuf: Option<ZwpLinuxDmabufV1>,
@@ -409,6 +410,11 @@ impl WaylandCapturer {
       state,
       event_queue,
     })
+  }
+
+  /// the compositor this connection detected at setup
+  pub const fn compositor(&self) -> crate::Compositor {
+    self.bindings.compositor
   }
 
   /// flushes pending compositor events into `state`

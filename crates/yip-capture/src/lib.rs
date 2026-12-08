@@ -13,6 +13,8 @@
 use anyhow::Result;
 
 #[cfg(target_os = "linux")]
+mod compositor;
+#[cfg(target_os = "linux")]
 mod dmabuf;
 
 mod output;
@@ -25,6 +27,8 @@ mod wayland;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(target_os = "linux")]
+pub use compositor::Compositor;
 #[cfg(target_os = "linux")]
 pub use dmabuf::{DmabufHandle, FOURCC_PREFERENCE, driver_supported_modifiers, import_to_wgpu};
 pub use output::{

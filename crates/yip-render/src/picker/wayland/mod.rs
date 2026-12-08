@@ -48,7 +48,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 
 use crate::gpu::Prewarmed;
 use crate::overlay::{dispatch_error, registry_error, roundtrip_error};
-use yip_capture::OutputCapture;
+use yip_capture::{Compositor, OutputCapture};
 
 use super::app::{PickerOutcome, handle_picker_input, mark_all_dirty, mark_window_dirty};
 use super::geom::Modifiers;
@@ -202,16 +202,6 @@ pub(crate) fn run(
   capturer_toplevels: Vec<ToplevelInfo>,
   freeze: bool,
 ) -> Result<Option<crate::picker::Picked>> {
-  // enumerate toplevels on a worker thread so it overlaps the picker's
-  // wayland connect, globals bind and configure roundtrips. joined just
-  // before create_picker_state consumes it. the capturer-side snapshot
-  // moves into the closure so hyprland rects come back with their ext
-  // identifiers bound
-  let toplevels_handle = std::thread::spawn(move || {
-    let rects = crate::picker::toplevels::list();
-    crate::picker::toplevels::merge_identifiers(rects, capturer_toplevels)
-  });
-
   let conn = Connection::connect_to_env().context("connecting to wayland for picker")?;
   let display_ptr = conn.backend().display_ptr() as *mut c_void;
 
@@ -219,7 +209,15 @@ pub(crate) fn run(
     .map_err(registry_error)
     .context("registry init for picker")?;
   let qh: QueueHandle<AppState> = event_queue.handle();
-  let host = crate::overlay::Host::detect(&globals);
+  let host = Compositor::detect(&globals);
+  // enumerate toplevels on a worker thread so it overlaps the picker's
+  // globals bind and configure roundtrips. joined just before
+  // create_picker_state consumes it. the capturer-side snapshot moves into
+  // the closure so rects come back with their ext identifiers bound
+  let toplevels_handle = std::thread::spawn(move || {
+    let rects = crate::picker::toplevels::list(host);
+    crate::picker::toplevels::merge_identifiers(rects, capturer_toplevels)
+  });
 
   let registry = RegistryState::new(&globals);
   let output = OutputState::new(&globals, &qh);
@@ -327,7 +325,7 @@ pub(crate) fn run(
       &qh,
       surface,
       Layer::Overlay,
-      Some(host.namespace()),
+      Some(crate::overlay::namespace(host)),
       Some(&wl_output),
     );
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
