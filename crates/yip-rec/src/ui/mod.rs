@@ -538,8 +538,7 @@ fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
   // a fullscreen toplevel can't stand in on GNOME: mutter backs every
   // fullscreen window that isn't opaque with black, which would cover the
   // recording
-  let layer_shell = LayerShell::bind(&globals, &qh)
-    .context("binding zwlr_layer_shell_v1, which the recording ui needs. stop with Ctrl-C")?;
+  let layer_shell = LayerShell::bind(&globals, &qh).context("binding zwlr_layer_shell_v1")?;
   let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
   let pool = SlotPool::new(4096, &shm).context("creating the shm pool")?;
 
