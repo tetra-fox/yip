@@ -47,28 +47,25 @@ use crate::picker::render::{
   BackendSurface, PickerBase, create_picker_state, reconfigure_surface, refresh_uniforms,
   render_window,
 };
-use crate::picker::state::{OsCursorWarp, PickerMode, PickerState};
+use crate::picker::state::{PickerMode, PickerState};
 use yip_capture::{OutputCapture, ToplevelInfo};
 
-/// warps the OS pointer to keep it under the picker's arrow-key nudges
-struct WindowsCursorWarp;
-
-impl OsCursorWarp for WindowsCursorWarp {
-  fn warp_relative(&self, dx: f64, dy: f64) {
-    // VD coords == physical desktop pixels on windows, so the delta is
-    // already a physical-pixel delta. SetCursorPos is absolute
-    // and, unlike a relative SendInput, bypasses pointer acceleration, so
-    // the pointer lands exactly where the picker predicted cursor_vd
-    let mut pt = POINT::default();
-    // SAFETY: pt is a valid out-param
-    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-      let x = pt.x + dx.round() as i32;
-      let y = pt.y + dy.round() as i32;
-      // SAFETY: no preconditions. a bad coord just clamps to the desktop
-      if let Err(e) = unsafe { SetCursorPos(x, y) } {
-        // the pointer stays put and the next real motion resyncs cursor_vd
-        tracing::debug!("SetCursorPos: {e}");
-      }
+/// moves the OS pointer by an arrow-key nudge, so moving the mouse doesn't
+/// discard the nudged position
+fn warp_cursor(dx: f64, dy: f64) {
+  // VD coords == physical desktop pixels on windows, so the delta is
+  // already a physical-pixel delta. SetCursorPos is absolute
+  // and, unlike a relative SendInput, bypasses pointer acceleration, so
+  // the pointer lands exactly where the picker predicted cursor_vd
+  let mut pt = POINT::default();
+  // SAFETY: pt is a valid out-param
+  if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+    let x = pt.x + dx.round() as i32;
+    let y = pt.y + dy.round() as i32;
+    // SAFETY: no preconditions. a bad coord just clamps to the desktop
+    if let Err(e) = unsafe { SetCursorPos(x, y) } {
+      // the pointer stays put and the next real motion resyncs cursor_vd
+      tracing::debug!("SetCursorPos: {e}");
     }
   }
 }
@@ -186,9 +183,6 @@ pub(crate) fn run(
     initial_mode,
     base,
   )?;
-  // arrow-key nudges warp the OS pointer to match, so moving the mouse
-  // doesn't discard the nudged position
-  picker.cursor_warp = Some(Box::new(WindowsCursorWarp));
 
   // start the fade and write the fade=0 frame into the surface buffers while
   // the overlays are still hidden, so the first thing each window presents is
@@ -316,7 +310,11 @@ fn drain_events(picker: &mut PickerState, wheel: &mut WheelSteps) -> Option<Pick
         continue;
       }
     };
-    match handle_picker_input(picker, input) {
+    let outcome = handle_picker_input(picker, input);
+    if let Some((dx, dy)) = picker.pending_nudge.take() {
+      warp_cursor(dx, dy);
+    }
+    match outcome {
       PickerOutcome::Continue => {}
       other => return Some(other),
     }

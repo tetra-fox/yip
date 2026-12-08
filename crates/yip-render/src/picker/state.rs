@@ -50,22 +50,6 @@ impl Tween {
   }
 }
 
-/// backend hook that moves the OS pointer along with arrow-key nudges
-///
-/// wayland implements it with wlr-virtual-pointer-v1 `motion` or KWin's
-/// fake input `pointer_motion` (both wl_fixed deltas), Windows with
-/// `SetCursorPos`. `PickerState::cursor_warp` stays
-/// `None` without one: cursor_vd still updates and the rect and magnifier
-/// respond, but the OS crosshair doesn't follow arrow keys
-pub(crate) trait OsCursorWarp {
-  /// moves the OS pointer by `(dx, dy)` in VD pixels
-  ///
-  /// VD pixels are compositor logical pixels on wayland, which passes
-  /// fractions through as wl_fixed, and desktop pixels on Windows, which
-  /// rounds each delta to whole pixels
-  fn warp_relative(&self, dx: f64, dy: f64);
-}
-
 pub(crate) struct PickerState {
   pub(crate) device: wgpu::Device,
   pub(crate) queue: wgpu::Queue,
@@ -131,10 +115,13 @@ pub(crate) struct PickerState {
   pub(super) drag_clamp: Option<DragClamp>,
   /// one-shot flag for the "no windows to snap to" hint
   pub(super) window_mode_hint_shown: bool,
-  /// backend-supplied OS pointer warp, set after `create_picker_state`
+  /// arrow-key nudge in VD pixels the OS pointer hasn't followed yet
   ///
-  /// `None` when the platform can't warp (cursor_vd still updates)
-  pub(crate) cursor_warp: Option<Box<dyn OsCursorWarp>>,
+  /// the backend owns the pointer, so it takes this after each input and
+  /// moves the pointer to `cursor_vd`. a backend that can't move it drops
+  /// it: cursor_vd still updates and the rect and magnifier respond, but
+  /// the OS crosshair doesn't follow arrow keys
+  pub(crate) pending_nudge: Option<(f64, f64)>,
   /// magnifier source-rect side length in source pixels
   ///
   /// adjusted by scroll wheel and clamped at the input handler

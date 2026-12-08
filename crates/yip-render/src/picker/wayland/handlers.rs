@@ -29,6 +29,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
   wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
   wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
@@ -156,9 +157,9 @@ impl SeatHandler for AppState {
           }
           Err(e) => tracing::warn!("keyboard init failed: {e}"),
         }
-        // same seat gets the virtual pointer for arrow-key nudges. with
-        // neither it nor fake input (GNOME) the picker still works, the OS
-        // cursor just doesn't follow arrow keys
+        // same seat gets the virtual pointer for arrow-key nudges, unless
+        // a warp is already bound. with no warp at all the picker still
+        // works, the OS cursor just doesn't follow arrow keys
         if self.cursor_warp.is_none()
           && let Some(mgr) = &self.virtual_pointer_mgr
         {
@@ -275,8 +276,9 @@ impl PointerHandler for AppState {
     for ev in events {
       let win_idx = self.surface_to_window.get(&ev.surface.id()).copied();
       match ev.kind {
-        PointerEventKind::Enter { .. } => {
+        PointerEventKind::Enter { serial } => {
           let Some(idx) = win_idx else { continue };
+          self.pointer_enter_serial = Some(serial);
           tracing::trace!(window = idx, "picker pointer entered");
           self.pointer_focus = Some(idx);
           // the compositor resets the cursor to default on every
@@ -445,6 +447,7 @@ delegate_noop!(AppState: WpViewporter);
 delegate_noop!(AppState: WpViewport);
 delegate_noop!(AppState: WpFractionalScaleManagerV1);
 // virtual-pointer protocol: no events at the manager or per-pointer object
+delegate_noop!(AppState: WpPointerWarpV1);
 delegate_noop!(AppState: ZwlrVirtualPointerManagerV1);
 delegate_noop!(AppState: ZwlrVirtualPointerV1);
 // KWin fake input: requests only, the protocol defines no events

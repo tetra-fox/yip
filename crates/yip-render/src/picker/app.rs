@@ -349,9 +349,9 @@ fn nudge(state: &mut PickerState, delta_physical: (f64, f64)) {
   if translated_anchor.is_some() {
     translate_anchor(state, delta);
   }
-  if let Some(warp) = state.cursor_warp.as_ref() {
-    warp.warp_relative(delta.0, delta.1);
-  }
+  let nudge = state.pending_nudge.get_or_insert((0.0, 0.0));
+  nudge.0 += delta.0;
+  nudge.1 += delta.1;
   invalidate(state);
 }
 
