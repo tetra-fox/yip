@@ -127,6 +127,7 @@ mod tests {
 
   #[test]
   fn second_daemon_is_refused_and_stale_socket_replaced() {
+    let _forks = crate::fork_guard();
     let dir = std::env::temp_dir().join(format!("yip-transport-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let first = bind(&dir).unwrap();

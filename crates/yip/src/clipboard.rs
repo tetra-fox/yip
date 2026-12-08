@@ -242,6 +242,7 @@ mod tests {
   #[test]
   fn failed_handoff_reaps_the_helper() {
     use std::process::{Command, Stdio};
+    let _forks = crate::fork_guard();
     // stands in for a helper that can't take the selection: the daemon
     // would keep it as a zombie for its whole life
     let child = Command::new("/bin/sh")

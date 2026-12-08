@@ -343,6 +343,19 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
   Ok(ExitCode::SUCCESS)
 }
 
+/// held by tests that spawn a process and by tests that need a lock file
+/// free the moment they drop it
+///
+/// a child between fork and exec holds a copy of every fd, so its flock too
+#[cfg(all(test, unix))]
+fn fork_guard() -> std::sync::MutexGuard<'static, ()> {
+  static FORKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+  // a test that panicked while holding it leaves nothing to repair
+  FORKS
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
   use clap::Parser;

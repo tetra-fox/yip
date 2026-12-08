@@ -429,6 +429,7 @@ mod tests {
   #[test]
   fn endpoint_is_free_once_the_stop_is_acked() {
     // `yip daemon stop && yip daemon start` must not race the old daemon
+    let _forks = crate::fork_guard();
     let dir = std::env::temp_dir().join(format!("yip-stop-ack-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the runtime dir");
     let (claim, listener) = transport::bind(&dir).expect("bind the first daemon");
