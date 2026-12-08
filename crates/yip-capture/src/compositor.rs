@@ -20,16 +20,9 @@ impl Compositor {
   /// compositor's clients. sway has no global of its own, so its socket
   /// variable decides only once no global matched
   pub fn detect(globals: &GlobalList) -> Self {
-    let found = globals.contents().with_list(|list| {
-      list.iter().find_map(|g| match g.interface.as_str() {
-        "org_kde_plasma_shell" => Some(Self::Kwin),
-        "zcosmic_toplevel_info_v1" => Some(Self::Cosmic),
-        // mutter advertises gtk-shell to every client
-        "gtk_shell1" => Some(Self::Gnome),
-        i if i.starts_with("hyprland_") => Some(Self::Hyprland),
-        _ => None,
-      })
-    });
+    let found = globals
+      .contents()
+      .with_list(|list| from_globals(list.iter().map(|g| g.interface.as_str())));
     let compositor = found.unwrap_or_else(|| {
       if std::env::var_os("SWAYSOCK").is_some() {
         Self::Sway
@@ -39,5 +32,40 @@ impl Compositor {
     });
     tracing::debug!(?compositor, "compositor detected");
     compositor
+  }
+}
+
+/// the compositor a marker global names, if any
+fn from_globals<'a>(interfaces: impl IntoIterator<Item = &'a str>) -> Option<Compositor> {
+  let mut gtk_shell = false;
+  let mut layer_shell = false;
+  for interface in interfaces {
+    match interface {
+      "org_kde_plasma_shell" => return Some(Compositor::Kwin),
+      "zcosmic_toplevel_info_v1" => return Some(Compositor::Cosmic),
+      i if i.starts_with("hyprland_") => return Some(Compositor::Hyprland),
+      "gtk_shell1" => gtk_shell = true,
+      "zwlr_layer_shell_v1" => layer_shell = true,
+      _ => {}
+    }
+  }
+  // mutter advertises gtk-shell to every client and declines layer-shell.
+  // wayfire ships both
+  (gtk_shell && !layer_shell).then_some(Compositor::Gnome)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn gtk_shell_is_gnome_only_without_layer_shell() {
+    assert_eq!(
+      from_globals(["wl_compositor", "gtk_shell1"]),
+      Some(Compositor::Gnome)
+    );
+    // wayfire's gtk-shell plugin
+    assert_eq!(from_globals(["gtk_shell1", "zwlr_layer_shell_v1"]), None);
+    assert_eq!(from_globals(["zwlr_layer_shell_v1", "gtk_shell1"]), None);
   }
 }
