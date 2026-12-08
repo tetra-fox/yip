@@ -144,8 +144,9 @@ impl WaylandCapturer {
   /// whether [`Self::open_window_feed`] has a feed for `handle`
   ///
   /// a window without one records as the region it covers
-  pub fn has_window_feed(handle: &WindowHandle) -> bool {
-    matches!(handle, WindowHandle::Kwin { .. }) || handle.ext_identifier().is_some()
+  pub fn has_window_feed(&self, handle: &WindowHandle) -> bool {
+    matches!(handle, WindowHandle::Kwin { .. })
+      || (handle.ext_identifier().is_some() && self.captures_ext_toplevels())
   }
 
   /// opens a recording feed on the window `handle` names

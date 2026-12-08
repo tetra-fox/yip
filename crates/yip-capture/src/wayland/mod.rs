@@ -118,8 +118,9 @@ pub(super) struct ExtCapture {
   pub(super) capture_mgr: ExtImageCopyCaptureManagerV1,
   /// per-toplevel image-capture source manager
   ///
-  /// `None` -> no ext path for windows, so a hyprland window can't be
-  /// recorded and its stills have no fallback
+  /// `None` -> no ext path for windows. a window with an ext identifier
+  /// then records as the region it covers, and a hyprland window's stills
+  /// have no fallback
   pub(super) toplevel_source_mgr: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
 }
 
@@ -428,6 +429,20 @@ impl WaylandCapturer {
     self.bindings.compositor
   }
 
+  /// whether this connection captures a window by its ext identifier
+  ///
+  /// a compositor can hand out identifiers without the toplevel source
+  /// manager, as sway does over ipc
+  pub(super) const fn captures_ext_toplevels(&self) -> bool {
+    matches!(
+      &self.bindings.output_path,
+      OutputPath::Ext(ExtCapture {
+        toplevel_source_mgr: Some(_),
+        ..
+      })
+    )
+  }
+
   /// flushes pending compositor events into `state`
   ///
   /// a toplevel snapshot then reflects closed/new toplevels since the last
@@ -522,13 +537,7 @@ impl crate::Capturer for WaylandCapturer {
   }
 
   fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo> {
-    if !matches!(
-      &self.bindings.output_path,
-      OutputPath::Ext(ExtCapture {
-        toplevel_source_mgr: Some(_),
-        ..
-      })
-    ) {
+    if !self.captures_ext_toplevels() {
       tracing::debug!(
         list_bound = self.state.advertises::<ExtForeignToplevelListV1>(),
         "no ext toplevels: compositor lacks ext-image-copy-capture-v1, \
@@ -616,12 +625,14 @@ impl crate::Capturer for WaylandCapturer {
         }
       }
     }
-    if let Some(identifier) = handle.ext_identifier() {
+    if let Some(identifier) = handle.ext_identifier()
+      && self.captures_ext_toplevels()
+    {
       tracing::debug!("capturing window over ext-foreign-toplevel image capture");
       return self.capture_ext_toplevel(identifier, modifier_query, include_cursor);
     }
     anyhow::bail!(
-      "no way to capture window {handle:?}: it matched no ext-foreign-toplevel-list entry, \
+      "no way to capture window {handle:?}: it has no ext identifier this compositor captures by, \
        and no compositor-specific window capture applies"
     );
   }

@@ -271,6 +271,7 @@ enum PickedArea {
 ///
 /// `Ok(None)` means cancelled
 fn pick_recording_area(
+  capturer: &WaylandCapturer,
   outputs: &[OutputInfo],
   stills: Option<Vec<yip_capture::OutputCapture>>,
   toplevels: Vec<yip_capture::ToplevelInfo>,
@@ -302,7 +303,7 @@ fn pick_recording_area(
   let rx = f64::from(output.physical_width) / f64::from(output.logical_width);
   let ry = f64::from(output.physical_height) / f64::from(output.logical_height);
   if let Some(handle) = picked.handle
-    && WaylandCapturer::has_window_feed(&handle)
+    && capturer.has_window_feed(&handle)
   {
     // window click: recorded by the window's feed, not a monitor crop. the
     // rect only places the panel, and stays signed since windows can hang
@@ -374,7 +375,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     } else {
       None
     };
-    match pick_recording_area(&outputs, stills, toplevels, &warmed, *space)? {
+    match pick_recording_area(&capturer, &outputs, stills, toplevels, &warmed, *space)? {
       None => bail!("selection cancelled, nothing written"),
       Some(PickedArea::Region(output, crop)) => {
         tracing::debug!(output = ?output.name, ?crop, "picked a region");

@@ -52,8 +52,8 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
     );
   }
   // the toplevel list is optional. with the ext toplevel source manager it
-  // gives hyprland windows an ext identifier, which their stills fall back
-  // to and their recording needs
+  // lets a window be captured by its ext identifier, which hyprland stills
+  // fall back to and every ext window recording needs
   let toplevel_list_bound = state.advertises::<ExtForeignToplevelListV1>();
   let compositor = Compositor::detect(&globals);
   let output_path = bind_output_path(&globals, &qh, compositor, toplevel_list_bound)?;
