@@ -104,14 +104,10 @@ pub(crate) struct PickerState {
   /// topmost-first. empty -> window-mode falls back to per-monitor
   pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
   pub(super) mode: PickerMode,
-  /// whether the base scene is a frozen capture rather than the live desktop
+  /// what the picker shows under its dim, and what the pick is for
   ///
-  /// false: the live desktop shows through, with the magnifier only with
-  /// `live_mag`
-  pub(super) freeze: bool,
-  /// whether the pick is for a recording, which brings the recording drag
-  /// rules (single-monitor clamp, even snapping)
-  pub(super) recording: bool,
+  /// over the live desktop, the magnifier runs only with `live_mag`
+  pub(super) scene: crate::picker::Scene,
   /// see [`DragClamp`]. `None` outside recording or before a press
   pub(super) drag_clamp: Option<DragClamp>,
   /// one-shot flag for the "no windows to snap to" hint

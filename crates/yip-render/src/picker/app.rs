@@ -55,7 +55,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
       let Some(vd) = state.cursor_vd else {
         return PickerOutcome::Continue;
       };
-      if state.recording {
+      if state.scene.recording() {
         // the drag clamps to the mouse-down monitor: a recording
         // region can't cross seams (one encoder, one coordinate
         // system), so the constraint is visible from the start
@@ -189,7 +189,7 @@ pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -
     }
     PickerInput::PointerScroll { delta_steps } => {
       // nothing to zoom without a magnifier source
-      if !state.freeze && !state.live_mag {
+      if !state.scene.frozen() && !state.live_mag {
         return PickerOutcome::Continue;
       }
       // wheel-up (delta>0) zooms in (fewer source pixels). step of 2

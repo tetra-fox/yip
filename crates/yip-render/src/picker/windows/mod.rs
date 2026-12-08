@@ -44,8 +44,7 @@ use crate::picker::app::{
 use crate::picker::geom::Modifiers;
 use crate::picker::input::{PickerButton, PickerInput, PickerKey, WheelSteps};
 use crate::picker::render::{
-  BackendSurface, PickerBase, create_picker_state, reconfigure_surface, refresh_uniforms,
-  render_window,
+  BackendSurface, create_picker_state, reconfigure_surface, refresh_uniforms, render_window,
 };
 use crate::picker::state::{PickerMode, PickerState};
 use yip_capture::{OutputCapture, ToplevelInfo};
@@ -163,8 +162,6 @@ pub(crate) fn run(
     });
   }
 
-  // the live magnifier isn't ported to windows yet
-  let base = PickerBase::new(scene, false);
   // enumerate toplevels for window mode. each rect carries its bounds so the
   // picker can highlight the hovered window and crop it from the desktop
   let toplevels = crate::picker::toplevels::list();
@@ -176,7 +173,9 @@ pub(crate) fn run(
     toplevels,
     tooltip_space,
     initial_mode,
-    base,
+    scene,
+    // the live magnifier isn't ported to windows yet
+    false,
   )?;
 
   // start the fade and write the fade=0 frame into the surface buffers while

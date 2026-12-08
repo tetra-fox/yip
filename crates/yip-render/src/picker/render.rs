@@ -4,6 +4,7 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::Prewarmed;
+use crate::picker::Scene;
 use yip_capture::{OutputCapture, Rect};
 
 use super::app::mark_window_dirty;
@@ -242,7 +243,7 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
     let placement = &state.placements[win.placement_index];
     let sel = sel_rect.and_then(|r| local_uv_for_selection(r, placement));
 
-    let mut uniforms = Uniforms::empty(pixel_size, state.freeze);
+    let mut uniforms = Uniforms::empty(pixel_size, state.scene.frozen());
     let mut tooltip_redrawn = false;
     uniforms.fade = fade;
     if let Some(sel) = sel {
@@ -280,7 +281,7 @@ pub(crate) fn refresh_uniforms(state: &mut PickerState, ready: impl Fn(usize) ->
         tooltip_redrawn = redrawn;
         place_tooltip(&mut uniforms, size, cv, placement, pixel_size, chrome_clear);
       }
-      if state.freeze || state.live_mag {
+      if state.scene.frozen() || state.live_mag {
         fill_magnifier(
           &mut uniforms,
           cv,
@@ -580,41 +581,15 @@ fn build_picker_pipeline(
   })
 }
 
-/// what the picker's base scene is made of
-///
-/// for the live desktop, also whether a live magnifier source exists
-#[derive(Copy, Clone)]
-pub(crate) enum PickerBase {
-  /// frozen captures, which the magnifier samples
-  ///
-  /// `recording` brings the recording drag rules
-  Frozen { recording: bool },
-  /// transparent overlay on the live desktop, for the recording picker
-  ///
-  /// `magnifier` is true when the backend can stream region captures into
-  /// the placement textures
-  Live { magnifier: bool },
-}
-
-impl PickerBase {
-  /// the base for `scene`, with `magnifier` saying whether a live one has a
-  /// live magnifier
-  pub(crate) const fn new(scene: crate::picker::Scene, magnifier: bool) -> Self {
-    if scene.frozen() {
-      Self::Frozen {
-        recording: scene.recording(),
-      }
-    } else {
-      Self::Live { magnifier }
-    }
-  }
-}
-
 #[tracing::instrument(
   level = "debug",
   name = "picker_setup",
   skip_all,
   fields(surfaces = surfaces.len())
+)]
+#[expect(
+  clippy::too_many_arguments,
+  reason = "each is a separate input from the backend, and a struct would only rename them"
 )]
 pub(crate) fn create_picker_state(
   captures: Vec<OutputCapture>,
@@ -623,11 +598,13 @@ pub(crate) fn create_picker_state(
   toplevels: Vec<crate::picker::toplevels::WindowRect>,
   tooltip_space: yip_capture::CoordinateSpace,
   initial_mode: PickerMode,
-  base: PickerBase,
+  scene: Scene,
+  magnifier: bool,
 ) -> Result<PickerState> {
-  let freeze = matches!(base, PickerBase::Frozen { .. });
-  let recording = !matches!(base, PickerBase::Frozen { recording: false });
-  let live_mag = matches!(base, PickerBase::Live { magnifier: true });
+  let freeze = scene.frozen();
+  // a frozen picker's magnifier samples its captures, so a live source only
+  // matters over the live desktop
+  let live_mag = !freeze && magnifier;
   // wgpu handles are Arc-backed. cloning yields handles to the same
   // instance/adapter/device/queue, so the daemon keeps its long-lived
   // `Prewarmed` across picker invocations
@@ -882,8 +859,7 @@ pub(crate) fn create_picker_state(
     modifiers: Modifiers::default(),
     toplevels,
     mode: initial_mode,
-    freeze,
-    recording,
+    scene,
     hud_visible: true,
     drag_clamp: None,
     window_mode_hint_shown: false,
@@ -1182,8 +1158,7 @@ mod tests {
       modifiers: Modifiers::default(),
       toplevels: Vec::new(),
       mode: PickerMode::Drag,
-      freeze: false,
-      recording: true,
+      scene: Scene::Recording,
       hud_visible: true,
       drag_clamp: None,
       window_mode_hint_shown: false,

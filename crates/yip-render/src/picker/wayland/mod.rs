@@ -400,7 +400,6 @@ pub(crate) fn run(
     .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
   tracing::debug!(count = toplevels.len(), "picker toplevels");
 
-  let base = super::render::PickerBase::new(scene, state.mag.is_some());
   let mut picker = create_picker_state(
     captures,
     warmed,
@@ -408,7 +407,8 @@ pub(crate) fn run(
     toplevels,
     tooltip_space,
     initial_mode,
-    base,
+    scene,
+    state.mag.is_some(),
   )
   .context("create_picker_state")?;
   mark_all_dirty(&mut picker);
