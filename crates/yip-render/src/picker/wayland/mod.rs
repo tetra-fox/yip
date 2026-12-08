@@ -2,7 +2,7 @@
 //!
 //! a `wlr-layer-shell` OVERLAY surface per output keeps tiling compositors
 //! from laying it out. built on sctk, with `wp_fractional_scale_v1`,
-//! `wp_viewporter`, wlr-virtual-pointer, KWin fake input and wlr-screencopy
+//! `wp_viewporter`, the pointer warps and the magnifier's capture protocols
 //! bound by hand since sctk has no modules for them. each `run` opens a `wl_display`
 //! connection separate from the daemon's capture connection, for clean
 //! teardown
@@ -41,7 +41,6 @@ use wayland_protocols::wp::viewporter::client::{
   wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
-use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
   zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
   zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
@@ -58,7 +57,7 @@ use super::render::{
   BackendSurface, create_picker_state, reconfigure_surface, refresh_uniforms, render_window,
 };
 use super::state::{PickerMode, PickerState};
-use magnifier::{MagCapture, request_mag_capture};
+use magnifier::{Magnifier, request_mag_capture};
 use yip_capture::ToplevelInfo;
 
 mod handlers;
@@ -145,30 +144,11 @@ struct AppState {
   /// virtual pointer once the seat is known. `None` when the compositor
   /// offers none of them
   cursor_warp: Option<WaylandWarp>,
-  /// wlr-screencopy manager for the live magnifier's region reads
+  /// the live magnifier's captures
   ///
-  /// `None` (protocol absent) means the live picker has no magnifier
-  screencopy_mgr: Option<ZwlrScreencopyManagerV1>,
-  /// shm pool for screencopy region buffers, created on first use
-  mag_pool: Option<smithay_client_toolkit::shm::slot::SlotPool>,
-  /// the in-flight magnifier capture, at most one at a time
-  ///
-  /// the next is requested after Ready/Failed
-  mag_capture: Option<MagCapture>,
-  /// completion time of the last magnifier capture
-  ///
-  /// an anti-spin backstop under pointer-event storms (pacing comes from
-  /// frame callbacks)
-  mag_last: Option<std::time::Instant>,
-  /// window whose armed frame callback triggers the next capture
-  ///
-  /// the callback fires on the compositor's next paint of that window
-  mag_frame_window: Option<usize>,
-  /// last uploaded region as (window, origin, bytes)
-  ///
-  /// an unchanged capture skips the upload and redraw, so a static screen
-  /// doesn't feed a redraw-paint-capture loop
-  mag_prev: Option<(usize, (u32, u32), Vec<u8>)>,
+  /// `None` when the compositor offers no capture protocol for it, or the
+  /// picker is frozen and magnifies its screenshot instead
+  mag: Option<Magnifier>,
 
   loop_signal: LoopSignal,
   /// calloop handle `get_keyboard_with_repeat` needs for its repeat timer
@@ -254,7 +234,11 @@ pub(crate) fn run(
       "move the pointer with the picker's arrow keys".into(),
     );
   }
-  let screencopy_mgr: Option<ZwlrScreencopyManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
+  let mag = if freeze {
+    None
+  } else {
+    Magnifier::bind(&globals, &qh)
+  };
   tracing::debug!(
     ?host,
     viewporter = viewporter.is_some(),
@@ -262,7 +246,7 @@ pub(crate) fn run(
     pointer_warp = pointer_warp.is_some(),
     virtual_pointer = virtual_pointer_mgr.is_some(),
     fake_input = fake_input.is_some(),
-    screencopy = screencopy_mgr.is_some(),
+    magnifier = mag.as_ref().map(Magnifier::protocol),
     "picker globals bound",
   );
 
@@ -284,12 +268,7 @@ pub(crate) fn run(
     cursor_warp: pointer_warp
       .map(WaylandWarp::PointerWarp)
       .or_else(|| fake_input.map(WaylandWarp::FakeInput)),
-    screencopy_mgr,
-    mag_pool: None,
-    mag_capture: None,
-    mag_last: None,
-    mag_frame_window: None,
-    mag_prev: None,
+    mag,
     loop_signal,
     loop_handle,
     qh: qh.clone(),
@@ -320,8 +299,8 @@ pub(crate) fn run(
   WaylandSource::new(conn.clone(), event_queue)
     .insert(state.loop_handle.clone())
     .map_err(|e| anyhow!("inserting WaylandSource into calloop: {e:?}"))?;
-  if state.screencopy_mgr.is_some() && !freeze {
-    tracing::debug!("live magnifier on, through wlr-screencopy");
+  if let Some(mag) = &state.mag {
+    tracing::debug!(protocol = mag.protocol(), "live magnifier on");
     magnifier::start_poll_timer(&state.loop_handle)?;
   }
 
@@ -426,7 +405,7 @@ pub(crate) fn run(
     super::render::PickerBase::Frozen
   } else {
     super::render::PickerBase::Live {
-      magnifier: state.screencopy_mgr.is_some(),
+      magnifier: state.mag.is_some(),
     }
   };
   let mut picker = create_picker_state(

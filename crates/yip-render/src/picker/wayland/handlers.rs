@@ -71,17 +71,15 @@ impl CompositorHandler for AppState {
   ) {
   }
   fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
-    // a frame callback from pump_dirty or arm_mag_frame (magnifier)
+    // a frame callback from pump_dirty or the magnifier
     // resolved. the window may render again, tick_tween marks windows
     // stale and dirty, and pump_dirty after this batch renders them and
     // asks for the next callback
     if let Some(&idx) = self.surface_to_window.get(&surface.id()) {
       tracing::trace!(window = idx, "picker frame callback");
       self.windows[idx].frame_pending = false;
-      // any callback on the armed surface means it painted, so the
-      // magnifier's own callback is spent or about to be
-      if self.mag_frame_window == Some(idx) {
-        self.mag_frame_window = None;
+      if let Some(mag) = self.mag.as_mut() {
+        mag.painted(idx);
       }
     }
     if let Some(picker) = self.picker.as_mut() {
