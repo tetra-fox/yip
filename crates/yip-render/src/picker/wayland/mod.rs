@@ -613,28 +613,25 @@ fn warp_cursor(state: &AppState, (dx, dy): (f64, f64)) {
         state.pointer.as_ref(),
         state.pointer_enter_serial,
       ) else {
-        // before the pointer first enters a picker surface the compositor
-        // would reject the warp anyway
+        // a seat that lost its pointer has no wl_pointer to warp
         return;
       };
       let Some((x, y)) = picker.cursor_vd else {
         return;
       };
-      // the nudge is clamped to the desktop, so some window holds it
-      let Some(window) = state.windows.iter().find(|w| {
-        let p = &picker.placements[w.placement_index];
-        let (ox, oy) = (f64::from(p.logical_origin.0), f64::from(p.logical_origin.1));
-        (ox..ox + f64::from(p.logical_size.0)).contains(&x)
-          && (oy..oy + f64::from(p.logical_size.1)).contains(&y)
+      // a nudge onto the desktop's far edge or into a gap between outputs is
+      // on no surface, and the compositor refuses a position outside the surface
+      let Some((window, rect)) = state.windows.iter().find_map(|w| {
+        let rect = picker.placements[w.placement_index].logical_rect();
+        rect.contains((x, y)).then_some((w, rect))
       }) else {
         return;
       };
-      let origin = picker.placements[window.placement_index].logical_origin;
       warp.warp_pointer(
         window.overlay.wl_surface(),
         pointer.pointer(),
-        x - f64::from(origin.0),
-        y - f64::from(origin.1),
+        x - rect.min_x,
+        y - rect.min_y,
         serial,
       );
     }
