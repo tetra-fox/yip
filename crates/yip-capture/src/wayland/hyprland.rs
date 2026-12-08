@@ -11,7 +11,7 @@
 
 use anyhow::{Context, Result};
 use smithay_client_toolkit::shm::raw::RawPool;
-use wayland_client::protocol::wl_buffer;
+use wayland_client::protocol::{wl_buffer, wl_shm};
 
 use crate::Picture;
 use crate::dmabuf::{Allocator, DmabufHandle, fourcc_importable};
@@ -195,10 +195,7 @@ impl WaylandCapturer {
         let format = s.format.ok_or_else(|| {
           anyhow::anyhow!("compositor advertised no wl_shm format for hyprland toplevel export")
         })?;
-        if !shm::decodes(format) {
-          anyhow::bail!("hyprland toplevel export offered {format:?}, which yip can't decode");
-        }
-        let size = shm_pool_size(s.width, s.height, s.stride)?;
+        let size = shm_pool_size(s.width, s.height, s.stride, format)?;
         tracing::debug!(
           width = s.width,
           height = s.height,
@@ -256,12 +253,16 @@ impl WaylandCapturer {
 
 /// returns the shm pool's byte size for the announced layout
 ///
-/// the compositor announces the layout, and `wl_shm.create_pool` takes an
-/// i32. decode checks the stride against the row it reads
-fn shm_pool_size(width: u32, height: u32, stride: u32) -> Result<usize> {
+/// the compositor announces the layout, and a layout decode can't read is a
+/// protocol error once it reaches `create_pool` or `create_buffer`. a layout
+/// that passes has a stride of at least one pixel and a pool that fits the
+/// i32 `create_pool` takes, so width, height and stride fit `create_buffer`'s
+/// i32s too
+fn shm_pool_size(width: u32, height: u32, stride: u32, format: wl_shm::Format) -> Result<usize> {
   if width == 0 || height == 0 {
     anyhow::bail!("compositor advertised a {width}x{height} buffer for hyprland export");
   }
+  shm::span(width, height, stride, format).context("hyprland export's announced buffer")?;
   let size = i32::try_from(u64::from(stride) * u64::from(height)).with_context(|| {
     format!("hyprland export's {stride}x{height} buffer is too large for a wl_shm pool")
   })?;
@@ -282,18 +283,26 @@ pub(super) fn parse_hyprland_address(s: &str) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
+  use wayland_client::protocol::wl_shm::Format;
+
   use super::shm_pool_size;
 
   #[test]
   fn shm_pool_size_rejects_layouts_create_pool_cant_take() {
-    assert!(shm_pool_size(0, 10, 400).is_err());
-    assert!(shm_pool_size(100, 0, 400).is_err());
+    let argb = Format::Argb8888;
+    assert!(shm_pool_size(0, 10, 400, argb).is_err());
+    assert!(shm_pool_size(100, 0, 400, argb).is_err());
     // fits u64 but not the i32 create_pool takes
-    assert!(shm_pool_size(1 << 20, 1 << 12, 4 << 20).is_err());
+    assert!(shm_pool_size(1 << 20, 1 << 12, 4 << 20, argb).is_err());
+    // shorter than a row, which create_buffer refuses
+    assert!(shm_pool_size(100, 10, 0, argb).is_err());
+    assert!(shm_pool_size(100, 10, 399, argb).is_err());
+    assert!(shm_pool_size(100, 10, 400, Format::Rgb565).is_err());
   }
 
   #[test]
   fn shm_pool_size_accepts_padded_rows() {
-    assert_eq!(shm_pool_size(100, 10, 512).unwrap(), 5120);
+    assert_eq!(shm_pool_size(100, 10, 512, Format::Argb8888).unwrap(), 5120);
+    assert_eq!(shm_pool_size(100, 10, 300, Format::Rgb888).unwrap(), 3000);
   }
 }

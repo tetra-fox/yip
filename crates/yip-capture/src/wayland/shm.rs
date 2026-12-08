@@ -359,6 +359,41 @@ const fn layout(format: wl_shm::Format) -> Option<Layout> {
   }
 }
 
+/// returns the bytes a `width` x `height` image of `format` spans at
+/// `stride`, which [`decode_rows`] needs `data` to hold
+///
+/// 0 when either size is 0. fails on a format [`decodes`] rejects, a stride
+/// shorter than a row, or a span past `usize`
+pub(crate) fn span(width: u32, height: u32, stride: u32, format: wl_shm::Format) -> Result<usize> {
+  layout_span(width, height, stride, format).map(|(_, span)| span)
+}
+
+/// [`span`] plus the layout it read the format as
+fn layout_span(
+  width: u32,
+  height: u32,
+  stride: u32,
+  format: wl_shm::Format,
+) -> Result<(Layout, usize)> {
+  let Some(layout) = layout(format) else {
+    bail!("unsupported shm format: {format:?}");
+  };
+  if width == 0 || height == 0 {
+    return Ok((layout, 0));
+  }
+  let row = u64::from(width) * u64::from(layout.bytes_per_pixel());
+  if u64::from(stride) < row {
+    bail!("shm stride {stride} is too short for {width} pixels of {format:?}");
+  }
+  // the last row needs only its pixels, not a whole stride
+  (u64::from(height) - 1)
+    .checked_mul(u64::from(stride))
+    .and_then(|n| n.checked_add(row))
+    .and_then(|n| usize::try_from(n).ok())
+    .map(|span| (layout, span))
+    .with_context(|| format!("a {width}x{height} shm buffer with stride {stride} overflows"))
+}
+
 /// converts shm rows to RGBA in buffer orientation
 ///
 /// bottom row first when `y_invert`. alpha comes out 0xff for every format,
@@ -373,24 +408,14 @@ pub fn decode_rows(
   format: wl_shm::Format,
   y_invert: bool,
 ) -> Result<Vec<u8>> {
-  let Some(layout) = layout(format) else {
-    bail!("unsupported shm format: {format:?}");
-  };
+  let (layout, needed) = layout_span(width, height, stride, format)?;
   let w = width as usize;
   let h = height as usize;
   let stride = stride as usize;
   let src_bytes = w * layout.bytes_per_pixel() as usize;
-  if w == 0 || h == 0 {
+  if needed == 0 {
     return Ok(Vec::new());
   }
-  if stride < src_bytes {
-    bail!("shm stride {stride} is too short for {width} pixels of {format:?}");
-  }
-  // the last row needs only its pixels, not a whole stride
-  let needed = (h - 1)
-    .checked_mul(stride)
-    .and_then(|n| n.checked_add(src_bytes))
-    .with_context(|| format!("a {width}x{height} shm buffer with stride {stride} overflows"))?;
   if data.len() < needed {
     bail!(
       "shm buffer holds {} bytes, a {width}x{height} {format:?} image with stride {stride} needs {needed}",
