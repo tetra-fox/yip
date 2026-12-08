@@ -2,8 +2,8 @@
 //!
 //! each session captures its whole output into one of two shm buffers in
 //! turn. the last ready one stays readable while the next capture waits,
-//! which it does until the output's content changes, so the magnifier
-//! follows the cursor across a static screen without a new capture
+//! which it does until the output's content changes, so the region around
+//! a moved cursor shows from the last ready frame without waiting on one
 
 use std::collections::HashMap;
 use std::time::Instant;
