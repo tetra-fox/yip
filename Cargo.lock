@@ -3200,6 +3200,7 @@ dependencies = [
  "wgpu",
  "windows",
  "zbus",
+ "zruntime",
 ]
 
 [[package]]

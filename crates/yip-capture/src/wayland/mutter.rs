@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -23,6 +24,9 @@ use super::shm;
 use crate::{OutputInfo, Picture};
 
 const SERVICE: &str = "org.gnome.Mutter.ScreenCast";
+
+/// how long a cast waits for mutter to name its PipeWire node
+const NODE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// how long a still waits for the cast's first frame
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,6 +48,8 @@ trait ScreenCast {
 trait Session {
   fn start(&self) -> zbus::Result<()>;
   fn stop(&self) -> zbus::Result<()>;
+  #[zbus(signal)]
+  fn closed(&self) -> zbus::Result<()>;
   /// casts the monitor on `connector`, which is its wl_output name
   fn record_monitor(
     &self,
@@ -181,18 +187,42 @@ async fn start(
     .build()
     .await
     .context("creating the stream proxy")?;
-  // subscribed before start, which is when mutter sends it
+  // subscribed before start, which is when mutter sends either
   let mut added = stream
     .receive_pipe_wire_stream_added()
     .await
     .context("subscribing to the stream's PipeWire node")?;
+  let mut closed = session
+    .receive_closed()
+    .await
+    .context("subscribing to the session's end")?;
   session
     .start()
     .await
     .context("starting the ScreenCast session")?;
-  let signal = std::future::poll_fn(|cx| Pin::new(&mut added).poll_next(cx))
-    .await
-    .context("mutter closed the stream before naming its PipeWire node")?;
+  // mutter names the node once its stream reaches PAUSED. a stream that fails
+  // before that leaves the session open and sends neither signal
+  let named = std::future::poll_fn(|cx| {
+    match Pin::new(&mut added).poll_next(cx) {
+      Poll::Ready(Some(signal)) => return Poll::Ready(Ok(signal)),
+      Poll::Ready(None) => return Poll::Ready(Err(anyhow!("the session bus connection closed"))),
+      Poll::Pending => {}
+    }
+    match Pin::new(&mut closed).poll_next(cx) {
+      Poll::Ready(Some(_)) => Poll::Ready(Err(anyhow!(
+        "mutter closed the session before naming its PipeWire node"
+      ))),
+      Poll::Ready(None) => Poll::Ready(Err(anyhow!("the session bus connection closed"))),
+      Poll::Pending => Poll::Pending,
+    }
+  });
+  let runtime = zruntime::SharedRuntime::current().context("getting zbus's runtime")?;
+  let signal = runtime.timeout(NODE_TIMEOUT, named).await.map_err(|_| {
+    anyhow!(
+      "mutter named no PipeWire node within {}s",
+      NODE_TIMEOUT.as_secs()
+    )
+  })??;
   Ok(
     signal
       .args()

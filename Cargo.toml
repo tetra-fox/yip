@@ -67,6 +67,8 @@ drm = "0.14"
 ash = "0.38"
 wl-clipboard-rs = "0.9"
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+# the runtime zbus::block_on runs, for timeouts on signal waits
+zruntime = { version = "0.2", default-features = false, features = ["helper"] }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 windows = "0.62"
 
