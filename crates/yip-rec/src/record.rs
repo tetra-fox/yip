@@ -166,6 +166,14 @@ fn even_crop(w: u32, h: u32) -> Option<Crop> {
   })
 }
 
+/// whether `crop` records all of a `w`x`h` output
+///
+/// an odd output's whole frame is its [`even_crop`], so that counts too
+fn is_whole_output(crop: Crop, w: u32, h: u32) -> bool {
+  let whole = even_crop(w, h).map_or((w, h), |c| (c.w, c.h));
+  (crop.w, crop.h) == whole
+}
+
 /// the video half of a recording
 ///
 /// opened and sized before the countdown, started when it ends
@@ -411,7 +419,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
       // countdown overlay when the whole monitor records (no
       // outside space, persistent chrome would land in the frames)
       let ui_mode = match crop {
-        Some(c) if (c.w, c.h) != (screen_w, screen_h) => ui::UiMode::Region { crop: c },
+        Some(c) if !is_whole_output(c, screen_w, screen_h) => ui::UiMode::Region { crop: c },
         _ => ui::UiMode::Fullscreen,
       };
       let crop = crop.or_else(|| even_crop(screen_w, screen_h));
@@ -491,6 +499,18 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn odd_output_cropped_to_even_is_whole() {
+    let whole = Crop {
+      x: 0,
+      y: 0,
+      w: 1278,
+      h: 718,
+    };
+    assert!(is_whole_output(whole, 1279, 719));
+    assert!(!is_whole_output(Crop { w: 640, ..whole }, 1279, 719));
+  }
 
   #[test]
   fn region_past_i32_range_fits_no_monitor() {
