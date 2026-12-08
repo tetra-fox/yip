@@ -356,8 +356,7 @@ const fn layout(format: wl_shm::Format) -> Option<Layout> {
 ///
 /// bottom row first when `y_invert`. alpha comes out 0xff for every format,
 /// since the GPU stitch drops it too and one capture must not differ by
-/// path. fails on a format [`decodes`] rejects. the format branch is hoisted
-/// out of the per-pixel loop so each inner loop auto-vectorizes
+/// path. fails on a format [`decodes`] rejects
 pub fn decode_rows(
   data: &[u8],
   width: u32,
