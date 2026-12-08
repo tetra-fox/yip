@@ -394,8 +394,6 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, usize> for AppState {
         // the buffer's contents are undefined now, so it owes everything
         let (w, h) = session.buffer_size;
         session.buffers[done.buffer].owed = Some(Damage(0, 0, w as i32, h as i32));
-        // a constraints failure is followed by new constraints, which
-        // lift the hold early
         tracing::trace!(window, ?reason, "magnifier capture failed");
         session.failed_at = Some(Instant::now());
       }
