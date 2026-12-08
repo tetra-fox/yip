@@ -14,7 +14,8 @@
 //!
 //! [`WaylandCapturer::open_output_feed`] and
 //! [`WaylandCapturer::open_window_feed`] are where a recording picks this
-//! session or KWin's screencast (`screencast.rs`)
+//! session, KWin's screencast (`screencast.rs`) or mutter's ScreenCast
+//! (`mutter.rs`)
 
 use std::time::{Duration, Instant};
 
