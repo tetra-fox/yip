@@ -17,7 +17,9 @@ pub fn stop<T>(commands: &pw::channel::Sender<T>, stop: T, thread: JoinHandle<()
     tracing::error!(thread = ?name, "PipeWire loop missed its stop signal, left running");
     return;
   }
-  if thread.join().is_err() {
-    tracing::error!(thread = ?name, "PipeWire loop thread panicked");
+  // a panic on the loop thread is a bug, raised here as it is under the
+  // release profile's panic = "abort"
+  if let Err(payload) = thread.join() {
+    std::panic::resume_unwind(payload);
   }
 }

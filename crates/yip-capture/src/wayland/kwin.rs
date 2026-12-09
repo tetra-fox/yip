@@ -98,7 +98,7 @@ impl KwinScreenshot {
         .map(|reader| {
           reader
             .join()
-            .map_err(|_| anyhow!("KWin frame reader thread panicked"))?
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
         })
         .collect()
     })

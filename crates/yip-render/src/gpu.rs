@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::picker::render::{PICKER_SHADER, PickerResources, build_picker_resources};
 use crate::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
@@ -278,10 +278,12 @@ pub struct Prewarm {
 
 impl Prewarm {
   pub fn wait(self) -> Result<Prewarmed> {
+    // a panic on the prewarm thread is a bug, raised here as it is under the
+    // release profile's panic = "abort"
     self
       .handle
       .join()
-      .map_err(|_| anyhow!("wgpu prewarm thread panicked"))?
+      .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
   }
 }
 

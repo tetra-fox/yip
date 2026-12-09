@@ -6,7 +6,7 @@
 //! `start_background_capture` prefetches the desktop grab on a thread so it
 //! overlaps the wgpu prewarm
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use windows::Win32::Foundation::HWND;
 
 use crate::{
@@ -105,14 +105,14 @@ impl Capturer for WindowsCapturer {
         return p
           .handle
           .join()
-          .map_err(|_| anyhow!("background capture thread panicked"))?;
+          .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
       }
       // the thread may still hold duplications of these outputs, and
       // DuplicateOutput refuses a second one from the same process. its
       // result is for another output set or cursor choice, so it goes unused
       tracing::debug!("background capture doesn't match the request, capturing again");
-      if p.handle.join().is_err() {
-        tracing::debug!("stale background capture thread panicked");
+      if let Err(payload) = p.handle.join() {
+        std::panic::resume_unwind(payload);
       }
     }
     capture_all(request.outputs, request.include_cursor)

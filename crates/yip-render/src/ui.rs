@@ -414,11 +414,7 @@ struct GlyphCache {
 static GLYPHS: LazyLock<Mutex<GlyphCache>> = LazyLock::new(Mutex::default);
 
 fn glyph_cache() -> std::sync::MutexGuard<'static, GlyphCache> {
-  // a poisoned lock only means another thread panicked mid-insert. the maps
-  // hold whole entries or none, so they stay usable
-  GLYPHS
-    .lock()
-    .unwrap_or_else(std::sync::PoisonError::into_inner)
+  GLYPHS.lock().expect("glyph cache mutex")
 }
 
 impl GlyphCache {

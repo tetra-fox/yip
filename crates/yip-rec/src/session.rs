@@ -24,7 +24,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use ffmpeg_the_third::{Rescale, Rounding};
 use yip_capture::OutputInfo;
 
@@ -236,7 +236,9 @@ pub(crate) fn run_recording(
     drop(audio_tx);
     (produced, enc.join())
   });
-  let finished = finished.map_err(|_| anyhow!("encoder thread panicked"))??;
+  // a panic on the encoder thread is a bug, raised here as it is under the
+  // release profile's panic = "abort"
+  let finished = finished.unwrap_or_else(|payload| std::panic::resume_unwind(payload))?;
   report(
     &params,
     finished,
@@ -664,6 +666,8 @@ mod tests {
   use super::*;
 
   use std::sync::mpsc::RecvTimeoutError;
+
+  use anyhow::anyhow;
 
   const W: u32 = 320;
   const H: u32 = 240;

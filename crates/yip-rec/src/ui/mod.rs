@@ -136,11 +136,12 @@ impl UiHandle {
   }
 
   fn join(&mut self) {
-    // a panic in the ui thread only warns since chrome failure is never fatal
+    // the ui thread returns its failures, which only warn. a panic there is
+    // a bug, raised here as it is under the release profile's panic = "abort"
     if let Some(t) = self.thread.take()
-      && t.join().is_err()
+      && let Err(payload) = t.join()
     {
-      tracing::warn!("recording ui thread panicked");
+      std::panic::resume_unwind(payload);
     }
   }
 }
