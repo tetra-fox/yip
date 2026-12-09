@@ -467,3 +467,46 @@ pub fn import_to_wgpu(
   };
   Ok(texture)
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  const ARGB: u32 = DrmFourcc::Argb8888 as u32;
+  const XRGB: u32 = DrmFourcc::Xrgb8888 as u32;
+  const INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+  const LINEAR: u64 = 0;
+  const TILED: u64 = 0x0300_0000_0060_6014;
+
+  #[test]
+  fn shared_explicit_modifiers_win_and_invalid_is_dropped() {
+    let offered = [(ARGB, vec![INVALID, TILED, 7])];
+    let picked = pick_dmabuf_format(&offered, &|_| vec![TILED, LINEAR]);
+    assert_eq!(picked, Some((ARGB, vec![TILED])));
+  }
+
+  #[test]
+  fn the_first_preferred_fourcc_with_an_overlap_is_picked() {
+    // argb is preferred but shares nothing, so xrgb goes
+    let offered = [(XRGB, vec![TILED]), (ARGB, vec![7])];
+    let picked = pick_dmabuf_format(&offered, &|_| vec![TILED]);
+    assert_eq!(picked, Some((XRGB, vec![TILED])));
+  }
+
+  #[test]
+  fn an_implicit_offer_falls_back_to_linear_only_if_the_driver_has_it() {
+    let offered = [(ARGB, vec![INVALID])];
+    assert_eq!(
+      pick_dmabuf_format(&offered, &|_| vec![TILED, LINEAR]),
+      Some((ARGB, vec![LINEAR]))
+    );
+    assert_eq!(pick_dmabuf_format(&offered, &|_| vec![TILED]), None);
+  }
+
+  #[test]
+  fn a_driver_with_no_modifiers_picks_nothing() {
+    // what the query returns for a buffer on another gpu
+    let offered = [(ARGB, vec![INVALID, TILED, LINEAR])];
+    assert_eq!(pick_dmabuf_format(&offered, &|_| Vec::new()), None);
+  }
+}

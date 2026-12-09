@@ -269,3 +269,24 @@ pub(super) fn parse_hyprland_address(s: &str) -> Result<u32> {
     u64::from_str_radix(trimmed, 16).with_context(|| format!("not a hex integer: {s:?}"))?;
   Ok(full as u32)
 }
+
+#[cfg(test)]
+mod tests {
+  use super::parse_hyprland_address;
+
+  #[test]
+  fn an_address_parses_with_or_without_its_prefix() {
+    assert_eq!(parse_hyprland_address("0x1f").unwrap(), 0x1f);
+    assert_eq!(parse_hyprland_address("1f").unwrap(), 0x1f);
+    assert!(parse_hyprland_address("0xnope").is_err());
+    assert!(parse_hyprland_address("").is_err());
+  }
+
+  #[test]
+  fn an_address_keeps_only_the_low_32_bits_the_protocol_carries() {
+    assert_eq!(
+      parse_hyprland_address("0x55d1c0ffee42").unwrap(),
+      0xc0ff_ee42
+    );
+  }
+}

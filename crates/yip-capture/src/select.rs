@@ -145,6 +145,30 @@ impl FromStr for Region {
 mod tests {
   use super::*;
 
+  fn output(name: &str) -> OutputInfo {
+    OutputInfo {
+      id: 0,
+      name: Some(name.to_owned()),
+      logical_x: 0,
+      logical_y: 0,
+      logical_width: 1920,
+      logical_height: 1080,
+      physical_width: 1920,
+      physical_height: 1080,
+    }
+  }
+
+  #[test]
+  fn a_display_resolves_by_name_or_index_and_misses_are_errors() {
+    let outputs = [output("DP-1"), output("HDMI-A-1")];
+    let by_name = DisplaySelector::Name("HDMI-A-1".to_owned());
+    assert_eq!(by_name.resolve(&outputs).unwrap(), 1);
+    assert_eq!(DisplaySelector::Index(0).resolve(&outputs).unwrap(), 0);
+    assert!(DisplaySelector::Index(2).resolve(&outputs).is_err());
+    let unknown = DisplaySelector::Name("DP-9".to_owned());
+    assert!(unknown.resolve(&outputs).is_err());
+  }
+
   #[test]
   fn region_accepts_negative_origin() {
     // pins field order (x,y,w,h not x,y,x2,y2) and i32 sign acceptance

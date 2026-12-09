@@ -279,30 +279,46 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
     .slice(..t.staging_bytes)
     .get_mapped_range()
     .context("reading the mapped staging buffer")?;
-  let row_bytes = (t.tile_w as usize) * 4;
-  let src_stride = t.bpr as usize;
-  let tile_h_usize = t.tile_h as usize;
+  scatter_rows(&mapped, t.bpr as usize, t.tile_w, t.tile_h, t.dest, target);
+  drop(mapped);
+  t.staging.unmap();
+  ctx.staging_pool.release(t.staging);
+  Ok(())
+}
+
+/// copies a tile's rows out of its staging bytes into their place in `target`
+///
+/// `src` holds `tile_h` rows of `src_stride` bytes, each starting with the
+/// tile's `tile_w` pixels and padded to wgpu's row alignment. `target` holds
+/// whole output rows
+fn scatter_rows(
+  src: &[u8],
+  src_stride: usize,
+  tile_w: u32,
+  tile_h: u32,
+  dest: TileDest,
+  target: &mut [u8],
+) {
+  let row_bytes = (tile_w as usize) * 4;
+  let tile_h = tile_h as usize;
   let TileDest {
     col_offset_bytes,
     row_start,
     row_stride_bytes,
-  } = t.dest;
+  } = dest;
   // fast path: one tile column, no row padding, no dst col offset, so
   // the whole tile is one contiguous slice on both sides
   if src_stride == row_bytes && row_stride_bytes == row_bytes && col_offset_bytes == 0 {
     let start = row_start * row_stride_bytes;
-    target[start..start + tile_h_usize * row_bytes]
-      .copy_from_slice(&mapped[..tile_h_usize * src_stride]);
+    target[start..start + tile_h * row_bytes].copy_from_slice(&src[..tile_h * src_stride]);
   } else {
     // per-row scatter, rayon-parallel. the read side is the host-mapped
     // staging buffer, often write-combined/uncached on the cpu, so
     // single-thread reads are slow. splitting rows across cores lifts the read
     // bandwidth
     let dst_start = row_start * row_stride_bytes;
-    let dst_end = dst_start + tile_h_usize * row_stride_bytes;
-    let dst_sub = &mut target[dst_start..dst_end];
-    let src: &[u8] = &mapped;
-    dst_sub
+    let dst_end = dst_start + tile_h * row_stride_bytes;
+    target[dst_start..dst_end]
       .par_chunks_exact_mut(row_stride_bytes)
       .zip(src.par_chunks_exact(src_stride))
       .for_each(|(dst_row, src_row)| {
@@ -310,8 +326,49 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
           .copy_from_slice(&src_row[..row_bytes]);
       });
   }
-  drop(mapped);
-  t.staging.unmap();
-  ctx.staging_pool.release(t.staging);
-  Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{TileDest, scatter_rows};
+
+  /// a 2x2 tile whose staging rows carry padding the copy must skip
+  const PADDED: [u8; 24] = [
+    1, 1, 1, 1, 2, 2, 2, 2, 9, 9, 9, 9, //
+    3, 3, 3, 3, 4, 4, 4, 4, 9, 9, 9, 9,
+  ];
+
+  #[test]
+  fn a_tile_lands_at_its_column_and_row_without_its_padding() {
+    // a 3x3 output. the tile is the right two columns of the bottom two rows
+    let mut target = [0u8; 36];
+    let dest = TileDest {
+      col_offset_bytes: 4,
+      row_start: 1,
+      row_stride_bytes: 12,
+    };
+    scatter_rows(&PADDED, 12, 2, 2, dest, &mut target);
+    #[rustfmt::skip]
+    let expected = [
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+      0, 0, 0, 0, 3, 3, 3, 3, 4, 4, 4, 4,
+    ];
+    assert_eq!(target, expected);
+  }
+
+  #[test]
+  fn an_unpadded_full_width_tile_copies_as_one_block() {
+    let src = [1u8, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4];
+    // a 2x3 output whose last two rows are the tile
+    let mut target = [0u8; 24];
+    let dest = TileDest {
+      col_offset_bytes: 0,
+      row_start: 1,
+      row_stride_bytes: 8,
+    };
+    scatter_rows(&src, 8, 2, 2, dest, &mut target);
+    assert_eq!(target[..8], [0; 8]);
+    assert_eq!(target[8..], src);
+  }
 }
