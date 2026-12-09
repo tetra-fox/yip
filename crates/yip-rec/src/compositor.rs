@@ -16,7 +16,7 @@
 use anyhow::{Context, Result, bail};
 
 use yip_capture::{Compositor, OutputInfo, WindowHandle};
-use yip_render::picker::{CosmicSource, HyprlandSource, SwaySource};
+use yip_render::toplevels::{CosmicSource, HyprlandSource, SwaySource};
 
 pub(crate) trait CompositorInfo {
   /// returns the output the user is on

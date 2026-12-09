@@ -119,7 +119,7 @@ impl Capturer for WindowsCapturer {
   }
 
   fn enumerate_toplevels(&mut self) -> Vec<ToplevelInfo> {
-    // window geometry for the picker comes from picker::toplevels::windows
+    // window geometry for the picker comes from yip-render's toplevels::windows
     // (EnumWindows). this capturer-side list is only used by wayland's
     // identifier matching, so it stays empty
     Vec::new()

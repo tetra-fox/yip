@@ -1,5 +1,6 @@
 //! toplevel enumeration, one module per compositor or host
 //!
+//! the picker lists windows through it and the recording panel follows one.
 //! this module is the backend-agnostic side. no portable wayland protocol
 //! gives window bounds, so each compositor or host gets its own sibling
 //! module here. [`list`] picks the running compositor's
@@ -11,13 +12,23 @@ use yip_capture::Compositor;
 use yip_capture::WindowHandle;
 
 #[cfg(target_os = "linux")]
-pub(super) mod cosmic;
+mod cosmic;
 #[cfg(target_os = "linux")]
-pub(super) mod hyprland;
+mod hyprland;
 #[cfg(target_os = "linux")]
 mod kwin;
 #[cfg(target_os = "linux")]
-pub(super) mod sway;
+mod sway;
+
+/// COSMIC toplevel queries the recording panel uses to follow a window
+#[cfg(target_os = "linux")]
+pub use cosmic::CosmicSource;
+/// hyprland IPC queries the recording panel uses to follow a window
+#[cfg(target_os = "linux")]
+pub use hyprland::HyprlandSource;
+/// sway IPC queries the recording panel uses to follow a window
+#[cfg(target_os = "linux")]
+pub use sway::SwaySource;
 
 #[cfg(target_os = "windows")]
 mod windows;

@@ -101,7 +101,7 @@ pub(crate) struct PickerState {
   pub(super) cursor_vd: Option<(f64, f64)>,
   pub(super) modifiers: Modifiers,
   /// topmost-first. empty -> window-mode falls back to per-monitor
-  pub(super) toplevels: Vec<crate::picker::toplevels::WindowRect>,
+  pub(super) toplevels: Vec<crate::toplevels::WindowRect>,
   pub(super) mode: PickerMode,
   /// what the picker shows under its dim, and what the pick is for
   ///
@@ -285,10 +285,7 @@ impl PickerState {
   /// returns the topmost toplevel containing the cursor
   ///
   /// window mode highlights and captures it
-  pub(super) fn toplevel_at(
-    &self,
-    cursor: (f64, f64),
-  ) -> Option<&crate::picker::toplevels::WindowRect> {
+  pub(super) fn toplevel_at(&self, cursor: (f64, f64)) -> Option<&crate::toplevels::WindowRect> {
     self.toplevels.iter().find(|w| w.rect.contains(cursor))
   }
 

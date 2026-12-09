@@ -204,8 +204,8 @@ pub(crate) fn run(
   // create_picker_state consumes it. the capturer-side snapshot moves into
   // the closure so rects come back with their ext identifiers bound
   let toplevels_handle = std::thread::spawn(move || {
-    let rects = crate::picker::toplevels::list(host);
-    crate::picker::toplevels::merge_identifiers(rects, capturer_toplevels)
+    let rects = crate::toplevels::list(host);
+    crate::toplevels::merge_identifiers(rects, capturer_toplevels)
   });
 
   let registry = RegistryState::new(&globals);

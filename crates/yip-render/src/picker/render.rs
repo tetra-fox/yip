@@ -595,7 +595,7 @@ pub(crate) fn create_picker_state(
   captures: Vec<OutputCapture>,
   warmed: &Prewarmed,
   surfaces: Vec<BackendSurface>,
-  toplevels: Vec<crate::picker::toplevels::WindowRect>,
+  toplevels: Vec<crate::toplevels::WindowRect>,
   tooltip_space: yip_capture::CoordinateSpace,
   initial_mode: PickerMode,
   scene: Scene,

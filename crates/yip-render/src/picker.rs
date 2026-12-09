@@ -19,17 +19,6 @@ pub(crate) mod geom;
 pub(crate) mod input;
 pub(crate) mod render;
 pub(crate) mod state;
-pub(crate) mod toplevels;
-
-/// COSMIC toplevel queries the recording panel uses to follow a window
-#[cfg(target_os = "linux")]
-pub use toplevels::cosmic::CosmicSource;
-/// hyprland IPC queries the recording panel uses to follow a window
-#[cfg(target_os = "linux")]
-pub use toplevels::hyprland::HyprlandSource;
-/// sway IPC queries the recording panel uses to follow a window
-#[cfg(target_os = "linux")]
-pub use toplevels::sway::SwaySource;
 
 // `cfg(target_os = "linux")` stands in for `cfg(wayland)`. Rust has no
 // Wayland cfg and X11 is out of scope

@@ -3,6 +3,7 @@
 //! - [`gpu`]: the warmed wgpu device
 //! - [`picker`]: the interactive picker
 //! - [`stitch`]: composites captures into one image
+//! - [`toplevels`]: where the desktop's windows are, per compositor
 //! - [`png`] and [`output`]: PNG encoding, and where an image or recording goes
 //! - [`ui`]: the font, palette and shapes the on-screen chrome draws with
 // the linux-only modules, listed only where their links resolve
@@ -26,4 +27,5 @@ pub mod png;
 #[cfg(test)]
 mod shader_layout;
 pub mod stitch;
+pub mod toplevels;
 pub mod ui;
