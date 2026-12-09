@@ -35,6 +35,9 @@ enum DaemonMsg {
   Shutdown { ack: Option<transport::Stream> },
 }
 
+/// the pause before accepting again after an accept failed
+const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
 struct DaemonApp {
   capturer: Box<dyn Capturer>,
   warmed: Prewarmed,
@@ -278,7 +281,12 @@ pub(crate) fn run() -> Result<()> {
             }
           });
         }
-        Err(e) => tracing::error!(error = %e, "accepting a client failed"),
+        Err(e) => {
+          tracing::error!(error = %e, "accepting a client failed");
+          // what fails an accept (no fds left, no pipe instance) lasts, and
+          // retrying at once would spin on it
+          thread::sleep(ACCEPT_RETRY);
+        }
       }
     }
   });
@@ -372,7 +380,19 @@ fn handle_connection(mut stream: transport::Stream, tx: Sender<DaemonMsg>) -> Re
     }
     Err(e) => {
       tracing::debug!(error = %format_args!("{e:#}"), "unreadable request");
-      return write_response(&mut stream, &Response::err(format!("read request: {e:#}")));
+      // a read that ran into the transport's timeout reports one of these
+      let timed_out = e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+        matches!(
+          io.kind(),
+          std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        )
+      });
+      let reason = if timed_out {
+        "no request arrived in time".to_owned()
+      } else {
+        format!("read request: {e:#}")
+      };
+      return write_response(&mut stream, &Response::err(reason));
     }
   };
   match msg {

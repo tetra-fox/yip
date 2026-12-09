@@ -218,7 +218,8 @@ pub(crate) enum DaemonAction {
   /// start the daemon (in the background on windows, the foreground on unix)
   ///
   /// captures and hotkeys reuse its warm capture backend and gpu, skipping
-  /// the cold start
+  /// the cold start. it serves one request at a time: while a picker is
+  /// open, other captures and `daemon stop` wait for it to close
   Start {
     /// log more (-v info, -vv debug, -vvv trace, default warn)
     ///

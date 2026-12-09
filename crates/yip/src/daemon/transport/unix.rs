@@ -8,8 +8,9 @@
 
 use std::fs::{File, TryLockError};
 use std::io;
-use std::os::unix::net::{Incoming, UnixListener, UnixStream};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
@@ -20,9 +21,22 @@ pub(crate) type Stream = UnixStream;
 /// bound daemon socket
 pub(crate) struct Listener(UnixListener);
 
+/// how long a connected client gets to send its request
+///
+/// a client sends it right after connecting. one that never does would
+/// otherwise hold its thread for the daemon's lifetime
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl Listener {
-  pub(crate) fn incoming(&self) -> Incoming<'_> {
-    self.0.incoming()
+  /// returns an infinite iterator of accepted connections
+  ///
+  /// a read on each fails after [`REQUEST_TIMEOUT`] without data
+  pub(crate) fn incoming(&self) -> impl Iterator<Item = io::Result<Stream>> + '_ {
+    self.0.incoming().map(|stream| {
+      let stream = stream?;
+      stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+      Ok(stream)
+    })
   }
 }
 
