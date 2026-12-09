@@ -7,11 +7,18 @@
 
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 
 use crate::picker::render::{PICKER_SHADER, PickerResources, build_picker_resources};
 use crate::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
+
+/// how long one submission, a stitch tile or a recording frame, gets to finish
+///
+/// a hung driver then fails the request instead of holding the daemon or
+/// the pipewire loop
+pub(crate) const SUBMISSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// windowless wgpu device, queue and prebuilt pipelines
 ///

@@ -266,7 +266,7 @@ fn collect_tile(ctx: &StitchCtx<'_>, t: InFlightTile, target: &mut [u8]) -> Resu
     .device
     .poll(wgpu::PollType::Wait {
       submission_index: Some(t.submission_index),
-      timeout: None,
+      timeout: Some(crate::gpu::SUBMISSION_TIMEOUT),
     })
     .context("waiting for the gpu")?;
   t.recv

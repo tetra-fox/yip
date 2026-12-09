@@ -292,7 +292,7 @@ impl FrameConverter {
       .device
       .poll(wgpu::PollType::Wait {
         submission_index: Some(submission),
-        timeout: None,
+        timeout: Some(crate::gpu::SUBMISSION_TIMEOUT),
       })
       .context("waiting for the gpu")?;
     recv
