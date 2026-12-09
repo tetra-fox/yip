@@ -411,6 +411,19 @@ impl Encoder {
         .run(&self.src_frame, &mut self.dst_frame)
         .context("converting the rgba frame")?;
     }
+    self.send_converted()
+  }
+
+  /// encodes the frame the last [`Self::push_rgba`] converted once more
+  ///
+  /// a repeat skips the copy and the colour conversion, which are most of a
+  /// software encode's cost per tick
+  pub(crate) fn push_repeat(&mut self) -> Result<()> {
+    debug_assert!(self.frame_index > 0, "a repeat follows a pushed frame");
+    self.send_converted()
+  }
+
+  fn send_converted(&mut self) -> Result<()> {
     self.dst_frame.set_pts(Some(self.frame_index));
     self.frame_index += 1;
     self
@@ -470,23 +483,27 @@ impl Encoder {
   /// the mid-stream failure path (finalize what's muxed, exit non-zero) runs
   /// through here too, so a partial file stays playable. a trailing partial
   /// aac frame, shorter than one 1024-sample frame, is dropped
+  ///
+  /// the trailer is written whatever the flushes return, since an encoder
+  /// that already failed mid-stream fails its flush too. the first error is
+  /// the one returned
   pub(crate) fn finish(mut self) -> Result<()> {
-    self.enc.send_eof().context("flushing the video encoder")?;
-    self.drain()?;
-    if let Some(track) = self.audio.as_mut() {
+    let video = self
+      .enc
+      .send_eof()
+      .context("flushing the video encoder")
+      .and_then(|()| self.drain());
+    let audio = self.audio.as_mut().map_or(Ok(()), |track| {
       track.enc.send_eof().context("flushing the audio encoder")?;
       drain_stream(
         &mut self.octx,
         &mut track.enc,
         track.stream_index,
         track.time_base,
-      )?;
-    }
-    self
-      .octx
-      .write_trailer()
-      .context("writing the mp4 trailer")?;
-    Ok(())
+      )
+    });
+    let trailer = self.octx.write_trailer().context("writing the mp4 trailer");
+    video.and(audio).and(trailer)
   }
 }
 
@@ -532,8 +549,7 @@ mod tests {
   /// ffmpeg majors
   #[test]
   fn synthetic_clip_encodes_to_mp4() {
-    let dir = std::env::temp_dir();
-    let path = dir.join("yip-rec-encoder-test.mp4");
+    let path = temp_mp4("clip");
     let (w, h, fps) = (320u32, 240u32, 30u32);
     let mut enc = open(EncoderChoice::Software, &path, w, h, fps, false).expect("open");
     let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -560,6 +576,27 @@ mod tests {
       "output is over 4096 bytes, got {}",
       bytes.len()
     );
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).expect("remove output");
+  }
+
+  /// a temp path no other test run shares
+  fn temp_mp4(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("yip-rec-encoder-{name}-{}.mp4", std::process::id()))
+  }
+
+  #[test]
+  fn a_failed_flush_still_writes_the_trailer() {
+    let path = temp_mp4("failed-flush");
+    let (w, h) = (320u32, 240u32);
+    let mut enc = open(EncoderChoice::Software, &path, w, h, 30, false).expect("open");
+    enc
+      .push_rgba(&vec![128u8; (w * h * 4) as usize])
+      .expect("push");
+    // an encoder already at eof fails the flush finish starts with
+    enc.enc.send_eof().expect("first eof");
+    enc.finish().expect_err("the second eof fails");
+    let bytes = std::fs::read(&path).expect("read output");
+    std::fs::remove_file(&path).expect("remove output");
+    assert!(bytes.windows(4).any(|w| w == b"moov"), "no trailer written");
   }
 }

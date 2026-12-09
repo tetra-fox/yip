@@ -374,6 +374,8 @@ fn encode_loop(
   let mut repeated: u64 = 0;
   // encodes beyond one per tick, made up for ticks the encoder missed
   let mut caught_up: u64 = 0;
+  // the lag warning prints once per recording
+  let mut warned_behind = false;
 
   // Ok(aborted) on every requested or natural end. an abort finalizes too,
   // so the file has a valid trailer for the moment before the unlink, and a
@@ -444,17 +446,25 @@ fn encode_loop(
           tracing::trace!(behind, "encoder catching up on missed ticks");
           caught_up += (behind - 1) as u64;
         }
-        while enc.frames_pushed() < due {
+        if behind > i64::from(params.fps) && !warned_behind {
+          warned_behind = true;
+          tracing::warn!("the encoder is over a second behind, the recording will repeat frames");
+        }
+        // a stop ends the catch-up too. the ticks still owed can run to
+        // thousands after a stall, each one an encode
+        while enc.frames_pushed() < due && requested_end(control, hard_stop).is_none() {
           tracing::trace!(
             index = enc.frames_pushed(),
             repeat = !fresh,
             "frame encoded"
           );
-          if !fresh {
+          if fresh {
+            fresh = false;
+            enc.push_rgba(buf)?;
+          } else {
             repeated += 1;
+            enc.push_repeat()?;
           }
-          fresh = false;
-          enc.push_rgba(buf)?;
         }
       }
       // sleep to the next frame boundary. when behind, loop straight back to
@@ -538,12 +548,14 @@ fn report(
   };
   let output = &params.output;
   match (stopped, finalized) {
-    (Ok(()), Ok(())) if aborted => {
-      // stdout can't be unlinked. the trailer is written and the consumer
-      // decides what to do with the bytes
+    (Ok(()), finalized) if aborted => {
+      // stdout can't be unlinked. the consumer decides what to do with the
+      // bytes
       if output.as_os_str() == yip_render::output::STDOUT_SENTINEL {
+        finalized?;
         eprintln!("aborted, stdout stream finalized");
       } else {
+        // deleted whether or not the trailer went in, an abort keeps nothing
         std::fs::remove_file(output)
           .with_context(|| format!("deleting {} after abort", output.display()))?;
         eprintln!("aborted, {} deleted", output.display());
@@ -710,7 +722,7 @@ mod tests {
     max_frames: Option<i64>,
     audio: Option<Receiver<AudioChunk>>,
   ) -> (Result<()>, Vec<u8>) {
-    let output = std::env::temp_dir().join(format!("yip-rec-session-{name}.mp4"));
+    let output = temp_mp4(name);
     let params = RecordParams {
       choice: EncoderChoice::Software,
       output: output.clone(),
@@ -736,6 +748,34 @@ mod tests {
     let bytes = std::fs::read(&output).expect("read output");
     std::fs::remove_file(&output).expect("remove output");
     (result, bytes)
+  }
+
+  /// a temp path no other test run shares
+  fn temp_mp4(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("yip-rec-session-{name}-{}.mp4", std::process::id()))
+  }
+
+  #[test]
+  fn an_abort_deletes_the_file_even_when_finalize_failed() {
+    let output = temp_mp4("abort");
+    std::fs::write(&output, b"partial").expect("write output");
+    let params = RecordParams {
+      choice: EncoderChoice::Software,
+      output: output.clone(),
+      width: W,
+      height: H,
+      fps: 30,
+      max_frames: None,
+    };
+    let finished = Finished {
+      stopped: Ok(()),
+      finalized: Err(anyhow!("no trailer")),
+      aborted: true,
+      frames: 1,
+      codec: "libx265",
+    };
+    report(&params, finished, Ok(()), 1).expect("an abort that deleted its file succeeds");
+    assert!(!output.exists(), "the aborted file is still there");
   }
 
   /// whether a file mp4 holds the moov box
