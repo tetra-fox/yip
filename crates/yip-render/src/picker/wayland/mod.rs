@@ -112,9 +112,10 @@ impl Window {
         scale_120: Some(s120),
         ..
       } => {
-        let w = ((self.logical_w as u64 * *s120 as u64) / 120) as u32;
-        let h = ((self.logical_h as u64 * *s120 as u64) / 120) as u32;
-        (w.max(1), h.max(1))
+        // fractional-scale-v1 rounds half away from zero, and a buffer a
+        // pixel short of that gets scaled by the compositor
+        let scaled = |logical: u32| ((u64::from(logical) * u64::from(*s120) + 60) / 120) as u32;
+        (scaled(self.logical_w).max(1), scaled(self.logical_h).max(1))
       }
       Scaling::Fractional {
         scale_120: None, ..
@@ -169,10 +170,13 @@ struct AppState {
   modifiers: Modifiers,
   wheel: WheelSteps,
 
+  /// declared before `windows` so it drops first on every path: its wgpu
+  /// surfaces are built on the wl_surfaces the windows own
+  picker: Option<PickerState>,
+
   windows: Vec<Window>,
   surface_to_window: HashMap<ObjectId, usize>,
 
-  picker: Option<PickerState>,
   /// what the event loop returns
   ///
   /// LoopSignal::stop fires on the None->Some transition
@@ -410,17 +414,20 @@ pub(crate) fn run(
   pump_dirty(&mut state);
 
   // the callback fires after each dispatch batch: drain the dirty queue
-  // and handle exit
-  event_loop
-    .run(None, &mut state, |s| {
-      if s.outcome.is_some() {
-        s.loop_signal.stop();
-      }
-      pump_dirty(s);
-      request_mag_capture(s);
-    })
-    .map_err(|e| dispatch_error(&conn, e))
-    .context("calloop run")?;
+  // and handle exit. the exit check comes last, since a failed render sets
+  // the outcome too. the first render above may already have
+  if state.outcome.is_none() {
+    event_loop
+      .run(None, &mut state, |s| {
+        pump_dirty(s);
+        request_mag_capture(s);
+        if s.outcome.is_some() {
+          s.loop_signal.stop();
+        }
+      })
+      .map_err(|e| dispatch_error(&conn, e))
+      .context("calloop run")?;
+  }
 
   let outcome = state.outcome.take().unwrap_or(PickerOutcome::Cancelled);
   finish(state, &conn, outcome)
