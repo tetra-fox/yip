@@ -9,6 +9,8 @@ pub(crate) enum PickerInput {
   /// key releases are ignored. modifier state comes via `Modifiers`
   KeyPressed {
     key: PickerKey,
+    /// whether this is auto-repeat from a key still held
+    repeat: bool,
   },
   PointerButton {
     button: PickerButton,
@@ -45,6 +47,19 @@ pub(crate) enum PickerKey {
   ArrowRight,
   /// toggles the tooltip + magnifier overlay
   Tab,
+}
+
+impl PickerKey {
+  /// whether holding the key keeps acting
+  ///
+  /// only the arrow nudge does. the others toggle or back out, and a held
+  /// one would flip its state on every repeat
+  pub(crate) const fn repeats(self) -> bool {
+    matches!(
+      self,
+      Self::ArrowUp | Self::ArrowDown | Self::ArrowLeft | Self::ArrowRight
+    )
+  }
 }
 
 #[derive(Copy, Clone)]

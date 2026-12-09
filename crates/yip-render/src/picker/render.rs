@@ -971,8 +971,8 @@ pub(super) fn render_window(state: &mut PickerState, idx: usize) -> Result<bool>
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::picker::app::handle_picker_input;
-  use crate::picker::input::PickerInput;
+  use crate::picker::app::{PickerOutcome, handle_picker_input};
+  use crate::picker::input::{PickerButton, PickerInput, PickerKey};
 
   #[test]
   fn uniforms_match_the_shader_struct() {
@@ -1186,5 +1186,86 @@ mod tests {
     move_to(&mut state, (1901.0, 500.0));
     assert!(state.windows[0].last_uniforms == before);
     assert_eq!(state.dirty, [0]);
+  }
+
+  fn one_monitor() -> PickerState {
+    noop_live_picker(vec![OutputCapture::for_test(0, 0, 1920, 1080, 1.0)])
+  }
+
+  fn key(state: &mut PickerState, key: PickerKey, repeat: bool) -> PickerOutcome {
+    handle_picker_input(state, PickerInput::KeyPressed { key, repeat })
+  }
+
+  fn press_at(state: &mut PickerState, position: (f64, f64)) {
+    handle_picker_input(state, PickerInput::PointerMoved { position });
+    handle_picker_input(
+      state,
+      PickerInput::PointerButton {
+        button: PickerButton::Left,
+        pressed: true,
+      },
+    );
+  }
+
+  #[test]
+  fn space_toggles_window_mode_and_drops_the_drag() {
+    let mut state = one_monitor();
+    press_at(&mut state, (100.0, 100.0));
+    assert!(state.drag_start.is_some());
+    key(&mut state, PickerKey::Space, false);
+    assert_eq!(state.mode, PickerMode::Window);
+    assert!(state.drag_start.is_none());
+    key(&mut state, PickerKey::Space, false);
+    assert_eq!(state.mode, PickerMode::Drag);
+  }
+
+  #[test]
+  fn escape_backs_out_one_step_at_a_time() {
+    let mut state = one_monitor();
+    key(&mut state, PickerKey::Space, false);
+    assert!(matches!(
+      key(&mut state, PickerKey::Escape, false),
+      PickerOutcome::Continue
+    ));
+    assert_eq!(
+      state.mode,
+      PickerMode::Drag,
+      "window mode backs out to drag"
+    );
+    press_at(&mut state, (100.0, 100.0));
+    assert!(matches!(
+      key(&mut state, PickerKey::Escape, false),
+      PickerOutcome::Continue
+    ));
+    assert!(state.drag_start.is_none(), "a drag in progress is dropped");
+    assert!(matches!(
+      key(&mut state, PickerKey::Escape, false),
+      PickerOutcome::Cancelled
+    ));
+  }
+
+  #[test]
+  fn a_held_key_acts_once_unless_it_nudges() {
+    let mut state = one_monitor();
+    press_at(&mut state, (100.0, 100.0));
+    // a held Esc drops the drag on its press. its repeats must not cancel
+    key(&mut state, PickerKey::Escape, false);
+    assert!(matches!(
+      key(&mut state, PickerKey::Escape, true),
+      PickerOutcome::Continue
+    ));
+    key(&mut state, PickerKey::Tab, false);
+    key(&mut state, PickerKey::Tab, true);
+    assert!(!state.hud_visible, "a held Tab toggles the hud once");
+    key(&mut state, PickerKey::Space, false);
+    key(&mut state, PickerKey::Space, true);
+    assert_eq!(state.mode, PickerMode::Window, "a held Space toggles once");
+
+    let before = state.cursor_vd.expect("the pointer moved");
+    key(&mut state, PickerKey::ArrowRight, false);
+    key(&mut state, PickerKey::ArrowRight, true);
+    let after = state.cursor_vd.expect("the pointer moved");
+    assert_eq!(after.0 - before.0, 2.0, "a held arrow keeps nudging");
+    assert!(state.pending_nudge.is_some(), "the backend is told to warp");
   }
 }

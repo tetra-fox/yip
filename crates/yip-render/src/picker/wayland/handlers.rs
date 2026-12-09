@@ -137,7 +137,7 @@ impl SeatHandler for AppState {
       Capability::Keyboard if self.keyboard.is_none() => {
         // get_keyboard_with_repeat installs a calloop timer at the
         // compositor's repeat rate. press_key, repeat_key and the timer
-        // all route PickerInput::KeyPressed
+        // all route PickerInput::KeyPressed, the last two as repeats
         let loop_handle = self.loop_handle.clone();
         match self.seat.get_keyboard_with_repeat(
           qh,
@@ -146,7 +146,7 @@ impl SeatHandler for AppState {
           loop_handle,
           Box::new(|state, _kbd, event| {
             if let Some(key) = map_keysym(event.keysym) {
-              route_input(state, PickerInput::KeyPressed { key });
+              route_input(state, PickerInput::KeyPressed { key, repeat: true });
             }
           }),
         ) {
@@ -216,7 +216,7 @@ impl KeyboardHandler for AppState {
     event: KeyEvent,
   ) {
     if let Some(key) = map_keysym(event.keysym) {
-      route_input(self, PickerInput::KeyPressed { key });
+      route_input(self, PickerInput::KeyPressed { key, repeat: false });
     }
   }
   // compositor-side key repeats land here, timer repeats in the
@@ -230,7 +230,7 @@ impl KeyboardHandler for AppState {
     event: KeyEvent,
   ) {
     if let Some(key) = map_keysym(event.keysym) {
-      route_input(self, PickerInput::KeyPressed { key });
+      route_input(self, PickerInput::KeyPressed { key, repeat: true });
     }
   }
   fn release_key(

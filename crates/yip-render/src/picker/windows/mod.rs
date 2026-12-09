@@ -86,7 +86,8 @@ enum RawEvent {
   Scroll {
     delta: i32,
   },
-  Key(PickerKey),
+  /// the key and whether it is auto-repeat
+  Key(PickerKey, bool),
   Modifiers(Modifiers),
   Redraw(usize),
 }
@@ -297,7 +298,7 @@ fn drain_events(picker: &mut PickerState, wheel: &mut WheelSteps) -> Option<Pick
         0 => continue,
         steps => PickerInput::PointerScroll { delta_steps: steps },
       },
-      RawEvent::Key(key) => PickerInput::KeyPressed { key },
+      RawEvent::Key(key, repeat) => PickerInput::KeyPressed { key, repeat },
       RawEvent::Modifiers(mods) => PickerInput::Modifiers { mods },
       RawEvent::Redraw(idx) => {
         mark_window_dirty(&mut picker.dirty, idx);
@@ -424,7 +425,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         push_event(RawEvent::Modifiers(current_modifiers()));
         LRESULT(0)
       } else if let Some(key) = map_vk(vk) {
-        push_event(RawEvent::Key(key));
+        // bit 30 of lparam is set when the key was already down
+        let repeat = (lparam.0 >> 30) & 1 == 1;
+        push_event(RawEvent::Key(key, repeat));
         LRESULT(0)
       } else {
         // unhandled key: let the system act on it (alt+f4 etc.), which

@@ -46,7 +46,12 @@ pub(crate) enum PickerOutcome {
 /// backends translate native events into [`PickerInput`] and route them here
 pub(crate) fn handle_picker_input(state: &mut PickerState, input: PickerInput) -> PickerOutcome {
   match input {
-    PickerInput::KeyPressed { key } => handle_key(state, key),
+    PickerInput::KeyPressed { key, repeat } => {
+      if repeat && !key.repeats() {
+        return PickerOutcome::Continue;
+      }
+      handle_key(state, key)
+    }
     PickerInput::PointerButton {
       button: PickerButton::Left,
       pressed: true,
