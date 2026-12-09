@@ -198,8 +198,8 @@ fn run() -> Result<ExitCode> {
 
 /// what the one-shot holds once the capture is done
 enum Finished {
-  /// the PNG sink already wrote the image
-  Encoded { width: u32, height: u32 },
+  /// the PNG sink wrote the image, still to be committed
+  Encoded(pipeline::Encoded),
   /// rgba still to encode and hand to the clipboard
   Buffered(yip_capture::Picture),
 }
@@ -300,7 +300,7 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
           compression: cli.compression,
         },
       )?
-      .map(|(width, height)| Finished::Encoded { width, height }),
+      .map(Finished::Encoded),
       _ => pipeline::produce(
         &cli,
         capturer.as_mut(),
@@ -319,7 +319,10 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
 
   let (width, height) = tracing::debug_span!("finish").in_scope(|| -> Result<_> {
     Ok(match finished {
-      Finished::Encoded { width, height } => (width, height),
+      Finished::Encoded(encoded) => {
+        encoded.file.commit()?;
+        (encoded.width, encoded.height)
+      }
       Finished::Buffered(picture) => {
         write_outputs(
           &picture,

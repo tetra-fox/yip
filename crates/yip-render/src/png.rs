@@ -107,6 +107,8 @@ fn png_options(compression: Compression) -> Result<Options<'static>> {
 
 /// encodes a PNG whose pixel rows `write_body` emits
 ///
+/// hands the writer back unflushed, for the caller to flush or commit.
+///
 /// writes the header, runs `write_body`, then finishes the stream. [`write_png`]
 /// hands the full buffer in one `write_image_rows` call, and the streaming
 /// stitch path hands one tile-row strip at a time
@@ -123,7 +125,7 @@ pub fn write_png_streaming<W, F>(
   color: PngColor,
   writer: W,
   write_body: F,
-) -> Result<()>
+) -> Result<W>
 where
   W: Write,
   F: FnOnce(&mut mtpng::encoder::Encoder<'_, W>) -> Result<()>,
@@ -135,8 +137,7 @@ where
     .write_header(&header)
     .context("writing the PNG header")?;
   write_body(&mut encoder)?;
-  encoder.finish().context("finishing the PNG")?;
-  Ok(())
+  encoder.finish().context("finishing the PNG")
 }
 
 /// repacks `rgba` (4 bytes per pixel) into fresh RGB (3 bytes per pixel)
@@ -171,11 +172,11 @@ fn opaque_rgb(rgba: &[u8]) -> Option<Vec<u8>> {
   opaque.then_some(rgb)
 }
 
-/// encodes `picture` as PNG into `writer`
+/// encodes `picture` as PNG into `writer` and hands the writer back
 ///
 /// RGB when every pixel is opaque, RGBA otherwise. the caller picks the writer
 /// (file, stdout lock, in-memory `Vec<u8>` for the daemon's binary IPC payload)
-pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: W) -> Result<()> {
+pub fn write_png<W: Write>(picture: &Picture, compression: Compression, writer: W) -> Result<W> {
   let rgb = opaque_rgb(&picture.rgba);
   let (color, rows) = match &rgb {
     Some(rgb) => (PngColor::Rgb, rgb.as_slice()),

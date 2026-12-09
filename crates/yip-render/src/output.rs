@@ -39,18 +39,80 @@ impl std::fmt::Display for Destination {
 impl Destination {
   /// opens a buffered writer for this destination
   ///
-  /// the BufWriter flushes on Drop. stdout takes the lock for the writer's
-  /// lifetime so writes don't contend
-  pub fn open(&self) -> Result<Box<dyn Write>> {
+  /// nothing reaches a file's own path until [`OutputWriter::commit`], so a
+  /// failed write leaves whatever was there. stdout takes the lock for the
+  /// writer's lifetime so writes don't contend
+  pub fn open(&self) -> Result<OutputWriter> {
     match self {
-      Self::File(path) => {
-        let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-        Ok(Box::new(BufWriter::with_capacity(WRITE_BUFFER_BYTES, file)))
-      }
-      Self::Stdout => Ok(Box::new(BufWriter::with_capacity(
-        WRITE_BUFFER_BYTES,
-        std::io::stdout().lock(),
-      ))),
+      Self::File(path) => OutputWriter::file(path),
+      Self::Stdout => Ok(OutputWriter {
+        writer: Box::new(BufWriter::with_capacity(
+          WRITE_BUFFER_BYTES,
+          std::io::stdout().lock(),
+        )),
+        staged: None,
+      }),
+    }
+  }
+}
+
+/// a [`Destination`] being written
+///
+/// a file is staged beside its path and renamed over it by
+/// [`Self::commit`]. dropping the writer without committing deletes the
+/// staged file
+pub struct OutputWriter {
+  writer: Box<dyn Write>,
+  /// the staged file and the path it replaces
+  staged: Option<(PathBuf, PathBuf)>,
+}
+
+impl OutputWriter {
+  fn file(path: &Path) -> Result<Self> {
+    // a fifo, a device or a symlink is written through, since a rename
+    // would replace the thing itself
+    let in_place = std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file());
+    let (target, staged) = if in_place {
+      (path.to_path_buf(), None)
+    } else {
+      let mut name = path.file_name().unwrap_or_default().to_os_string();
+      name.push(format!(".{}.part", std::process::id()));
+      let part = path.with_file_name(name);
+      (part.clone(), Some((part, path.to_path_buf())))
+    };
+    let file = File::create(&target).with_context(|| format!("creating {}", path.display()))?;
+    Ok(Self {
+      writer: Box::new(BufWriter::with_capacity(WRITE_BUFFER_BYTES, file)),
+      staged,
+    })
+  }
+
+  /// flushes the output and moves a staged file into place
+  pub fn commit(mut self) -> Result<()> {
+    self.writer.flush().context("flushing the output")?;
+    if let Some((part, path)) = self.staged.take() {
+      std::fs::rename(&part, &path).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+  }
+}
+
+impl Write for OutputWriter {
+  fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    self.writer.write(buf)
+  }
+
+  fn flush(&mut self) -> std::io::Result<()> {
+    self.writer.flush()
+  }
+}
+
+impl Drop for OutputWriter {
+  fn drop(&mut self) {
+    if let Some((part, _)) = &self.staged
+      && let Err(e) = std::fs::remove_file(part)
+    {
+      tracing::warn!("removing {}: {e}", part.display());
     }
   }
 }
@@ -98,8 +160,12 @@ pub fn write_outputs<W: Write>(
   stdout_writer: W,
 ) -> Result<()> {
   match output {
-    Some(file @ Destination::File(_)) => write_png(picture, compression, file.open()?)?,
-    Some(Destination::Stdout) => write_png(picture, compression, stdout_writer)?,
+    Some(file @ Destination::File(_)) => {
+      write_png(picture, compression, file.open()?)?.commit()?;
+    }
+    Some(Destination::Stdout) => write_png(picture, compression, stdout_writer)?
+      .flush()
+      .context("flushing the output")?,
     None => {}
   }
   Ok(())
@@ -127,6 +193,57 @@ pub fn output_summary(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// a fresh directory under the temp dir, removed on drop
+  struct Scratch(PathBuf);
+
+  impl Scratch {
+    fn new(name: &str) -> Self {
+      let dir = std::env::temp_dir().join(format!("yip-output-{name}-{}", std::process::id()));
+      std::fs::create_dir_all(&dir).expect("create scratch dir");
+      Self(dir)
+    }
+
+    fn entries(&self) -> Vec<std::ffi::OsString> {
+      let mut names: Vec<_> = std::fs::read_dir(&self.0)
+        .expect("list scratch dir")
+        .map(|e| e.expect("dir entry").file_name())
+        .collect();
+      names.sort();
+      names
+    }
+  }
+
+  impl Drop for Scratch {
+    fn drop(&mut self) {
+      // best effort, a leftover temp dir fails nothing
+      let _ = std::fs::remove_dir_all(&self.0);
+    }
+  }
+
+  #[test]
+  fn an_uncommitted_write_leaves_the_old_file() {
+    let scratch = Scratch::new("uncommitted");
+    let path = scratch.0.join("shot.png");
+    std::fs::write(&path, b"old").expect("write old file");
+    let mut writer = Destination::File(path.clone()).open().expect("open");
+    writer.write_all(b"half a new file").expect("write");
+    drop(writer);
+    assert_eq!(std::fs::read(&path).expect("read"), b"old");
+    assert_eq!(scratch.entries(), ["shot.png"], "the staged file is gone");
+  }
+
+  #[test]
+  fn commit_replaces_the_old_file() {
+    let scratch = Scratch::new("committed");
+    let path = scratch.0.join("shot.png");
+    std::fs::write(&path, b"old").expect("write old file");
+    let mut writer = Destination::File(path.clone()).open().expect("open");
+    writer.write_all(b"new").expect("write");
+    writer.commit().expect("commit");
+    assert_eq!(std::fs::read(&path).expect("read"), b"new");
+    assert_eq!(scratch.entries(), ["shot.png"]);
+  }
 
   #[test]
   #[cfg(unix)]

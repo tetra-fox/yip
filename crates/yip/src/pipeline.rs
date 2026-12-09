@@ -17,7 +17,7 @@ use yip_capture::{
   Region,
 };
 use yip_render::gpu::{Prewarmed, dmabuf_modifier_query};
-use yip_render::output::Destination;
+use yip_render::output::{Destination, OutputWriter};
 use yip_render::png::Compression;
 use yip_render::stitch::{Stitch, StitchCtx, create_stitch, gpu_stitch, gpu_stitch_to_png};
 
@@ -61,30 +61,46 @@ impl Sink for BufferSink {
 
 /// sink that encodes PNG straight into `dest`
 ///
-/// yields the image's dimensions. on the stitch branch this skips the
-/// full-rgba allocation: tiles stream into a strip buffer while mtpng's
-/// workers compress the previous strip
+/// yields the encoded image, not yet committed. on the stitch branch this
+/// skips the full-rgba allocation: tiles stream into a strip buffer while
+/// mtpng's workers compress the previous strip
 ///
 /// `dest` is opened when encoding starts: after the capture on the
 /// picture branch, and after the rect passes its intersection and memory
-/// checks on the stitch branch. a cancelled picker, a failed capture or a
-/// refused rect leaves an existing file untouched. an error while encoding
-/// can still leave a partial file
+/// checks on the stitch branch. the caller commits once [`produce`] returns,
+/// so a cancelled picker, a failed capture or encode, or a gpu fault leaves
+/// an existing file untouched
 pub(crate) struct PngSink<'a> {
   pub dest: &'a Destination,
   pub compression: Compression,
 }
 
-impl Sink for PngSink<'_> {
-  type Output = (u32, u32);
+/// a PNG written through [`PngSink`], waiting for its commit
+pub(crate) struct Encoded {
+  pub width: u32,
+  pub height: u32,
+  pub file: OutputWriter,
+}
 
-  fn take_picture(self, picture: Picture) -> Result<(u32, u32)> {
-    yip_render::png::write_png(&picture, self.compression, self.dest.open()?)?;
-    Ok((picture.width, picture.height))
+impl Sink for PngSink<'_> {
+  type Output = Encoded;
+
+  fn take_picture(self, picture: Picture) -> Result<Encoded> {
+    let file = yip_render::png::write_png(&picture, self.compression, self.dest.open()?)?;
+    Ok(Encoded {
+      width: picture.width,
+      height: picture.height,
+      file,
+    })
   }
 
-  fn stitch(self, ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<(u32, u32)>> {
-    gpu_stitch_to_png(ctx, rect, self.compression, || self.dest.open())
+  fn stitch(self, ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<Encoded>> {
+    let written = gpu_stitch_to_png(ctx, rect, self.compression, || self.dest.open())?;
+    Ok(written.map(|((width, height), file)| Encoded {
+      width,
+      height,
+      file,
+    }))
   }
 }
 

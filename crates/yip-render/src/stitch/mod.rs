@@ -411,8 +411,9 @@ pub fn gpu_stitch(ctx: &StitchCtx<'_>, rect: Rect) -> Result<Option<Picture>> {
 /// `open` is called only once the rect has passed every check that can
 /// refuse it, so a refused stitch never creates or truncates the output
 ///
-/// returns the dimensions written, or `None` when the rect intersects no
-/// monitor (same as [`gpu_stitch`]). a sub-pixel rect rounds up to 1x1
+/// returns the dimensions written and the writer, still unflushed, or `None`
+/// when the rect intersects no monitor (same as [`gpu_stitch`]). a sub-pixel
+/// rect rounds up to 1x1
 #[tracing::instrument(
   level = "debug",
   name = "gpu_stitch_to_png",
@@ -424,7 +425,7 @@ pub fn gpu_stitch_to_png<W: Write>(
   rect: Rect,
   compression: crate::png::Compression,
   open: impl FnOnce() -> Result<W>,
-) -> Result<Option<(u32, u32)>> {
+) -> Result<Option<((u32, u32), W)>> {
   let Some(plan) = intended_output(ctx.placements, rect) else {
     tracing::debug!("stitch rect misses every output");
     return Ok(None);
@@ -444,7 +445,7 @@ pub fn gpu_stitch_to_png<W: Write>(
   let writer = open()?;
 
   // Rgba even for opaque stitches. PngColor says why
-  write_png_streaming(
+  let writer = write_png_streaming(
     out_w,
     out_h,
     compression,
@@ -465,7 +466,7 @@ pub fn gpu_stitch_to_png<W: Write>(
       Ok(())
     },
   )?;
-  Ok(Some((out_w, out_h)))
+  Ok(Some(((out_w, out_h), writer)))
 }
 
 /// refuses stitches that wouldn't safely fit in physical memory
