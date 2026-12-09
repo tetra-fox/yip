@@ -15,6 +15,11 @@ use clap::Parser;
 use yip_capture::{CoordinateSpace, DisplaySelector, Region};
 use yip_render::output::resolve_output_path;
 
+/// the highest frame rate a recording runs at
+///
+/// bounds `--fps` and the refresh rate a display reports
+pub(crate) const MAX_FPS: u32 = 240;
+
 mod audio;
 #[cfg(target_os = "linux")]
 mod compositor;
@@ -97,7 +102,7 @@ pub struct RecCli {
   /// windows. output PTS comes from the frame index. when the source
   /// delivers no new frame for a tick, the previous frame repeats, which
   /// hardware encoders compress to near-zero bitrate
-  #[arg(long, value_parser = clap::value_parser!(u32).range(1..=240))]
+  #[arg(long, value_parser = clap::value_parser!(u32).range(1..=MAX_FPS as i64))]
   pub fps: Option<u32>,
 
   /// pick the video encoder
@@ -127,9 +132,9 @@ pub struct RecCli {
 
   /// stop after this many seconds of output
   ///
-  /// Ctrl-C also stops it, and on linux so do Esc and the recording UI's
-  /// stop button
-  #[arg(long, value_name = "SECONDS")]
+  /// Ctrl-C also stops it. so do Esc and the stop button when recording a
+  /// region or a window on a compositor that shows the recording UI
+  #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..))]
   pub duration: Option<u32>,
 
   /// log more (-v info, -vv debug, -vvv trace, default warn)

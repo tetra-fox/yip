@@ -72,7 +72,9 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
     bail!("monitor is {width}x{height}, and H.265 4:2:0 needs even dimensions");
   }
 
-  let fps = rec.fps.unwrap_or_else(|| stream.refresh_hz());
+  let fps = rec
+    .fps
+    .unwrap_or_else(|| stream.refresh_hz().min(crate::MAX_FPS));
   tracing::debug!(
     fps,
     from_flag = rec.fps.is_some(),
