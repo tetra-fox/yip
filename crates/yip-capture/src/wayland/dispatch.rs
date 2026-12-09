@@ -361,7 +361,7 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for State {
 impl Dispatch<ZkdeScreencastStreamUnstableV1, ()> for State {
   fn event(
     state: &mut Self,
-    _: &ZkdeScreencastStreamUnstableV1,
+    stream: &ZkdeScreencastStreamUnstableV1,
     event: zkde_screencast_stream_unstable_v1::Event,
     (): &(),
     _: &Connection,
@@ -369,7 +369,11 @@ impl Dispatch<ZkdeScreencastStreamUnstableV1, ()> for State {
   ) {
     use super::screencast::Reply;
     tracing::debug!(?event, "KWin screencast reply");
-    state.screencast = Some(match event {
+    // an earlier cast's late event isn't the pending request's answer
+    let Some(pending) = state.screencast.as_mut().filter(|p| &p.stream == stream) else {
+      return;
+    };
+    pending.reply = Some(match event {
       zkde_screencast_stream_unstable_v1::Event::Created { node } => Reply::Created(node),
       zkde_screencast_stream_unstable_v1::Event::Failed { error } => Reply::Failed(error),
       zkde_screencast_stream_unstable_v1::Event::Closed => Reply::Closed,

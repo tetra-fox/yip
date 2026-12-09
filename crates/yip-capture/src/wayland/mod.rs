@@ -180,10 +180,10 @@ pub(super) struct State {
   /// allocates on the device the preceding output capture negotiated (the
   /// picker always captures outputs first)
   pub(super) last_dmabuf_dev: Option<u64>,
-  /// KWin's answer to the pending screencast request
+  /// the pending screencast request and KWin's answer to it
   ///
   /// one request is in flight at a time, so one slot suffices
-  pub(super) screencast: Option<screencast::Reply>,
+  pub(super) screencast: Option<screencast::Pending>,
 }
 
 /// state of the in-flight Hyprland-native capture

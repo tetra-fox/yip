@@ -24,6 +24,12 @@ pub(crate) enum Reply {
   Closed,
 }
 
+/// the stream request in flight and KWin's answer to it, once it came
+pub(crate) struct Pending {
+  pub(super) stream: ZkdeScreencastStreamUnstableV1,
+  pub(super) reply: Option<Reply>,
+}
+
 /// what KWin casts
 pub(super) enum Cast<'a> {
   Output(&'a OutputInfo),
@@ -64,7 +70,6 @@ impl WaylandCapturer {
     } else {
       Pointer::Hidden
     });
-    self.state.screencast = None;
     let (stream, name) = match what {
       Cast::Output(output) => {
         let resolved = self.state.resolve(std::slice::from_ref(output))?;
@@ -78,13 +83,23 @@ impl WaylandCapturer {
       }
     };
     tracing::debug!(cast = %name, cursor = include_cursor, "requesting KWin screencast");
-    wait::wait_for(
+    self.state.screencast = Some(Pending {
+      stream: stream.clone(),
+      reply: None,
+    });
+    let answered = wait::wait_for(
       &mut self.event_queue,
       &mut self.state,
       "answer the screencast request",
-      |state| state.screencast.is_some(),
-    )?;
-    let reply = self.state.screencast.take().expect("the wait saw a reply");
+      |state| state.screencast.as_ref().is_some_and(|p| p.reply.is_some()),
+    );
+    let pending = self.state.screencast.take().expect("set before the wait");
+    if let Err(e) = answered {
+      stream.close();
+      self.event_queue.flush()?;
+      return Err(e);
+    }
+    let reply = pending.reply.expect("the wait saw a reply");
     let error = match reply {
       Reply::Created(node) => {
         return Ok(Screencast {
