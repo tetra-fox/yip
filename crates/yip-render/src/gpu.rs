@@ -103,6 +103,13 @@ impl StagingBufferPool {
   /// is copied out)
   const CAPACITY: usize = 2;
 
+  /// the largest buffer the pool keeps
+  ///
+  /// a three-monitor 4k desktop stitches through about 100 MiB. a tile at
+  /// the gpu's texture limit is over a gigabyte, which the daemon would
+  /// otherwise hold mapped for the rest of its life after one huge capture
+  const MAX_POOLED_BYTES: u64 = 256 << 20;
+
   pub(crate) const fn new(device: wgpu::Device) -> Self {
     Self {
       device,
@@ -142,6 +149,10 @@ impl StagingBufferPool {
   /// the caller must have called `unmap()` already so the next acquire gets a
   /// buffer in COPY_DST state
   pub(crate) fn release(&self, buf: wgpu::Buffer) {
+    if buf.size() > Self::MAX_POOLED_BYTES {
+      tracing::trace!(size = buf.size(), "staging buffer too large to pool, freed");
+      return;
+    }
     let mut free = self.free.lock().expect("staging pool mutex");
     // a full pool drops its oldest buffer, so the pool follows the sizes
     // recent stitches ask for
