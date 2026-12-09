@@ -72,6 +72,8 @@ pub struct FrameConverter {
   height: u32,
   /// letterbox mode: clear the target each convert (black bars)
   clear: bool,
+  /// the device's fault record, checked before a frame is handed on
+  faults: std::sync::Arc<crate::gpu::Faults>,
   /// the converted frame, reused across ticks
   ///
   /// holding the last conversion here is what makes repeat-frame pacing free: a
@@ -181,6 +183,7 @@ impl FrameConverter {
       width,
       height,
       clear: fit.is_some(),
+      faults: warmed.faults.clone(),
       rgba: vec![0u8; (width * height * 4) as usize],
     }
   }
@@ -288,13 +291,13 @@ impl FrameConverter {
       // the receiver is gone only when an error path already dropped the readback
       let _ = sender.send(result);
     });
-    self
-      .device
-      .poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
-        timeout: Some(crate::gpu::SUBMISSION_TIMEOUT),
-      })
-      .context("waiting for the gpu")?;
+    let polled = self.device.poll(wgpu::PollType::Wait {
+      submission_index: Some(submission),
+      timeout: Some(crate::gpu::SUBMISSION_TIMEOUT),
+    });
+    // a fault is the cause of whatever the wait and the map report after it
+    self.faults.check()?;
+    polled.context("waiting for the gpu")?;
     recv
       .recv()
       .context("receiving the staging map result")?

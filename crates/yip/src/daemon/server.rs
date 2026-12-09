@@ -44,6 +44,15 @@ struct DaemonApp {
 impl DaemonApp {
   #[tracing::instrument(level = "debug", name = "request", skip_all)]
   fn handle_request(&mut self, mut cli: Cli) -> Response {
+    // a device that faulted (lost on a driver reset, or a rejected request)
+    // is replaced before it serves another
+    if self.warmed.check().is_err() {
+      tracing::warn!("rebuilding the gpu device after a fault");
+      match yip_render::gpu::start_prewarm(true).wait() {
+        Ok(warmed) => self.warmed = warmed,
+        Err(e) => return Response::err(format!("rebuilding the gpu device: {e:#}")),
+      }
+    }
     // the phase spans' close events carry their timings, printed at -vv
     let outputs = tracing::debug_span!("outputs").in_scope(|| self.capturer.ready_outputs());
     let plan = tracing::debug_span!("plan").in_scope(|| {

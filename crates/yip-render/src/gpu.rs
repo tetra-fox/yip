@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::picker::render::{PICKER_SHADER, PickerResources, build_picker_resources};
 use crate::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
@@ -19,6 +19,32 @@ use crate::stitch::{STITCH_SHADER, StitchResources, build_stitch_resources};
 /// a hung driver then fails the request instead of holding the daemon or
 /// the pipewire loop
 pub(crate) const SUBMISSION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// what wgpu reported against a device outside any error scope
+///
+/// validation errors, out-of-memory and a lost device land here instead of
+/// in wgpu's default handler, which panics. the first one is kept: later
+/// ones are usually its fallout
+#[derive(Default)]
+pub(crate) struct Faults {
+  first: Mutex<Option<String>>,
+}
+
+impl Faults {
+  fn record(&self, fault: String) {
+    tracing::error!("gpu fault: {fault}");
+    let mut first = self.first.lock().expect("gpu fault mutex");
+    first.get_or_insert(fault);
+  }
+
+  /// fails with the first fault reported since the device was built
+  pub(crate) fn check(&self) -> Result<()> {
+    if let Some(fault) = self.first.lock().expect("gpu fault mutex").as_ref() {
+      bail!("the gpu rejected the work: {fault}");
+    }
+    Ok(())
+  }
+}
 
 /// windowless wgpu device, queue and prebuilt pipelines
 ///
@@ -46,6 +72,17 @@ pub struct Prewarmed {
   /// a repeating-shape workload (the daemon serving the same full-desktop
   /// screenshot) reuses the buffer instead of re-mmapping ~96 MB
   pub(crate) staging_pool: Arc<StagingBufferPool>,
+  pub(crate) faults: Arc<Faults>,
+}
+
+impl Prewarmed {
+  /// fails once wgpu has reported a fault on this device
+  ///
+  /// the work that ran on it since can't be trusted, and the device is
+  /// rebuilt before it serves anything else
+  pub fn check(&self) -> Result<()> {
+    self.faults.check()
+  }
 }
 
 /// pool of `MAP_READ | COPY_DST` staging buffers
@@ -187,6 +224,20 @@ pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
       .request_device(&device_desc)
       .await
       .context("requesting the gpu device")?;
+    let faults = Arc::new(Faults::default());
+    device.on_uncaptured_error(Arc::new({
+      let faults = faults.clone();
+      move |e: wgpu::Error| faults.record(e.to_string())
+    }));
+    device.set_device_lost_callback({
+      let faults = faults.clone();
+      move |reason, message| {
+        // Destroyed is this process dropping the device
+        if reason != wgpu::DeviceLostReason::Destroyed {
+          faults.record(format!("device lost: {message}"));
+        }
+      }
+    });
     let pipeline_cache = load_pipeline_cache(&device, &adapter);
     let stitch_resources = build_stitch_resources(&device, pipeline_cache.as_ref());
     // the picker pipeline's fragment shader dominates the pipeline build
@@ -215,6 +266,7 @@ pub(crate) fn prewarm(needs_picker: bool) -> Result<Prewarmed> {
       stitch_resources,
       picker_resources,
       staging_pool,
+      faults,
     })
   })
 }

@@ -103,6 +103,28 @@ pub(crate) fn produce<S: Sink>(
   plan: CapturePlan,
   sink: S,
 ) -> Result<Option<S::Output>> {
+  let produced = produce_plan(cli, capturer, warmed, outputs, plan, sink);
+  // a gpu fault is the cause of whatever the plan returned after it, and
+  // pixels rendered past one can't be trusted
+  if let Some(warmed) = warmed
+    && let Err(fault) = warmed.check()
+  {
+    if let Err(e) = &produced {
+      tracing::debug!("after the gpu fault: {e:#}");
+    }
+    return Err(fault);
+  }
+  produced
+}
+
+fn produce_plan<S: Sink>(
+  cli: &Cli,
+  capturer: &mut dyn Capturer,
+  warmed: Option<&Prewarmed>,
+  outputs: &[OutputInfo],
+  plan: CapturePlan,
+  sink: S,
+) -> Result<Option<S::Output>> {
   tracing::debug!(?plan, "capture plan");
   match plan {
     CapturePlan::SingleOutput { idx, crop } => {
