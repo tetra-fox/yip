@@ -136,11 +136,16 @@ fn capture_thread(
           return;
         }
         let data = &mut datas[0];
+        let offset = data.chunk().offset() as usize;
         let n_bytes = data.chunk().size() as usize;
         if let Some(bytes) = data.data() {
           tracing::trace!(bytes = n_bytes, "audio buffer received");
-          let n = (n_bytes / 4).min(bytes.len() / 4);
-          let samples: Vec<f32> = bytes[..n * 4]
+          let valid = bytes.get(offset..).unwrap_or_default();
+          // whole stereo frames only. a lone trailing sample would swap the
+          // channels for the rest of the recording
+          let frame_bytes = 4 * CHANNELS as usize;
+          let n = n_bytes.min(valid.len()) / frame_bytes * frame_bytes;
+          let samples: Vec<f32> = valid[..n]
             .as_chunks::<4>()
             .0
             .iter()
