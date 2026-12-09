@@ -19,7 +19,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 use crate::dmabuf::FOURCC_PREFERENCE;
 use crate::{BufferTransform, Picture};
 
-use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts};
+use super::{Bindings, CaptureSession, ExtCapture, State, WaylandOutput, cursor_opts, wait};
 
 impl Bindings {
   /// captures every passed output over shm in parallel
@@ -72,7 +72,7 @@ impl Bindings {
     for (_, source, _) in &sessions {
       source.destroy();
     }
-    let roundtrip = event_queue.roundtrip(state);
+    let roundtrip = State::roundtrip(event_queue, state);
     state.sessions.clear();
 
     // capture error wins over a teardown roundtrip error
@@ -89,12 +89,17 @@ impl Bindings {
     per_capture: &mut Vec<PerShmCapture>,
   ) -> Result<Vec<Picture>> {
     // wait until every session has reported BufferSize / ShmFormat / Done
-    while sessions.iter().any(|(id, _, _)| {
-      let s = &state.sessions[id];
-      !s.done && s.failed.is_none()
-    }) {
-      event_queue.blocking_dispatch(state)?;
-    }
+    wait::wait_for(
+      event_queue,
+      state,
+      "describe its capture buffers",
+      |state| {
+        sessions.iter().all(|(id, _, _)| {
+          let s = &state.sessions[id];
+          s.done || s.failed.is_some()
+        })
+      },
+    )?;
     for (id, _, _) in sessions {
       if let Some(reason) = state.sessions[id].failed {
         bail!("session {id} failed during negotiation: {reason:?}");
@@ -146,12 +151,12 @@ impl Bindings {
       });
     }
 
-    while per_capture.iter().any(|p| {
-      let s = &state.sessions[&p.id];
-      !s.ready && s.failed.is_none()
-    }) {
-      event_queue.blocking_dispatch(state)?;
-    }
+    wait::wait_for(event_queue, state, "deliver the captured frame", |state| {
+      per_capture.iter().all(|p| {
+        let s = &state.sessions[&p.id];
+        s.ready || s.failed.is_some()
+      })
+    })?;
 
     // pre-check failures serially so we can bail with the right session
     // id, then decode in parallel on rayon's pool. per_capture is built

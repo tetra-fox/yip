@@ -2,16 +2,22 @@
 
 use anyhow::{Context, Result, bail};
 use zbus::Connection;
+use zbus::connection::Builder;
 use zbus::fdo::DBusProxy;
 use zbus::names::BusName;
+
+use super::wait::COMPOSITOR_TIMEOUT;
 
 /// connects to the session bus if something owns `service` on it
 ///
 /// a compositor's services are only there under that compositor, so this
-/// doubles as a check that it runs
+/// doubles as a check that it runs. every call on the connection fails after
+/// [`COMPOSITOR_TIMEOUT`] without an answer
 pub fn session_bus_with(service: &str) -> Result<Connection> {
   zbus::block_on(async {
-    let conn = Connection::session()
+    let conn = Builder::session()
+      .method_timeout(COMPOSITOR_TIMEOUT)
+      .build()
       .await
       .context("connecting to the D-Bus session bus")?;
     let name =

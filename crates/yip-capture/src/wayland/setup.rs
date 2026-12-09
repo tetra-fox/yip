@@ -24,7 +24,7 @@ use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v
 
 use super::kwin::KwinScreenshot;
 use super::mutter::Mutter;
-use super::{Bindings, ExtCapture, OutputPath, State};
+use super::{Bindings, ExtCapture, OutputPath, State, wait};
 use crate::Compositor;
 
 /// binds globals and waits for every output's layout
@@ -39,7 +39,7 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
   // v3 gives `add(fd, plane, offset, stride, mod_hi, mod_lo)`. optional:
   // missing dmabuf-v1 means the shm path
   let linux_dmabuf: Option<ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=4, ()).ok();
-  let mut state = State::new(&globals, &qh, shm);
+  let mut state = State::new(conn, &globals, &qh, shm);
   if !state.advertises::<wl_output::WlOutput>() {
     bail!("no wl_output globals available");
   }
@@ -68,9 +68,12 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
     "wayland globals bound",
   );
 
-  while !state.all_outputs_ready() {
-    event_queue.blocking_dispatch(&mut state)?;
-  }
+  wait::wait_for(
+    &mut event_queue,
+    &mut state,
+    "describe every output",
+    State::all_outputs_ready,
+  )?;
   tracing::debug!(
     outputs = state.ready_outputs().len(),
     "wayland outputs ready"

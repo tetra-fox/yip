@@ -21,15 +21,16 @@ use zbus::{OwnedObjectPath, Variant};
 use super::dbus::session_bus_with;
 use super::pipewire::{Frame, Offer, PipewireNode, PipewireStream, StreamEvent};
 use super::shm;
+use super::wait::COMPOSITOR_TIMEOUT;
 use crate::{OutputInfo, Picture};
 
 const SERVICE: &str = "org.gnome.Mutter.ScreenCast";
 
 /// how long a cast waits for mutter to name its PipeWire node
-const NODE_TIMEOUT: Duration = Duration::from_secs(5);
+const NODE_TIMEOUT: Duration = COMPOSITOR_TIMEOUT;
 
 /// how long a still waits for the cast's first frame
-const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FIRST_FRAME_TIMEOUT: Duration = COMPOSITOR_TIMEOUT;
 
 #[zbus::proxy(
   interface = "org.gnome.Mutter.ScreenCast",

@@ -25,7 +25,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 use crate::BufferTransform;
 use crate::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
 
-use super::{Bindings, CaptureSession, State};
+use super::{Bindings, CaptureSession, State, wait};
 
 /// one session's dmabuf capture result, an output or a window
 ///
@@ -79,7 +79,7 @@ impl Bindings {
       source.destroy();
     }
     drop(per_capture);
-    let roundtrip = event_queue.roundtrip(state);
+    let roundtrip = State::roundtrip(event_queue, state);
     state.sessions.clear();
 
     // capture error wins over a teardown roundtrip error
@@ -103,12 +103,17 @@ impl Bindings {
   ) -> Result<Option<Vec<DmabufCapture>>> {
     // phase 1: negotiate. await Done on each session, collect each
     // session's (dmabuf_device, dmabuf_formats)
-    while sessions.iter().any(|(id, _, _)| {
-      let s = &state.sessions[id];
-      !s.done && s.failed.is_none()
-    }) {
-      event_queue.blocking_dispatch(state)?;
-    }
+    wait::wait_for(
+      event_queue,
+      state,
+      "describe its capture buffers",
+      |state| {
+        sessions.iter().all(|(id, _, _)| {
+          let s = &state.sessions[id];
+          s.done || s.failed.is_some()
+        })
+      },
+    )?;
     for (id, _, _) in sessions {
       if let Some(reason) = state.sessions[id].failed {
         bail!("session {id} failed during dmabuf negotiation: {reason:?}");
@@ -256,12 +261,12 @@ impl Bindings {
     }
 
     // phase 3: await Ready on every frame
-    while per_capture.iter().any(|p| {
-      let s = &state.sessions[&p.id];
-      !s.ready && s.failed.is_none()
-    }) {
-      event_queue.blocking_dispatch(state)?;
-    }
+    wait::wait_for(event_queue, state, "deliver the captured frame", |state| {
+      per_capture.iter().all(|p| {
+        let s = &state.sessions[&p.id];
+        s.ready || s.failed.is_some()
+      })
+    })?;
     // capture-side failure (compositor rejected our dmabuf) is
     // recoverable: teardown cleans up and the shm path retries. only
     // protocol-level failures bail

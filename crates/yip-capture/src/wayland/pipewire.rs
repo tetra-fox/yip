@@ -59,6 +59,7 @@ use super::mutter::MutterCast;
 use super::pw_thread;
 use super::screencast::Screencast;
 use super::shm::shm_format;
+use super::wait::COMPOSITOR_TIMEOUT;
 use crate::ModifierQuery;
 use crate::dmabuf::{DmabufHandle, FOURCC_PREFERENCE};
 
@@ -75,7 +76,7 @@ const SPA_FORMATS: [(u32, VideoFormat); 4] = [
 /// how long the producer gets to settle on a format
 ///
 /// past this the stream gives up on a stalled negotiation
-const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(5);
+const NEGOTIATION_TIMEOUT: Duration = COMPOSITOR_TIMEOUT;
 
 /// how long a frame waits for the producer to reach its acquire point
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -955,11 +956,18 @@ fn wait_for_writes(fd: BorrowedFd<'_>) -> Result<()> {
     events: libc::POLLIN,
     revents: 0,
   };
+  let timeout_ms =
+    i32::try_from(ACQUIRE_TIMEOUT.as_millis()).expect("the acquire timeout fits an i32");
   loop {
-    // SAFETY: one valid pollfd. no timeout, the kernel requires every dma
-    // fence to signal in finite time
-    if unsafe { libc::poll(&mut pfd, 1, -1) } >= 0 {
-      return Ok(());
+    // SAFETY: one valid pollfd, timeout in ms. this runs on the pipewire
+    // loop, which a fence that never signals would otherwise hold for good
+    match unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) } {
+      0 => bail!(
+        "the frame's dmabuf fence did not signal within {}s",
+        ACQUIRE_TIMEOUT.as_secs()
+      ),
+      n if n > 0 => return Ok(()),
+      _ => {}
     }
     let err = std::io::Error::last_os_error();
     if err.kind() != std::io::ErrorKind::Interrupted {

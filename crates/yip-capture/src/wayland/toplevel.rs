@@ -32,7 +32,7 @@ impl Bindings {
     include_cursor: bool,
   ) -> Result<Vec<CaptureSession>> {
     // flush any closed events so we don't try to use a stale handle
-    event_queue.roundtrip(state)?;
+    State::roundtrip(event_queue, state)?;
     let OutputPath::Ext(ExtCapture {
       capture_mgr,
       toplevel_source_mgr: Some(toplevel_source_mgr),

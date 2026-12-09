@@ -8,7 +8,8 @@
 
 use std::collections::HashMap;
 use std::io::{PipeReader, Read};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use wayland_client::protocol::wl_shm;
@@ -19,6 +20,7 @@ use crate::{BufferTransform, OutputInfo};
 
 use super::dbus::session_bus_with;
 use super::shm;
+use super::wait::COMPOSITOR_TIMEOUT;
 
 const SERVICE: &str = "org.kde.KWin.ScreenShot2";
 const NOT_AUTHORIZED: &str = "org.kde.KWin.ScreenShot2.Error.NoAuthorized";
@@ -234,9 +236,45 @@ impl RawFrame {
   }
 
   /// reads the whole frame off `pipe` and converts it to RGBA
+  ///
+  /// KWin gets [`COMPOSITOR_TIMEOUT`] for the whole frame, so one that stops
+  /// writing with the pipe still open ends the read
   fn read(&self, mut pipe: PipeReader) -> Result<Picture> {
+    let deadline = Instant::now() + COMPOSITOR_TIMEOUT;
     let mut data = vec![0u8; self.len];
-    pipe.read_exact(&mut data).context("reading the pipe")?;
+    let mut filled = 0;
+    while filled < data.len() {
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      let mut pfd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+      };
+      let timeout_ms = i32::try_from(remaining.as_millis()).expect("the timeout fits an i32");
+      // SAFETY: one valid pollfd, timeout in ms
+      match unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) } {
+        0 => bail!(
+          "KWin wrote {filled} of {} bytes within {}s",
+          data.len(),
+          COMPOSITOR_TIMEOUT.as_secs()
+        ),
+        n if n < 0 => {
+          let err = std::io::Error::last_os_error();
+          if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err).context("polling the pipe");
+          }
+        }
+        _ => match pipe.read(&mut data[filled..]) {
+          Ok(0) => bail!(
+            "KWin closed the pipe after {filled} of {} bytes",
+            data.len()
+          ),
+          Ok(n) => filled += n,
+          Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+          Err(e) => return Err(e).context("reading the pipe"),
+        },
+      }
+    }
     self.to_picture(data)
   }
 

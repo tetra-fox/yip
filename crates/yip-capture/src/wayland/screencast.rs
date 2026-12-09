@@ -15,7 +15,7 @@ use wayland_protocols_plasma::screencast::v1::client::{
 
 use crate::OutputInfo;
 
-use super::{OutputPath, WaylandCapturer};
+use super::{OutputPath, WaylandCapturer, wait};
 
 /// KWin's answer to a stream request, folded in by the Dispatch handler
 pub(crate) enum Reply {
@@ -78,17 +78,18 @@ impl WaylandCapturer {
       }
     };
     tracing::debug!(cast = %name, cursor = include_cursor, "requesting KWin screencast");
-    let reply = loop {
-      if let Some(reply) = self.state.screencast.take() {
-        break reply;
-      }
-      self.event_queue.blocking_dispatch(&mut self.state)?;
-    };
+    wait::wait_for(
+      &mut self.event_queue,
+      &mut self.state,
+      "answer the screencast request",
+      |state| state.screencast.is_some(),
+    )?;
+    let reply = self.state.screencast.take().expect("the wait saw a reply");
     let error = match reply {
       Reply::Created(node) => {
         return Ok(Screencast {
           stream,
-          conn: self.conn.clone(),
+          conn: self.state.conn.clone(),
           node,
         });
       }

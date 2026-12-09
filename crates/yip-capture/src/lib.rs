@@ -62,6 +62,12 @@ pub mod dbus {
   pub use crate::wayland::dbus::session_bus_with;
 }
 
+/// bounded waits on a wayland event queue
+#[cfg(target_os = "linux")]
+pub mod wait {
+  pub use crate::wayland::wait::{COMPOSITOR_TIMEOUT, dispatch_until, roundtrip, wait_for};
+}
+
 /// reading video frames from a PipeWire node, and the stop handshake every
 /// thread running a PipeWire loop uses
 #[cfg(target_os = "linux")]

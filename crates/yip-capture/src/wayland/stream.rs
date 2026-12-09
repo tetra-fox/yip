@@ -37,6 +37,7 @@ use super::pipewire::PipewireNode;
 use super::screencast::Cast;
 use super::{
   ExtCapture, OutputPath, SessionState, State, TOPLEVEL_SESSION_ID, WaylandCapturer, cursor_opts,
+  wait,
 };
 
 /// how many buffers the compositor rotates through
@@ -51,6 +52,12 @@ pub const STREAM_BUFFERS: usize = 2;
 /// applies at open. a frame request makes the compositor render one, so this
 /// only bounds a stuck source or a switched-off output
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// rejections of an unchanged layout in a row before the stream gives up
+///
+/// a source that resizes away and back within one frame can hit one or two.
+/// more means the compositor won't take the buffers at all
+const MAX_UNCHANGED_REJECTIONS: u32 = 3;
 
 /// a live recording stream on one output or window
 ///
@@ -73,6 +80,13 @@ pub struct OutputStream<'a> {
   first_frame: usize,
   pub width: u32,
   pub height: u32,
+  /// what the current buffer pair was allocated for
+  layout: Layout,
+  /// renegotiations in a row that came back with the layout just rejected
+  ///
+  /// a resize changes the layout. an unchanged one means the compositor
+  /// turned the buffers down for another reason and would do so forever
+  unchanged_rejections: u32,
   /// the driver's modifiers per fourcc
   ///
   /// matched against each constraint batch the session sends
@@ -273,7 +287,7 @@ impl WaylandCapturer {
         // fallback screenshot on this connection isn't poisoned
         session.destroy();
         source.destroy();
-        let teardown = self.event_queue.roundtrip(&mut self.state);
+        let teardown = self.roundtrip();
         self.state.sessions.remove(&id);
         // the negotiation error is what the caller needs, a teardown
         // failure on top only goes to the log
@@ -295,6 +309,8 @@ impl WaylandCapturer {
       first_frame: 0,
       width: layout.width,
       height: layout.height,
+      layout,
+      unchanged_rejections: 0,
       modifier_query,
     };
     // a rotated or mirrored source records upright, which needs its
@@ -308,12 +324,15 @@ impl WaylandCapturer {
   /// resolves it the way the one-shot dmabuf path does, minus that path's
   /// multi-output and shm-fallback shapes
   fn negotiate(&mut self, id: u32, modifier_query: ModifierQuery<'_>) -> Result<Layout> {
-    while {
-      let s = &self.state.sessions[&id];
-      !s.done && s.failed.is_none()
-    } {
-      self.event_queue.blocking_dispatch(&mut self.state)?;
-    }
+    wait::wait_for(
+      &mut self.event_queue,
+      &mut self.state,
+      "describe its capture buffers",
+      |state| {
+        let s = &state.sessions[&id];
+        s.done || s.failed.is_some()
+      },
+    )?;
     let s = &self.state.sessions[&id];
     if let Some(reason) = s.failed {
       bail!("capture session failed during negotiation: {reason:?}");
@@ -349,6 +368,7 @@ impl WaylandCapturer {
 /// the buffers one constraint batch asks for
 ///
 /// the format is matched against the driver's modifiers
+#[derive(Clone, PartialEq, Eq)]
 struct Layout {
   width: u32,
   height: u32,
@@ -505,80 +525,42 @@ impl OutputStream<'_> {
     if self.armed.is_none() {
       bail!("wait_ready without an armed frame");
     }
-    let mut final_pass = false;
-    loop {
-      self.cap.event_queue.dispatch_pending(&mut self.cap.state)?;
-      let s = &self.cap.state.sessions[&self.session_id];
-      if let Some(reason) = s.failed {
-        if reason == FailureReason::BufferConstraints {
-          if let Some((frame, _)) = self.armed.take() {
-            frame.destroy();
-          }
-          let s = self
-            .cap
-            .state
-            .sessions
-            .get_mut(&self.session_id)
-            .expect("stream session is registered");
-          s.failed = None;
-          s.ready = false;
-          tracing::debug!(session = self.session_id, "stream source resized");
-          return Ok(WaitOutcome::Resized);
-        }
-        bail!(
-          "capture failed mid-recording with {reason:?}, the source may have closed or been unplugged"
-        );
+    let session_id = self.session_id;
+    let settled = wait::dispatch_until(
+      &mut self.cap.event_queue,
+      &mut self.cap.state,
+      deadline,
+      |state| {
+        let s = &state.sessions[&session_id];
+        s.ready || s.failed.is_some()
+      },
+    )?;
+    if !settled {
+      tracing::trace!("stream frame deadline passed");
+      return Ok(WaitOutcome::Deadline);
+    }
+    let s = self
+      .cap
+      .state
+      .sessions
+      .get_mut(&session_id)
+      .expect("stream session is registered");
+    let (frame, index) = self.armed.take().expect("checked at entry");
+    frame.destroy();
+    match s.failed.take() {
+      Some(FailureReason::BufferConstraints) => {
+        s.ready = false;
+        tracing::debug!(session = session_id, "stream source resized");
+        Ok(WaitOutcome::Resized)
       }
-      if s.ready {
-        let (frame, index) = self.armed.take().expect("checked at entry");
-        frame.destroy();
+      Some(reason) => bail!(
+        "capture failed mid-recording with {reason:?}, the source may have closed or been unplugged"
+      ),
+      None => {
+        self.unchanged_rejections = 0;
         tracing::trace!(buffer = index, "stream frame ready");
-        return Ok(WaitOutcome::Ready(index));
+        Ok(WaitOutcome::Ready(index))
       }
-      if final_pass {
-        tracing::trace!("stream frame deadline passed");
-        return Ok(WaitOutcome::Deadline);
-      }
-      self.cap.event_queue.flush()?;
-      let remaining = deadline.saturating_duration_since(Instant::now());
-      // an expired deadline still gets one non-blocking drain +
-      // dispatch pass before giving up
-      final_pass = remaining.is_zero();
-      let Some(guard) = self.cap.event_queue.prepare_read() else {
-        // events already queued, dispatch them before deciding
-        continue;
-      };
-      let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
-      let mut pfd = libc::pollfd {
-        fd: std::os::fd::AsRawFd::as_raw_fd(&guard.connection_fd()),
-        events: libc::POLLIN,
-        revents: 0,
-      };
-      // SAFETY: one valid pollfd, timeout in ms
-      let n = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-      if n < 0 {
-        let err = std::io::Error::last_os_error();
-        // a signal cut the wait short, the loop polls again
-        if err.kind() == std::io::ErrorKind::Interrupted {
-          continue;
-        }
-        return Err(err).context("polling the wayland socket");
-      }
-      if n > 0 {
-        // WouldBlock means POLLIN left nothing to read. every other read
-        // error is real
-        if let Err(e) = guard.read()
-          && !matches!(
-              e,
-              wayland_client::backend::WaylandError::Io(ref io)
-                  if io.kind() == std::io::ErrorKind::WouldBlock
-          )
-        {
-          return Err(anyhow!("wayland read: {e}"));
-        }
-      }
-      // n == 0 is the timeout. the final pass dispatches whatever
-      // arrived and then returns Deadline
     }
   }
 }
@@ -593,8 +575,21 @@ impl OutputStream<'_> {
     // the compositor sends the new batch alongside the frame failure. a
     // roundtrip flushes any of it still in the socket, and negotiate waits
     // out the rest
-    self.cap.event_queue.roundtrip(&mut self.cap.state)?;
+    self.cap.roundtrip()?;
     let layout = self.cap.negotiate(self.session_id, self.modifier_query)?;
+    if layout == self.layout {
+      self.unchanged_rejections += 1;
+      if self.unchanged_rejections == MAX_UNCHANGED_REJECTIONS {
+        bail!(
+          "the compositor keeps rejecting {}x{} capture buffers in format {:#x}",
+          layout.width,
+          layout.height,
+          layout.fourcc
+        );
+      }
+    } else {
+      self.unchanged_rejections = 0;
+    }
     for buffer in &self.buffers {
       buffer.destroy();
     }
@@ -602,6 +597,7 @@ impl OutputStream<'_> {
     self.buffers = buffers;
     self.width = layout.width;
     self.height = layout.height;
+    self.layout = layout;
     Ok(handles)
   }
 }
@@ -620,7 +616,7 @@ impl Drop for OutputStream<'_> {
     // flush destroys and let the compositor finish teardown so a
     // fallback screenshot on this connection starts clean. drop can't
     // return the error, and a dead connection fails the next request anyway
-    if let Err(e) = self.cap.event_queue.roundtrip(&mut self.cap.state) {
+    if let Err(e) = self.cap.roundtrip() {
       tracing::debug!("stream teardown roundtrip: {e}");
     }
     self.cap.state.sessions.remove(&self.session_id);

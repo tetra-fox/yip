@@ -18,7 +18,7 @@ use crate::dmabuf::{Allocator, DmabufHandle, fourcc_importable};
 use crate::{BufferTransform, ModifierQuery, OutputCapture};
 
 use super::dmabuf::allocate_wl_buffer;
-use super::{HyprSessionState, WaylandCapturer, shm};
+use super::{HyprSessionState, WaylandCapturer, shm, wait};
 
 impl WaylandCapturer {
   /// captures the Hyprland window at `handle`
@@ -130,12 +130,7 @@ impl WaylandCapturer {
       frame.copy(&buffer, 1);
       wl_buffer = Some(buffer);
       // phase 2: wait for ready (or failure)
-      while {
-        let s = self.state.hypr_session.as_ref().unwrap();
-        !s.ready && !s.failed
-      } {
-        self.event_queue.blocking_dispatch(&mut self.state)?;
-      }
+      self.await_hyprland(|s| s.ready)?;
       let s = self.state.hypr_session.as_ref().unwrap();
       if s.failed {
         tracing::warn!("hyprland export rejected the dmabuf, falling back to shm");
@@ -149,7 +144,7 @@ impl WaylandCapturer {
     }
     // roundtrip so the compositor finishes cleanup before the next
     // request (the shm retry creates a fresh frame right after)
-    let roundtrip = self.event_queue.roundtrip(&mut self.state);
+    let roundtrip = self.roundtrip();
     self.state.hypr_session = None;
     // capture error wins over a teardown roundtrip error
     let out = result?;
@@ -157,16 +152,24 @@ impl WaylandCapturer {
     Ok(out.map(|(handle, transform)| OutputCapture::from_toplevel_dmabuf(handle, transform)))
   }
 
+  /// waits until the in-flight Hyprland frame reaches `reached` or fails
+  fn await_hyprland(&mut self, reached: impl Fn(&HyprSessionState) -> bool) -> Result<()> {
+    wait::wait_for(
+      &mut self.event_queue,
+      &mut self.state,
+      "answer the window capture",
+      |state| {
+        let s = state.hypr_session.as_ref().unwrap();
+        reached(s) || s.failed
+      },
+    )
+  }
+
   /// blocks until the Hyprland frame announces its buffer layout
   ///
   /// fails when the compositor rejected the window address
   fn await_hyprland_buffer_done(&mut self, handle: u32) -> Result<()> {
-    while {
-      let s = self.state.hypr_session.as_ref().unwrap();
-      !s.buffer_done && !s.failed
-    } {
-      self.event_queue.blocking_dispatch(&mut self.state)?;
-    }
+    self.await_hyprland(|s| s.buffer_done)?;
     if self.state.hypr_session.as_ref().unwrap().failed {
       anyhow::bail!(
         "hyprland-toplevel-export-v1 rejected window address {handle:#x}, \
@@ -223,12 +226,7 @@ impl WaylandCapturer {
       frame.copy(&buffer, 1);
       let (_, pool) = shm_objects.insert((buffer, pool));
       // phase 3: wait for ready (or failure)
-      while {
-        let s = self.state.hypr_session.as_ref().unwrap();
-        !s.ready && !s.failed
-      } {
-        self.event_queue.blocking_dispatch(&mut self.state)?;
-      }
+      self.await_hyprland(|s| s.ready)?;
       let s = self.state.hypr_session.as_ref().unwrap();
       if s.failed {
         anyhow::bail!("hyprland-toplevel-export-v1 capture failed during copy");
@@ -242,7 +240,7 @@ impl WaylandCapturer {
     }
     // roundtrip so the compositor finishes cleanup before the next
     // request, mirroring the shm path's teardown
-    let roundtrip = self.event_queue.roundtrip(&mut self.state);
+    let roundtrip = self.roundtrip();
     self.state.hypr_session = None;
     // capture error wins over a teardown roundtrip error
     let picture = result?;

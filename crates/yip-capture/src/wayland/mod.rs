@@ -62,6 +62,7 @@ mod setup;
 pub(crate) mod shm;
 pub(crate) mod stream;
 mod toplevel;
+pub(crate) mod wait;
 
 use crate::{BufferTransform, Picture};
 use crate::{OutputCapture, OutputInfo, ToplevelInfo};
@@ -154,6 +155,8 @@ impl ExtCapture {
 ///
 /// module-private, outside callers use [`WaylandCapturer`]
 pub(super) struct State {
+  /// not dispatched against. sync requests and teardown flushes go out on it
+  pub(super) conn: Connection,
   pub(super) sessions: HashMap<u32, SessionState>,
   pub(super) shm: Shm,
   /// the live global list
@@ -207,8 +210,15 @@ pub(super) struct HyprSessionState {
 }
 
 impl State {
-  fn new(globals: &GlobalList, qh: &QueueHandle<Self>, shm: Shm) -> Self {
+  /// a bounded round trip on this state's connection
+  pub(super) fn roundtrip(event_queue: &mut EventQueue<Self>, state: &mut Self) -> Result<()> {
+    let conn = state.conn.clone();
+    wait::roundtrip(&conn, event_queue, state)
+  }
+
+  fn new(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<Self>, shm: Shm) -> Self {
     Self {
+      conn: conn.clone(),
       sessions: HashMap::new(),
       shm,
       registry: RegistryState::new(globals),
@@ -403,8 +413,6 @@ pub(super) struct Bindings {
 /// owns the connection, event queue, protocol handles, and per-output state
 /// behind the trait
 pub struct WaylandCapturer {
-  // not dispatched against. recording feeds clone it to flush their teardown
-  conn: Connection,
   pub(super) bindings: Bindings,
   pub(super) state: State,
   pub(super) event_queue: EventQueue<State>,
@@ -417,7 +425,6 @@ impl WaylandCapturer {
     let conn = Connection::connect_to_env().context("connecting to the wayland compositor")?;
     let (bindings, state, event_queue) = setup::setup(&conn)?;
     Ok(Self {
-      conn,
       bindings,
       state,
       event_queue,
@@ -448,8 +455,7 @@ impl WaylandCapturer {
   /// a toplevel snapshot then reflects closed/new toplevels since the last
   /// capture
   pub(super) fn roundtrip(&mut self) -> Result<()> {
-    self.event_queue.roundtrip(&mut self.state)?;
-    Ok(())
+    State::roundtrip(&mut self.event_queue, &mut self.state)
   }
 
   /// folds in output events the compositor already sent
@@ -468,10 +474,12 @@ impl WaylandCapturer {
     if !self.state.all_outputs_ready() {
       tracing::debug!("waiting for a new output to advertise itself");
     }
-    while !self.state.all_outputs_ready() {
-      self.event_queue.blocking_dispatch(&mut self.state)?;
-    }
-    Ok(())
+    wait::wait_for(
+      &mut self.event_queue,
+      &mut self.state,
+      "describe a new output",
+      State::all_outputs_ready,
+    )
   }
 }
 
