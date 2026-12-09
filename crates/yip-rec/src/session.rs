@@ -10,8 +10,8 @@
 //! pooled buffer and handing it off. an encoder-pacer thread owns the ffmpeg
 //! encoder, paces itself to the wall clock, and encodes the newest handed-off
 //! frame each tick, repeating the last when none arrived. capture runs at the
-//! source's present rate, and the producer waits on the encoder only when all
-//! `POOL_FRAMES` buffers are queued
+//! source's present rate, and the producer waits on the encoder only when
+//! every pooled buffer is out: the one the encoder holds and the rest queued
 //!
 //! [`UiControl`] lives here because both threads read it, and a platform
 //! without chrome still uses its flags

@@ -14,9 +14,9 @@ use yip_capture::Picture;
 
 /// hands `picture` to the system clipboard
 ///
-/// on linux this returns once the serve helper has taken the selection,
-/// so a success message printed after this is true by the time the user
-/// can paste
+/// on linux this returns once the serve helper has encoded the image and
+/// is about to take the selection. the request goes out on the helper's
+/// next dispatch, the same short gap `wl-copy`'s fork leaves
 pub(crate) fn copy(picture: &Picture) -> Result<()> {
   #[cfg(target_os = "linux")]
   {
@@ -103,10 +103,10 @@ fn spawn_server(picture: &Picture) -> Result<()> {
 
 /// pipes `picture` to the helper and waits until it serves
 ///
-/// returns once the helper's readiness byte says the clipboard selection is
-/// being served. reporting success any earlier would lie: the helper
-/// PNG-encodes before it can take the selection, and for big captures that
-/// gap is long enough for the user to paste stale content
+/// returns once the helper's readiness byte says the image is encoded and
+/// the selection request is queued. reporting success any earlier would
+/// lie: the helper PNG-encodes before it can take the selection, and for
+/// big captures that gap is long enough for the user to paste stale content
 #[cfg(target_os = "linux")]
 fn hand_off(mut child: std::process::Child, picture: &Picture) -> Result<()> {
   if let Err(e) = handshake(&mut child, picture) {

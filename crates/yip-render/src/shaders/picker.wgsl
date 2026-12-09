@@ -192,7 +192,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // selection is fully transparent (desktop shows through) and the
     // dim is a translucent black overlay reaching the same brightness.
     // the sample always runs so control flow stays uniform. the live
-    // picker binds a 1x1 dummy texture
+    // picker binds a 1x1 dummy texture, or the magnifier's write target
+    // when it has a live magnifier
     let frozen = u.freeze == 1u;
     let color = select(vec4<f32>(0.0), sampled, frozen);
     let d = u.dim_color;

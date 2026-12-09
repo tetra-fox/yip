@@ -57,8 +57,8 @@ pub(crate) enum CapturePlan {
   },
   /// bare `yip` on a multi-monitor desktop
   ///
-  /// stitches the bounding box across every output, gaps filled opaque
-  /// black
+  /// stitches the bounding box across every output, gaps left
+  /// transparent
   FullDesktop,
 }
 
