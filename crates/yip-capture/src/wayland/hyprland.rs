@@ -88,7 +88,7 @@ impl WaylandCapturer {
         );
         return Ok(None);
       }
-      let modifiers = query(fourcc);
+      let modifiers = query(Some(dev), fourcc);
       if modifiers.is_empty() {
         tracing::debug!(
           fourcc = format_args!("{fourcc:#x}"),

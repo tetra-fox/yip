@@ -133,6 +133,9 @@ pub struct Negotiated {
 
 /// one frame, valid while the sink runs
 pub enum Frame<'a> {
+  /// the fd is the sink's own, but the producer gets the buffer back and
+  /// writes it again once the sink returns. the sink finishes every gpu
+  /// read of it before then
   Dmabuf(DmabufHandle),
   Memory {
     data: &'a [u8],
@@ -503,7 +506,8 @@ fn format_pods(offer: &Offer<'_>, fps: u32) -> Result<Vec<Vec<u8>>> {
       ),
     ];
     if let Offer::Dmabuf(modifier_query) = offer {
-      let modifiers: Vec<i64> = modifier_query(fourcc)
+      // a pipewire producer names no device
+      let modifiers: Vec<i64> = modifier_query(None, fourcc)
         .into_iter()
         .map(u64::cast_signed)
         .collect();

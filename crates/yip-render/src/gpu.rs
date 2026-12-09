@@ -301,19 +301,37 @@ pub fn start_prewarm(needs_picker: bool) -> Prewarm {
 
 /// builds the dmabuf modifier query a `GpuPreferred` capture request carries
 ///
-/// lives here so the capture trait stays free of wgpu types. off linux no
-/// backend imports dmabufs, so the closure returns an empty list
-pub fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(u32) -> Vec<u64> + use<> {
+/// lives here so the capture trait stays free of wgpu types. a buffer on a
+/// DRM device other than the warmed gpu's gets an empty list, since importing
+/// across gpus isn't handled. off linux no backend imports dmabufs, so the
+/// closure returns an empty list
+pub fn dmabuf_modifier_query(warmed: &Prewarmed) -> impl Fn(Option<u64>, u32) -> Vec<u64> + use<> {
   #[cfg(target_os = "linux")]
   {
     let device = warmed.device.clone();
-    move |fcc: u32| yip_capture::driver_supported_modifiers(&device, fcc)
+    let own = yip_capture::driver_drm_devices(&device);
+    move |dev: Option<u64>, fcc: u32| {
+      if !imports_from(&own, dev) {
+        tracing::debug!(dev = ?dev.map(|d| format!("{d:#x}")), "buffer is on another gpu");
+        return Vec::new();
+      }
+      yip_capture::driver_supported_modifiers(&device, fcc)
+    }
   }
   #[cfg(not(target_os = "linux"))]
   {
     let _ = warmed;
-    |_fcc: u32| Vec::new()
+    |_dev: Option<u64>, _fcc: u32| Vec::new()
   }
+}
+
+/// whether a gpu on the DRM nodes `own` can import a dmabuf from `dev`
+///
+/// yes when either side is unknown, which is all a driver without
+/// `VK_EXT_physical_device_drm` or a producer that names no device allows
+#[cfg(target_os = "linux")]
+fn imports_from(own: &[u64], dev: Option<u64>) -> bool {
+  own.is_empty() || dev.is_none_or(|dev| own.contains(&dev))
 }
 
 /// returns the pipeline cache file for this adapter and shader set
@@ -401,4 +419,20 @@ pub(crate) fn save_pipeline_cache(cache: &wgpu::PipelineCache, adapter: &wgpu::A
       tracing::debug!("saving pipeline cache to {}: {e}", path.display());
     }
   });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+  use super::imports_from;
+
+  #[test]
+  fn only_a_known_other_device_is_refused() {
+    let own = [0xe280, 0xe200];
+    assert!(imports_from(&own, Some(0xe280)));
+    assert!(imports_from(&own, Some(0xe200)), "the primary node counts");
+    assert!(!imports_from(&own, Some(0xe281)));
+    // neither side can be refused on what it doesn't say
+    assert!(imports_from(&own, None));
+    assert!(imports_from(&[], Some(0xe281)));
+  }
 }

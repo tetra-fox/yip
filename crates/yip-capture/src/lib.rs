@@ -32,7 +32,9 @@ mod windows;
 #[cfg(target_os = "linux")]
 pub use compositor::Compositor;
 #[cfg(target_os = "linux")]
-pub use dmabuf::{DmabufHandle, FOURCC_PREFERENCE, driver_supported_modifiers, import_to_wgpu};
+pub use dmabuf::{
+  DmabufHandle, FOURCC_PREFERENCE, driver_drm_devices, driver_supported_modifiers, import_to_wgpu,
+};
 pub use output::{
   BufferMapping, BufferTransform, OutputCapture, OutputInfo, OutputSource, write_display_list,
 };
@@ -187,12 +189,15 @@ impl WindowHandle {
   }
 }
 
-/// the driver's supported dmabuf modifiers for a DRM fourcc
+/// the modifiers the gpu samples a DRM fourcc with, from a dmabuf on a device
 ///
-/// the backend calls it while negotiating a gpu-import capture. passing it in
-/// keeps wgpu types out of the [`Capturer`] trait, which the windows build
-/// compiles without wgpu
-pub type ModifierQuery<'a> = &'a dyn Fn(u32) -> Vec<u64>;
+/// the first argument is the `dev_t` of the DRM device the buffer lives on,
+/// `None` when its producer doesn't name one. the list is empty for a device
+/// that isn't the gpu's own, so a buffer the gpu can't import is never
+/// negotiated. the backend calls it while negotiating a gpu-import capture.
+/// passing it in keeps wgpu types out of the [`Capturer`] trait, which the
+/// windows build compiles without wgpu
+pub type ModifierQuery<'a> = &'a dyn Fn(Option<u64>, u32) -> Vec<u64>;
 
 /// how an output capture's pixels arrive
 ///

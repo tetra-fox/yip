@@ -682,7 +682,7 @@ impl Bindings {
     outputs: &[OutputInfo],
     event_queue: &mut EventQueue<State>,
     state: &mut State,
-    modifier_query: &dyn Fn(u32) -> Vec<u64>,
+    modifier_query: crate::ModifierQuery<'_>,
     include_cursor: bool,
   ) -> Result<Vec<OutputCapture>> {
     let resolved = state.resolve(outputs)?;

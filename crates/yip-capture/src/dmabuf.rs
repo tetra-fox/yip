@@ -19,10 +19,11 @@
 //! - devices without the feature (wgpu imports only through
 //!   DRM_FORMAT_MODIFIER_EXT tiling)
 //!
-//! sync relies on implicit dma-resv: the compositor finishes writing
-//! before signaling `Ready`, and the kernel's per-dmabuf reservation
-//! fence makes that write visible to Vulkan. works on Mesa and on
-//! NVIDIA's proprietary driver from ~545+
+//! sync for compositor captures relies on implicit dma-resv: the compositor
+//! finishes writing before signaling `Ready`, and the kernel's per-dmabuf
+//! reservation fence makes that write visible to Vulkan. works on Mesa and
+//! on NVIDIA's proprietary driver from ~545+. pipewire frames are waited on
+//! before they get here, see `wayland/pipewire.rs`
 
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
@@ -33,7 +34,8 @@ use drm::node::{DrmNode, NodeType};
 use drm_fourcc::{DrmFourcc, DrmModifier};
 use gbm::{BufferObject, BufferObjectFlags, Device as GbmDevice};
 
-/// an owned dmabuf a compositor wrote into, ready for [`import_to_wgpu`]
+/// an owned dmabuf a compositor or pipewire producer wrote into, ready for
+/// [`import_to_wgpu`]
 ///
 /// [`import_to_wgpu`] consumes `fd`: vulkan takes ownership on success,
 /// wgpu-hal closes it on failure. no gbm buffer object is held. dmabufs are
@@ -268,6 +270,43 @@ pub(crate) fn pick_dmabuf_format(
   None
 }
 
+/// returns the `dev_t`s of the DRM nodes `device` renders on
+///
+/// the primary and the render node, since a compositor may name either.
+/// empty when the device isn't vulkan-backed or the driver lacks
+/// `VK_EXT_physical_device_drm`, which leaves the device unknown
+pub fn driver_drm_devices(device: &wgpu::Device) -> Vec<u64> {
+  use wgpu::hal::api::Vulkan;
+  // SAFETY: `as_hal` forbids destroying the device while wgpu still uses it.
+  // nothing here destroys it, the guard only reads two handles
+  let Some(hal_dev) = (unsafe { device.as_hal::<Vulkan>() }) else {
+    return Vec::new();
+  };
+  let instance = hal_dev.shared_instance().raw_instance().clone();
+  let phys = hal_dev.raw_physical_device();
+  drop(hal_dev);
+
+  let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+  let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+  // SAFETY: `device` stays borrowed for the whole function, so the VkInstance
+  // and VkPhysicalDevice behind `instance` and `phys` outlive the call.
+  // `props2` is a fully-initialized output struct whose pNext chain holds
+  // `drm`. a driver without the extension skips it and the has_* flags stay 0
+  unsafe { instance.get_physical_device_properties2(phys, &mut props2) };
+  let node = |has: vk::Bool32, major: i64, minor: i64| {
+    (has != vk::FALSE).then(|| libc::makedev(major as u32, minor as u32))
+  };
+  let devices: Vec<u64> = [
+    node(drm.has_primary, drm.primary_major, drm.primary_minor),
+    node(drm.has_render, drm.render_major, drm.render_minor),
+  ]
+  .into_iter()
+  .flatten()
+  .collect();
+  tracing::debug!(?devices, "gpu drm devices");
+  devices
+}
+
 /// returns the driver's sampleable single-plane modifiers for a fourcc
 ///
 /// empty when `device` lacks `VULKAN_EXTERNAL_MEMORY_DMA_BUF` (then
@@ -393,8 +432,9 @@ pub fn import_to_wgpu(
   let hal_dev = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
     .context("wgpu device is not vulkan-backed: dmabuf import needs vulkan")?;
   // SAFETY: `fd` is a valid dmabuf matching `hal_desc`, and `modifier` /
-  // `stride` / `offset` describe its actual layout (all from the gbm
-  // allocation the compositor wrote into). fd ownership transfers to
+  // `stride` / `offset` describe its actual layout. they come from the gbm
+  // allocation a compositor wrote into, or from the format a pipewire
+  // producer negotiated and the chunk it sent. fd ownership transfers to
   // vulkan on success, and wgpu-hal closes it on failure
   let hal_tex = unsafe {
     hal_dev.texture_from_dmabuf_fd(fd, &hal_desc, modifier, stride as u64, offset as u64)

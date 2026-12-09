@@ -22,8 +22,8 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
   zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 
-use crate::BufferTransform;
 use crate::dmabuf::{Allocator as DmabufAllocator, DmabufHandle, pick_dmabuf_format};
+use crate::{BufferTransform, ModifierQuery};
 
 use super::{Bindings, CaptureSession, State, wait};
 
@@ -56,7 +56,7 @@ impl Bindings {
     sessions: Vec<CaptureSession>,
     event_queue: &mut EventQueue<State>,
     state: &mut State,
-    driver_modifiers: &dyn Fn(u32) -> Vec<u64>,
+    driver_modifiers: ModifierQuery<'_>,
   ) -> Result<Option<Vec<DmabufCapture>>> {
     let mut per_capture: Vec<PerDmabufCapture> = Vec::with_capacity(sessions.len());
     let result = self.dmabuf_capture_inner(
@@ -98,7 +98,7 @@ impl Bindings {
     sessions: &[CaptureSession],
     event_queue: &mut EventQueue<State>,
     state: &mut State,
-    driver_modifiers: &dyn Fn(u32) -> Vec<u64>,
+    driver_modifiers: ModifierQuery<'_>,
     per_capture: &mut Vec<PerDmabufCapture>,
   ) -> Result<Option<Vec<DmabufCapture>>> {
     // phase 1: negotiate. await Done on each session, collect each
@@ -148,7 +148,8 @@ impl Bindings {
         return Ok(None);
       }
       common_dev = Some(dev);
-      let Some((fourcc, mods)) = pick_dmabuf_format(&s.dmabuf_formats, driver_modifiers) else {
+      let on_dev = |fourcc| driver_modifiers(Some(dev), fourcc);
+      let Some((fourcc, mods)) = pick_dmabuf_format(&s.dmabuf_formats, &on_dev) else {
         if tracing::enabled!(tracing::Level::DEBUG) {
           let advertised: Vec<String> = s
             .dmabuf_formats

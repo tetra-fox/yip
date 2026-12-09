@@ -3,10 +3,11 @@
 //! the capture feeds recording. one ext-image-copy-capture session stays
 //! alive for the whole recording (the session model is built for repeated
 //! frames). the compositor alternates between two gbm buffers, with a fresh
-//! frame proxy armed per capture. single-threaded sequencing makes the
-//! double buffer safe: the caller arms the other buffer only after consuming
-//! the ready one, so the compositor never writes a buffer the gpu is still
-//! sampling
+//! frame proxy armed per capture. the double buffer is safe because the
+//! caller only ever arms the buffer it isn't reading: when one turns ready
+//! it arms the other, then reads the ready one to the end before it waits
+//! again, so the compositor never writes a buffer the gpu is still sampling.
+//! the stream can't check this, the caller holds the import handles
 //!
 //! this path has no shm fallback: a readback-decode-upload round trip
 //! per frame can't hold 4k60, so an ext-image-copy-capture compositor
@@ -42,7 +43,7 @@ use super::{
 
 /// how many buffers the compositor rotates through
 ///
-/// two suffice for the arm-after-consume sequencing. a third would only
+/// two suffice while the caller reads one and has the other armed. a third would only
 /// matter if the consumer overlapped reads across ticks, which the
 /// recording loop doesn't
 pub const STREAM_BUFFERS: usize = 2;
@@ -344,8 +345,11 @@ impl WaylandCapturer {
     let dev = s
       .dmabuf_device
       .context("compositor offered no dmabuf device for this source")?;
-    let (fourcc, modifiers) = pick_dmabuf_format(&s.dmabuf_formats, modifier_query)
-      .context("no (fourcc, modifier) overlap between compositor and driver")?;
+    let on_dev = |fourcc| modifier_query(Some(dev), fourcc);
+    let (fourcc, modifiers) = pick_dmabuf_format(&s.dmabuf_formats, &on_dev).context(
+      "no (fourcc, modifier) overlap between compositor and driver, \
+       or the compositor renders on another gpu",
+    )?;
     tracing::debug!(
       session = id,
       width,
