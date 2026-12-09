@@ -53,7 +53,7 @@ pub mod stream {
 /// shm row decoding, shared with the picker's magnifier
 #[cfg(target_os = "linux")]
 pub mod shm {
-  pub use crate::wayland::shm::{bytes_per_pixel, decode_region, decode_rows, decodes};
+  pub use crate::wayland::shm::{bytes_per_pixel, decode_region, decode_rows, decodes, pool_size};
 }
 
 /// connecting to the session bus when a compositor's service is on it

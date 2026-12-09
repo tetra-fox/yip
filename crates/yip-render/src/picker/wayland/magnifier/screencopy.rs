@@ -64,7 +64,7 @@ struct MagCapture {
   ///
   /// the buffer itself is created on BufferDone (or immediately pre-v3).
   /// still `None` then means the output offered no decodable format
-  shm_params: Option<(u32, u32, u32, wl_shm::Format)>,
+  shm_params: Option<(u32, u32, u32, wl_shm::Format, usize)>,
   buffer: Option<Buffer>,
   y_invert: bool,
 }
@@ -145,7 +145,7 @@ fn finish(state: &mut AppState) {
   // the next capture waits for the compositor's next paint. the poll
   // timer covers paints that fire no frame callback
   arm_frame(state, cap.window);
-  let (Some((w, h, stride, format)), Some(buffer)) = (cap.shm_params, cap.buffer) else {
+  let (Some((w, h, stride, format, _)), Some(buffer)) = (cap.shm_params, cap.buffer) else {
     return;
   };
   let Some(canvas) = state
@@ -157,7 +157,7 @@ fn finish(state: &mut AppState) {
     return;
   };
   let rgba = yip_capture::shm::decode_rows(canvas, w, h, stride, format, cap.y_invert)
-    .expect("the buffer event admits only decodable formats");
+    .expect("the buffer event admits only layouts a pool of this size decodes");
   upload(state, cap.window, cap.phys_origin, (w, h), rgba);
 }
 
@@ -225,11 +225,13 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
         height,
         stride,
       } => {
-        // a format value the bindings don't know is one we can't decode
+        // a format value the bindings don't know is one we can't decode.
+        // the layout is the compositor's word, checked before any buffer
+        // is sized from it
         if let WEnum::Value(format) = format
-          && yip_capture::shm::decodes(format)
+          && let Ok(size) = yip_capture::shm::pool_size(width, height, stride, format)
         {
-          cap.shm_params = Some((width, height, stride, format));
+          cap.shm_params = Some((width, height, stride, format, size));
         }
         // pre-v3 there is no BufferDone and this is the only offer, so
         // copy or give up straight away
@@ -263,17 +265,17 @@ fn copy_buffer(state: &mut AppState) {
     return;
   };
   let window = cap.window;
-  let Some((w, h, stride, format)) = cap.shm_params else {
+  let Some((w, h, stride, format, size)) = cap.shm_params else {
     // an output's shm formats don't change during a pick
     tracing::warn!(
       window,
-      "live magnifier off on this output: no decodable shm format"
+      "live magnifier off on this output: no decodable shm layout"
     );
     state.windows[window].mag_off = true;
     drop_capture(state);
     return;
   };
-  let Some(pool) = pool(state, (stride * h) as usize) else {
+  let Some(pool) = pool(state, size) else {
     drop_capture(state);
     return;
   };

@@ -181,8 +181,22 @@ fn allocate(state: &mut AppState, window: usize) -> bool {
     close(state, window);
     return false;
   };
-  let stride = w * bytes_per_pixel;
-  let Some(pool) = pool(state, (stride * h * 2) as usize) else {
+  // the size is the compositor's word, checked before a buffer is sized from it
+  let layout = w.checked_mul(bytes_per_pixel).and_then(|stride| {
+    let size = yip_capture::shm::pool_size(w, h, stride, format).ok()?;
+    Some((stride, size))
+  });
+  let Some((stride, size)) = layout else {
+    tracing::warn!(
+      window,
+      width = w,
+      height = h,
+      "live magnifier off on this output: no shm pool fits its buffer"
+    );
+    close(state, window);
+    return false;
+  };
+  let Some(pool) = pool(state, size * 2) else {
     close(state, window);
     return false;
   };

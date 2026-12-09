@@ -108,18 +108,17 @@ impl Bindings {
 
     for (id, _source, session) in sessions {
       let s = &state.sessions[id];
-      if s.width == 0 || s.height == 0 {
-        bail!("compositor advertised zero-sized buffer for session {id}");
-      }
       let format = pick_format(&s.formats)
         .context("compositor offered no supported shm format (need an 8888 or 888 RGB format)")?;
       let width = s.width;
       let height = s.height;
-      let stride = width
-        * layout(format)
-          .expect("pick_format returns only decodable formats")
-          .bytes_per_pixel();
-      let size = (stride as usize) * (height as usize);
+      let stride = layout(format)
+        .expect("pick_format returns only decodable formats")
+        .bytes_per_pixel()
+        .checked_mul(width)
+        .with_context(|| format!("session {id}'s {width} pixel rows overflow a stride"))?;
+      let size = pool_size(width, height, stride, format)
+        .with_context(|| format!("session {id}'s announced buffer"))?;
       tracing::debug!(session = id, width, height, ?format, "shm buffer picked");
 
       // the compositor writes the pool only between capture() and ready,
@@ -373,6 +372,24 @@ pub(crate) fn span(width: u32, height: u32, stride: u32, format: wl_shm::Format)
   layout_span(width, height, stride, format).map(|(_, span)| span)
 }
 
+/// returns the wl_shm pool size for a buffer the compositor announced
+///
+/// a zero size or a stride shorter than a row is a protocol error once it
+/// reaches `create_pool` or `create_buffer`, and a format decode can't read
+/// would only waste the copy. a layout that passes has a stride of at least
+/// one row and a pool that fits the i32 `create_pool` takes, so width, height
+/// and stride fit `create_buffer`'s i32s too, and [`decode_rows`] can read a
+/// pool of this size
+pub fn pool_size(width: u32, height: u32, stride: u32, format: wl_shm::Format) -> Result<usize> {
+  if width == 0 || height == 0 {
+    bail!("the compositor announced a {width}x{height} shm buffer");
+  }
+  span(width, height, stride, format)?;
+  let size = i32::try_from(u64::from(stride) * u64::from(height))
+    .with_context(|| format!("a {stride}x{height} buffer is too large for a wl_shm pool"))?;
+  Ok(size as usize)
+}
+
 /// [`span`] plus the layout it read the format as
 fn layout_span(
   width: u32,
@@ -457,6 +474,31 @@ fn swizzle<const N: usize>(src: &[u8], dst: &mut [u8], rgb: [usize; 3]) {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use wayland_client::protocol::wl_shm::Format;
+
+  #[test]
+  fn pool_size_rejects_layouts_wl_shm_refuses() {
+    let argb = Format::Argb8888;
+    assert!(pool_size(0, 10, 400, argb).is_err());
+    assert!(pool_size(100, 0, 400, argb).is_err());
+    // fits u64 but not the i32 create_pool takes
+    assert!(pool_size(1 << 20, 1 << 12, 4 << 20, argb).is_err());
+    // shorter than a row, which create_buffer refuses
+    assert!(pool_size(100, 10, 0, argb).is_err());
+    assert!(pool_size(100, 10, 399, argb).is_err());
+  }
+
+  #[test]
+  fn pool_size_rejects_formats_decode_cant_read() {
+    // hyprland announces this for window shares on a 10-bit output
+    assert!(pool_size(100, 10, 400, Format::Xbgr2101010).is_err());
+  }
+
+  #[test]
+  fn pool_size_accepts_padded_rows() {
+    assert_eq!(pool_size(100, 10, 512, Format::Argb8888).unwrap(), 5120);
+    assert_eq!(pool_size(100, 10, 300, Format::Rgb888).unwrap(), 3000);
+  }
 
   // a 2x1 opaque Abgr8888 buffer passes bytes through, so each pixel is its tag
   const A: [u8; 4] = [1, 1, 1, 0xff];
