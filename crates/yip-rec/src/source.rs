@@ -72,11 +72,18 @@ mod wayland {
       // the protocol lets the compositor hold every capture after the
       // session's first until the source changes, so a static source would
       // record nothing without the frame taken at open
-      if let Some(i) = self.first_frame.take() {
+      let outcome = self.stream.wait_ready(deadline)?;
+      // the protocol lets the compositor hold every capture after the
+      // session's first until the source changes, so a static source would
+      // record nothing without the frame taken at open. that frame predates
+      // the countdown, so it only goes out when no newer one arrived
+      if let Some(i) = self.first_frame.take()
+        && matches!(outcome, WaitOutcome::Deadline)
+      {
         self.conv.convert(self.handles[i].try_clone()?)?;
         return Ok(true);
       }
-      match self.stream.wait_ready(deadline)? {
+      match outcome {
         WaitOutcome::Ready(i) => {
           tracing::trace!(buffer = i, "stream frame ready");
           // the ready frame's transform, read before arming the next one
