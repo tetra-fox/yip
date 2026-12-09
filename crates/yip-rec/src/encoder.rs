@@ -469,13 +469,16 @@ impl Encoder {
         &mut track.enc,
         track.stream_index,
         track.time_base,
+        // the aac encoder stamps its own
+        None,
       )?;
     }
     Ok(())
   }
 
   fn drain(&mut self) -> Result<()> {
-    drain_stream(&mut self.octx, &mut self.enc, 0, self.in_time_base)
+    // constant frame rate, so every frame lasts one tick of the time base
+    drain_stream(&mut self.octx, &mut self.enc, 0, self.in_time_base, Some(1))
   }
 
   /// flushes both encoders and writes the MP4 trailer
@@ -500,6 +503,8 @@ impl Encoder {
         &mut track.enc,
         track.stream_index,
         track.time_base,
+        // the aac encoder stamps its own
+        None,
       )
     });
     let trailer = self.octx.write_trailer().context("writing the mp4 trailer");
@@ -511,11 +516,16 @@ impl Encoder {
 ///
 /// EAGAIN means the encoder wants more input. EOF appears only after
 /// send_eof. the video and audio sides both drain through here
+///
+/// `packet_duration` stamps every packet, in `in_time_base` units, for an
+/// encoder that leaves it 0. the muxer takes a track's last sample duration
+/// from its packet, and a 0 there ends the track before its final frame
 fn drain_stream(
   octx: &mut ff::format::context::Output,
   enc: &mut ff::codec::encoder::encoder::Encoder,
   stream_index: usize,
   in_time_base: ff::Rational,
+  packet_duration: Option<i64>,
 ) -> Result<()> {
   let out_time_base = octx
     .stream(stream_index)
@@ -525,6 +535,9 @@ fn drain_stream(
   loop {
     match enc.receive_packet(&mut packet) {
       Ok(()) => {
+        if let Some(duration) = packet_duration {
+          packet.set_duration(duration);
+        }
         packet.set_stream(stream_index);
         packet.rescale_ts(in_time_base, out_time_base);
         packet.write_interleaved(octx).context("writing packet")?;
@@ -576,6 +589,14 @@ mod tests {
       "output is over 4096 bytes, got {}",
       bytes.len()
     );
+    // one run of equal durations in the sample table. a last sample muxed
+    // with duration 0 adds a second run and ends the track a frame early
+    let stts = bytes
+      .windows(4)
+      .position(|w| w == b"stts")
+      .expect("the mp4 has a sample duration table");
+    let runs = u32::from_be_bytes(bytes[stts + 8..stts + 12].try_into().expect("4 bytes"));
+    assert_eq!(runs, 1, "every frame has the same duration");
     std::fs::remove_file(&path).expect("remove output");
   }
 
