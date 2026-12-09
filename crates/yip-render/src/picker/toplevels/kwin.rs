@@ -29,10 +29,10 @@ use yip_capture::wait::{self, COMPOSITOR_TIMEOUT};
 const WINDOW_MANAGEMENT: &str = "org_kde_plasma_window_management";
 
 pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
-  let conn = match Connection::connect_to_env() {
+  let conn = match wait::connect() {
     Ok(conn) => conn,
     Err(e) => {
-      tracing::debug!("no wayland connection for the kwin window list: {e}");
+      tracing::debug!("no wayland connection for the kwin window list: {e:#}");
       return None;
     }
   };

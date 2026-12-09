@@ -176,7 +176,7 @@ fn run() -> Result<ExitCode> {
     Command::Displays => {
       log::init(0);
       let mut capturer = yip_capture::new_for_platform()?;
-      let outputs = capturer.ready_outputs();
+      let outputs = capturer.ready_outputs()?;
       let stdout = std::io::stdout();
       let aligned = std::io::IsTerminal::is_terminal(&stdout);
       yip_capture::write_display_list(&mut stdout.lock(), &outputs, aligned)?;
@@ -246,7 +246,7 @@ fn screenshot(mut cli: Cli) -> Result<ExitCode> {
   // the phase spans' close events carry their timings, printed at -vv
   let screenshot_span = tracing::debug_span!("screenshot").entered();
   let mut capturer = tracing::debug_span!("connect").in_scope(yip_capture::new_for_platform)?;
-  let outputs = tracing::debug_span!("outputs").in_scope(|| capturer.ready_outputs());
+  let outputs = tracing::debug_span!("outputs").in_scope(|| capturer.ready_outputs())?;
 
   // resolve the whole routing decision once. the plan is the single
   // source of truth for both the prewarm-skip below and produce()'s

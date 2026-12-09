@@ -72,7 +72,7 @@ impl Bindings {
     for (_, source, _) in &sessions {
       source.destroy();
     }
-    let roundtrip = State::roundtrip(event_queue, state);
+    let roundtrip = State::settle(event_queue, state, result.as_ref().err());
     state.sessions.clear();
 
     // capture error wins over a teardown roundtrip error

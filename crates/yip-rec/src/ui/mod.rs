@@ -524,7 +524,7 @@ const TICK: Duration = Duration::from_millis(100);
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn ui_thread(spec: UiSpec, control: Arc<UiControl>) -> Result<()> {
-  let conn = Connection::connect_to_env().context("connecting to wayland")?;
+  let conn = yip_capture::wait::connect()?;
   let (globals, mut event_queue) = registry_queue_init::<UiState>(&conn)
     .map_err(registry_error)
     .context("listing wayland globals")?;

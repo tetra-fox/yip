@@ -65,7 +65,9 @@ pub mod dbus {
 /// bounded waits on a wayland event queue
 #[cfg(target_os = "linux")]
 pub mod wait {
-  pub use crate::wayland::wait::{COMPOSITOR_TIMEOUT, dispatch_until, roundtrip, wait_for};
+  pub use crate::wayland::wait::{
+    COMPOSITOR_TIMEOUT, connect, dispatch_until, roundtrip, wait_for,
+  };
 }
 
 /// reading video frames from a PipeWire node, and the stop handshake every
@@ -224,7 +226,10 @@ pub struct OutputRequest<'a> {
 /// hyprland-native or ext-foreign-toplevel
 pub trait Capturer {
   /// returns the currently ready outputs, re-read on each call for hot-plug
-  fn ready_outputs(&mut self) -> Vec<OutputInfo>;
+  ///
+  /// fails when the backend lost its connection to the compositor. a
+  /// long-lived caller builds a new backend then
+  fn ready_outputs(&mut self) -> Result<Vec<OutputInfo>>;
 
   /// starts capturing `outputs` in the background, if the backend can
   ///

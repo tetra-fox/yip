@@ -461,8 +461,8 @@ mod tests {
   struct FailingCapturer;
 
   impl Capturer for FailingCapturer {
-    fn ready_outputs(&mut self) -> Vec<OutputInfo> {
-      Vec::new()
+    fn ready_outputs(&mut self) -> Result<Vec<OutputInfo>> {
+      Ok(Vec::new())
     }
 
     fn capture_outputs(&mut self, _: OutputRequest<'_>) -> Result<Vec<OutputCapture>> {

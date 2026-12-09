@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use wayland_client::backend::{Backend, ObjectData, ObjectId, WaylandError, protocol::Message};
+use wayland_client::backend::{
+  Backend, ObjectData, ObjectId, ReadEventsGuard, WaylandError, protocol::Message,
+};
 use wayland_client::protocol::wl_display;
 use wayland_client::{Connection, EventQueue};
 
@@ -43,34 +45,91 @@ pub fn dispatch_until<D>(
       // events already queued, dispatch them before deciding
       continue;
     };
-    let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
-    let mut pfd = libc::pollfd {
-      fd: guard.connection_fd().as_raw_fd(),
-      events: libc::POLLIN,
-      revents: 0,
-    };
-    // SAFETY: one valid pollfd, timeout in ms
-    let n = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
-    if n < 0 {
-      let err = std::io::Error::last_os_error();
+    if !read_events(guard, remaining)? {
       // a signal cut the wait short, the loop polls again
-      if err.kind() == std::io::ErrorKind::Interrupted {
-        final_pass = false;
-        continue;
-      }
-      return Err(err).context("polling the wayland socket");
-    }
-    if n > 0 {
-      // WouldBlock means POLLIN left nothing to read. every other read
-      // error is real
-      if let Err(e) = guard.read()
-        && !matches!(e, WaylandError::Io(ref io) if io.kind() == std::io::ErrorKind::WouldBlock)
-      {
-        return Err(anyhow!("wayland read: {e}"));
-      }
+      final_pass = false;
     }
     // n == 0 is the timeout. the next pass dispatches whatever arrived
   }
+}
+
+/// waits up to `timeout` for the socket to turn readable and reads it
+///
+/// false when a signal cut the wait short. a timeout reads nothing and is
+/// not an error
+fn read_events(guard: ReadEventsGuard, timeout: Duration) -> Result<bool> {
+  let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+  let mut pfd = libc::pollfd {
+    fd: guard.connection_fd().as_raw_fd(),
+    events: libc::POLLIN,
+    revents: 0,
+  };
+  // SAFETY: one valid pollfd, timeout in ms
+  let n = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+  if n < 0 {
+    let err = std::io::Error::last_os_error();
+    if err.kind() == std::io::ErrorKind::Interrupted {
+      return Ok(false);
+    }
+    return Err(err).context("polling the wayland socket");
+  }
+  // WouldBlock means POLLIN left nothing to read. every other read error
+  // is real
+  if n > 0
+    && let Err(e) = guard.read()
+    && !matches!(e, WaylandError::Io(ref io) if io.kind() == std::io::ErrorKind::WouldBlock)
+  {
+    return Err(anyhow!("wayland read: {e}"));
+  }
+  Ok(true)
+}
+
+/// connects to the compositor `WAYLAND_DISPLAY` names and checks it answers
+///
+/// a compositor that accepts the socket but never answers fails here after
+/// [`COMPOSITOR_TIMEOUT`]. wayland-client's `registry_queue_init` runs a
+/// round trip of its own with no timeout, so every connection goes through
+/// this first
+pub fn connect() -> Result<Connection> {
+  let conn = Connection::connect_to_env().context("connecting to the wayland compositor")?;
+  let synced = send_sync(&conn)?;
+  let deadline = Instant::now() + COMPOSITOR_TIMEOUT;
+  while !synced.0.load(Ordering::Relaxed) {
+    conn.flush().context("flushing the wayland connection")?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+      bail!(
+        "the compositor did not answer within {}s of connecting",
+        COMPOSITOR_TIMEOUT.as_secs()
+      );
+    }
+    match conn.prepare_read() {
+      Some(guard) => {
+        read_events(guard, remaining)?;
+      }
+      // events another reader left queued, which may hold the answer
+      None => {
+        conn
+          .backend()
+          .dispatch_inner_queue()
+          .context("dispatching wayland events")?;
+      }
+    }
+  }
+  Ok(conn)
+}
+
+/// sends a `wl_display.sync` and returns the flag its answer sets
+fn send_sync(conn: &Connection) -> Result<Arc<Synced>> {
+  let synced = Arc::new(Synced(AtomicBool::new(false)));
+  conn
+    .send_request(
+      &conn.display(),
+      wl_display::Request::Sync {},
+      Some(synced.clone()),
+    )
+    .context("the wayland connection is closed")?;
+  Ok(synced)
 }
 
 /// dispatches until `done` holds, for at most [`COMPOSITOR_TIMEOUT`]
@@ -84,10 +143,7 @@ pub fn wait_for<D>(
 ) -> Result<()> {
   let deadline = Instant::now() + COMPOSITOR_TIMEOUT;
   if !dispatch_until(event_queue, state, deadline, done)? {
-    bail!(
-      "the compositor did not {what} within {}s",
-      COMPOSITOR_TIMEOUT.as_secs()
-    );
+    return Err(TimedOut(what.to_owned()).into());
   }
   Ok(())
 }
@@ -101,18 +157,31 @@ pub fn roundtrip<D>(
   event_queue: &mut EventQueue<D>,
   state: &mut D,
 ) -> Result<()> {
-  let synced = Arc::new(Synced(AtomicBool::new(false)));
-  conn
-    .send_request(
-      &conn.display(),
-      wl_display::Request::Sync {},
-      Some(synced.clone()),
-    )
-    .context("the wayland connection is closed")?;
+  let synced = send_sync(conn)?;
   wait_for(event_queue, state, "answer a sync", |_| {
     synced.0.load(Ordering::Relaxed)
   })
 }
+
+/// the compositor let a [`wait_for`] run out
+///
+/// its own type so teardown can tell a silent compositor, which a second
+/// wait would only double, from a failure it still answers after
+#[derive(Debug)]
+pub(crate) struct TimedOut(String);
+
+impl std::fmt::Display for TimedOut {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(
+      f,
+      "the compositor did not {} within {}s",
+      self.0,
+      COMPOSITOR_TIMEOUT.as_secs()
+    )
+  }
+}
+
+impl std::error::Error for TimedOut {}
 
 /// set once the compositor answers the sync it is attached to
 struct Synced(AtomicBool);

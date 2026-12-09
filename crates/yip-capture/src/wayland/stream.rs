@@ -287,7 +287,7 @@ impl WaylandCapturer {
         // fallback screenshot on this connection isn't poisoned
         session.destroy();
         source.destroy();
-        let teardown = self.roundtrip();
+        let teardown = State::settle(&mut self.event_queue, &mut self.state, Some(&e));
         self.state.sessions.remove(&id);
         // the negotiation error is what the caller needs, a teardown
         // failure on top only goes to the log

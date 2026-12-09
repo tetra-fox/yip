@@ -373,7 +373,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let prewarm = gpu::start_prewarm(true);
   let mut capturer = WaylandCapturer::new()?;
   let compositor = capturer.compositor();
-  let outputs = capturer.ready_outputs();
+  let outputs = capturer.ready_outputs()?;
   let warmed = prewarm.wait()?;
   // the picker target resolves interactively, since its overlay needs the
   // gpu. everything else resolves from the output list

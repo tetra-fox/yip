@@ -70,7 +70,7 @@ struct Toplevel {
 impl CosmicSource {
   /// connects and waits until every toplevel's geometry and state are in
   pub fn connect() -> Result<Self> {
-    let conn = Connection::connect_to_env().context("connecting to wayland")?;
+    let conn = wait::connect()?;
     let (globals, mut queue) =
       registry_queue_init::<State>(&conn).context("listing wayland globals")?;
     let qh = queue.handle();

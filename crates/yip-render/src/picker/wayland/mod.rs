@@ -187,7 +187,7 @@ pub(crate) fn run(
   capturer_toplevels: Vec<ToplevelInfo>,
   scene: crate::picker::Scene,
 ) -> Result<Option<crate::picker::Picked>> {
-  let conn = Connection::connect_to_env().context("connecting to wayland for picker")?;
+  let conn = yip_capture::wait::connect().context("connecting for the picker")?;
   let display_ptr = conn.backend().display_ptr() as *mut c_void;
 
   let (globals, mut event_queue) = registry_queue_init::<AppState>(&conn)

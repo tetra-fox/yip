@@ -62,7 +62,7 @@ pub(crate) fn record(rec: &RecCli) -> Result<()> {
   let target = rec.target();
 
   let mut capturer = yip_capture::new_for_platform()?;
-  let outputs = capturer.ready_outputs();
+  let outputs = capturer.ready_outputs()?;
   let output = resolve_monitor(&target, &outputs)?;
   tracing::debug!(output = ?output.name, id = output.id, "resolved the target monitor");
 

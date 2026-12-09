@@ -18,7 +18,7 @@ use crate::dmabuf::{Allocator, DmabufHandle, fourcc_importable};
 use crate::{BufferTransform, ModifierQuery, OutputCapture};
 
 use super::dmabuf::allocate_wl_buffer;
-use super::{HyprSessionState, WaylandCapturer, shm, wait};
+use super::{HyprSessionState, State, WaylandCapturer, shm, wait};
 
 impl WaylandCapturer {
   /// captures the Hyprland window at `handle`
@@ -144,7 +144,11 @@ impl WaylandCapturer {
     }
     // roundtrip so the compositor finishes cleanup before the next
     // request (the shm retry creates a fresh frame right after)
-    let roundtrip = self.roundtrip();
+    let roundtrip = State::settle(
+      &mut self.event_queue,
+      &mut self.state,
+      result.as_ref().err(),
+    );
     self.state.hypr_session = None;
     // capture error wins over a teardown roundtrip error
     let out = result?;
@@ -241,7 +245,11 @@ impl WaylandCapturer {
     }
     // roundtrip so the compositor finishes cleanup before the next
     // request, mirroring the shm path's teardown
-    let roundtrip = self.roundtrip();
+    let roundtrip = State::settle(
+      &mut self.event_queue,
+      &mut self.state,
+      result.as_ref().err(),
+    );
     self.state.hypr_session = None;
     // capture error wins over a teardown roundtrip error
     let picture = result?;

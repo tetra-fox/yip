@@ -24,7 +24,7 @@ use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v
 
 use super::kwin::KwinScreenshot;
 use super::mutter::Mutter;
-use super::{Bindings, ExtCapture, OutputPath, State, wait};
+use super::{Bindings, ExtCapture, OutputPath, State};
 use crate::Compositor;
 
 /// binds globals and waits for every output's layout
@@ -68,12 +68,7 @@ pub(super) fn setup(conn: &Connection) -> Result<(Bindings, State, EventQueue<St
     "wayland globals bound",
   );
 
-  wait::wait_for(
-    &mut event_queue,
-    &mut state,
-    "describe every output",
-    State::all_outputs_ready,
-  )?;
+  State::await_outputs(&mut event_queue, &mut state)?;
   tracing::debug!(
     outputs = state.ready_outputs().len(),
     "wayland outputs ready"

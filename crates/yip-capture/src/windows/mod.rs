@@ -66,8 +66,8 @@ fn capture_all(outputs: &[OutputInfo], include_cursor: bool) -> Result<Vec<Outpu
 }
 
 impl Capturer for WindowsCapturer {
-  fn ready_outputs(&mut self) -> Vec<OutputInfo> {
-    monitor::enumerate()
+  fn ready_outputs(&mut self) -> Result<Vec<OutputInfo>> {
+    Ok(monitor::enumerate())
   }
 
   fn start_background_capture(&mut self, outputs: &[OutputInfo], include_cursor: bool) {

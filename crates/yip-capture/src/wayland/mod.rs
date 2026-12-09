@@ -210,6 +210,37 @@ pub(super) struct HyprSessionState {
 }
 
 impl State {
+  /// waits for every bound output to describe itself
+  ///
+  /// one that never does is left out of the list with a warning, so it
+  /// can't hold up captures of the others
+  pub(super) fn await_outputs(event_queue: &mut EventQueue<Self>, state: &mut Self) -> Result<()> {
+    let deadline = std::time::Instant::now() + wait::COMPOSITOR_TIMEOUT;
+    if !wait::dispatch_until(event_queue, state, deadline, Self::all_outputs_ready)? {
+      tracing::warn!(
+        "an output did not describe itself within {}s, leaving it out",
+        wait::COMPOSITOR_TIMEOUT.as_secs()
+      );
+    }
+    Ok(())
+  }
+
+  /// lets the compositor finish a teardown before the next request
+  ///
+  /// a round trip, unless the request failed with `failure` because the
+  /// compositor isn't answering. the destroys are only flushed then
+  pub(super) fn settle(
+    event_queue: &mut EventQueue<Self>,
+    state: &mut Self,
+    failure: Option<&anyhow::Error>,
+  ) -> Result<()> {
+    if failure.is_some_and(anyhow::Error::is::<wait::TimedOut>) {
+      event_queue.flush()?;
+      return Ok(());
+    }
+    Self::roundtrip(event_queue, state)
+  }
+
   /// a bounded round trip on this state's connection
   pub(super) fn roundtrip(event_queue: &mut EventQueue<Self>, state: &mut Self) -> Result<()> {
     let conn = state.conn.clone();
@@ -422,7 +453,7 @@ impl WaylandCapturer {
   /// connects, binds globals, and roundtrips until outputs are advertised
   #[tracing::instrument(level = "debug", name = "wayland_connect", skip_all)]
   pub fn new() -> Result<Self> {
-    let conn = Connection::connect_to_env().context("connecting to the wayland compositor")?;
+    let conn = wait::connect()?;
     let (bindings, state, event_queue) = setup::setup(&conn)?;
     Ok(Self {
       bindings,
@@ -474,23 +505,16 @@ impl WaylandCapturer {
     if !self.state.all_outputs_ready() {
       tracing::debug!("waiting for a new output to advertise itself");
     }
-    wait::wait_for(
-      &mut self.event_queue,
-      &mut self.state,
-      "describe a new output",
-      State::all_outputs_ready,
-    )
+    State::await_outputs(&mut self.event_queue, &mut self.state)
   }
 }
 
 impl crate::Capturer for WaylandCapturer {
-  fn ready_outputs(&mut self) -> Vec<OutputInfo> {
-    // a failed read leaves the last known list, which still serves a
-    // request on an unchanged desktop
-    if let Err(e) = self.refresh_outputs() {
-      tracing::warn!("reading output events: {e:#}");
-    }
-    self.state.ready_outputs()
+  fn ready_outputs(&mut self) -> Result<Vec<OutputInfo>> {
+    self
+      .refresh_outputs()
+      .context("the wayland connection is gone")?;
+    Ok(self.state.ready_outputs())
   }
 
   #[tracing::instrument(

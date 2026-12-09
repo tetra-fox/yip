@@ -5,8 +5,7 @@ use std::thread;
 use anyhow::Result;
 
 use crate::cli::Cli;
-use yip_capture::Capturer;
-use yip_capture::Picture;
+use yip_capture::{Capturer, OutputInfo, Picture};
 use yip_render::gpu::{Prewarmed, start_prewarm};
 use yip_render::output::{Destination, output_summary, write_outputs};
 
@@ -42,19 +41,37 @@ struct DaemonApp {
 }
 
 impl DaemonApp {
+  /// lists the outputs, reconnecting once if the backend lost the compositor
+  ///
+  /// a compositor restart leaves the daemon's connection dead. the next
+  /// request then gets a new backend instead of the same error forever
+  fn ready_outputs(&mut self) -> Result<Vec<OutputInfo>> {
+    let lost = match self.capturer.ready_outputs() {
+      Ok(outputs) => return Ok(outputs),
+      Err(e) => e,
+    };
+    tracing::warn!("reconnecting the capture backend: {lost:#}");
+    self.capturer = yip_capture::new_for_platform()?;
+    self.capturer.ready_outputs()
+  }
+
   #[tracing::instrument(level = "debug", name = "request", skip_all)]
   fn handle_request(&mut self, mut cli: Cli) -> Response {
     // a device that faulted (lost on a driver reset, or a rejected request)
     // is replaced before it serves another
     if self.warmed.check().is_err() {
       tracing::warn!("rebuilding the gpu device after a fault");
-      match yip_render::gpu::start_prewarm(true).wait() {
+      match start_prewarm(true).wait() {
         Ok(warmed) => self.warmed = warmed,
         Err(e) => return Response::err(format!("rebuilding the gpu device: {e:#}")),
       }
     }
     // the phase spans' close events carry their timings, printed at -vv
-    let outputs = tracing::debug_span!("outputs").in_scope(|| self.capturer.ready_outputs());
+    let outputs = tracing::debug_span!("outputs").in_scope(|| self.ready_outputs());
+    let outputs = match outputs {
+      Ok(outputs) => outputs,
+      Err(e) => return Response::err(format!("{e:#}")),
+    };
     let plan = tracing::debug_span!("plan").in_scope(|| {
       crate::plan::normalize(&mut cli, &outputs)?;
       crate::plan::plan(&cli, &outputs)
