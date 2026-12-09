@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use super::{WindowRect, WindowSource};
 use yip_capture::WindowHandle;
+use yip_capture::wait::COMPOSITOR_TIMEOUT;
 
 /// fields read from one `hyprctl j/clients` entry
 ///
@@ -68,6 +69,8 @@ impl HyprlandSource {
     tracing::trace!(cmd, "hyprland query");
     let mut stream = UnixStream::connect(&self.socket_path)
       .with_context(|| format!("connecting to {}", self.socket_path.display()))?;
+    stream.set_read_timeout(Some(COMPOSITOR_TIMEOUT))?;
+    stream.set_write_timeout(Some(COMPOSITOR_TIMEOUT))?;
     stream.write_all(cmd.as_bytes())?;
     // half-close: some older Hyprland versions wait for EOF before
     // parsing the command

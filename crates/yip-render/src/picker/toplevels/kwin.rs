@@ -4,7 +4,9 @@
 //! membership from `org_kde_plasma_window_management`, then orders them
 //! with its `get_stacking_order` snapshot
 
-use anyhow::{Context, Result};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
 use wayland_client::{
   Connection, Dispatch, EventQueue, QueueHandle,
   globals::{GlobalList, GlobalListContents, registry_queue_init},
@@ -22,6 +24,7 @@ use wayland_protocols_plasma::plasma_window_management::client::{
 
 use super::{WindowRect, WindowSource};
 use yip_capture::WindowHandle;
+use yip_capture::wait::{self, COMPOSITOR_TIMEOUT};
 
 const WINDOW_MANAGEMENT: &str = "org_kde_plasma_window_management";
 
@@ -48,11 +51,15 @@ pub(super) fn detect() -> Option<Box<dyn WindowSource>> {
     return None;
   }
   tracing::debug!("window source is kwin");
-  Some(Box::new(KwinSource { globals, queue }))
+  Some(Box::new(KwinSource {
+    conn,
+    globals,
+    queue,
+  }))
 }
 
-/// the queue owns the connection detect() opened
 struct KwinSource {
+  conn: Connection,
   globals: GlobalList,
   queue: EventQueue<State>,
 }
@@ -74,23 +81,28 @@ impl WindowSource for KwinSource {
     // the first roundtrip delivers window_with_uuid for every mapped window
     // and desktop_created for every desktop. the requests those handlers send
     // need more roundtrips, and windows mapped meanwhile add more
+    let deadline = Instant::now() + COMPOSITOR_TIMEOUT;
     loop {
-      self
-        .queue
-        .roundtrip(&mut state)
+      wait::roundtrip(&self.conn, &mut self.queue, &mut state)
         .context("reading kwin's window list")?;
       if !state.pending() {
         break;
       }
+      if Instant::now() >= deadline {
+        bail!(
+          "kwin's windows were still changing after {}s",
+          COMPOSITOR_TIMEOUT.as_secs()
+        );
+      }
     }
 
     mgr.get_stacking_order(&qh, ());
-    while !state.stacking_done {
-      self
-        .queue
-        .blocking_dispatch(&mut state)
-        .context("reading kwin's stacking order")?;
-    }
+    wait::wait_for(
+      &mut self.queue,
+      &mut state,
+      "send its stacking order",
+      |state| state.stacking_done,
+    )?;
     let activity = if state.windows.iter().any(|w| !w.activities.is_empty()) {
       Some(current_activity()?)
     } else {
@@ -223,8 +235,11 @@ impl State {
   }
 
   /// tells whether a window or desktop still owes its initial state
+  ///
+  /// a window that unmapped first never sends one
   fn pending(&self) -> bool {
-    self.windows.iter().any(|w| !w.initial_state) || self.desktops.iter().any(|d| !d.settled())
+    self.windows.iter().any(|w| !w.initial_state && !w.unmapped)
+      || self.desktops.iter().any(|d| !d.settled())
   }
 }
 

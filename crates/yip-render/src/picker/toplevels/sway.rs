@@ -5,11 +5,14 @@
 //! its toplevel exactly. capturing that toplevel needs sway 1.12, the first
 //! with ext-foreign-toplevel-image-capture-source-manager-v1
 
+use std::os::unix::net::UnixStream;
+
 use anyhow::{Context, Result};
 use swayipc::{Connection, Node, NodeType};
 
 use super::{WindowRect, WindowSource};
 use yip_capture::WindowHandle;
+use yip_capture::wait::COMPOSITOR_TIMEOUT;
 
 /// the running sway instance's IPC socket
 pub struct SwaySource {
@@ -19,8 +22,14 @@ pub struct SwaySource {
 impl SwaySource {
   /// connects to the instance `$SWAYSOCK` names
   pub fn connect() -> Result<Self> {
-    let conn = Connection::new().context("connecting to sway's IPC socket")?;
-    Ok(Self { conn })
+    let stream: UnixStream = Connection::new()
+      .context("connecting to sway's IPC socket")?
+      .into();
+    stream.set_read_timeout(Some(COMPOSITOR_TIMEOUT))?;
+    stream.set_write_timeout(Some(COMPOSITOR_TIMEOUT))?;
+    Ok(Self {
+      conn: stream.into(),
+    })
   }
 
   /// returns the current content rect of container `con_id` in global

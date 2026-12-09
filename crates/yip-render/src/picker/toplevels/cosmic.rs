@@ -35,6 +35,7 @@ use wayland_protocols::ext::workspace::v1::client::{
 
 use super::{WindowRect, WindowSource};
 use yip_capture::WindowHandle;
+use yip_capture::wait;
 
 /// a connection that tracks COSMIC's toplevels
 pub struct CosmicSource {
@@ -95,15 +96,11 @@ impl CosmicSource {
     // changing. a handle's first state comes in one batch with its geometry
     // and workspaces, so a roundtrip after the last reads the rest. outputs
     // know their position once xdg-output has sent it
-    queue.roundtrip(&mut state).context("listing toplevels")?;
-    while !state.toplevels.iter().all(|t| t.described) || !state.outputs_placed() {
-      queue
-        .blocking_dispatch(&mut state)
-        .context("reading toplevel geometry")?;
-    }
-    queue
-      .roundtrip(&mut state)
-      .context("reading toplevel geometry")?;
+    wait::roundtrip(&conn, &mut queue, &mut state).context("listing toplevels")?;
+    wait::wait_for(&mut queue, &mut state, "describe every window", |state| {
+      state.toplevels.iter().all(|t| t.described) && state.outputs_placed()
+    })?;
+    wait::roundtrip(&conn, &mut queue, &mut state).context("reading toplevel geometry")?;
     Ok(Self { queue, state })
   }
 
