@@ -282,11 +282,13 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for State {
         tracing::trace!(session = id, "capture frame ready");
         s.ready = true;
       }
-      ext_image_copy_capture_frame_v1::Event::Failed {
-        reason: WEnum::Value(r),
-      } => {
-        tracing::trace!(session = id, reason = ?r, "capture frame failed");
-        s.failed = Some(r);
+      ext_image_copy_capture_frame_v1::Event::Failed { reason } => {
+        tracing::trace!(session = id, ?reason, "capture frame failed");
+        // a reason newer than this build still ends the frame
+        s.failed = Some(match reason {
+          WEnum::Value(r) => r,
+          WEnum::Unknown(_) => FailureReason::Unknown,
+        });
       }
       _ => {}
     }
