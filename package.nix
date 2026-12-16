@@ -51,6 +51,11 @@ in
       pipewire
     ];
 
+    # wgpu turns on wayland-sys's dlopen, so the overlay tests load libwayland by name
+    preCheck = ''
+      export LD_LIBRARY_PATH=${lib.makeLibraryPath [wayland]}
+    '';
+
     buildFeatures = ["ffmpeg-static"];
     # the features only exist on the yip package
     cargoBuildFlags = ["-p" "yip"];
