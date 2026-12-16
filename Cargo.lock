@@ -3166,6 +3166,7 @@ dependencies = [
  "postcard-schema",
  "serde",
  "signal-hook",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "windows",

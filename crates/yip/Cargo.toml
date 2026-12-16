@@ -29,6 +29,9 @@ tracing-subscriber.workspace = true
 signal-hook.workspace = true
 dirs.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+tempfile.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs.workspace = true
 

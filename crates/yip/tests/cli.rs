@@ -17,6 +17,16 @@ fn yip() -> Command {
   Command::new(env!("CARGO_BIN_EXE_yip"))
 }
 
+/// an `XDG_RUNTIME_DIR` for a fake daemon. under the system temp dir, since a socket path over
+/// 108 bytes fails the bind and the target dir can be nested that deep, as in a nix build
+#[cfg(unix)]
+fn runtime_dir() -> tempfile::TempDir {
+  tempfile::Builder::new()
+    .prefix("yip-test")
+    .tempdir()
+    .expect("create the runtime dir")
+}
+
 #[test]
 fn rejects_d_combined_with_explicit_r() {
   // -d picks one display. an explicit region already says which
@@ -188,11 +198,8 @@ fn names_the_step_when_the_daemon_hangs_up() {
 
   // a daemon that dies mid-request leaves only an EOF. the error has to
   // say it came from the daemon
-  let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("daemon-hangs-up");
-  // a socket left by an aborted run would fail the bind. none is fine too
-  let _ = std::fs::remove_dir_all(&dir);
-  std::fs::create_dir_all(&dir).expect("create the runtime dir");
-  let listener = UnixListener::bind(dir.join("yip.sock")).expect("bind the fake daemon");
+  let dir = runtime_dir();
+  let listener = UnixListener::bind(dir.path().join("yip.sock")).expect("bind the fake daemon");
   let daemon = std::thread::spawn(move || {
     let (mut stream, _) = listener.accept().expect("accept the client");
     // read the whole frame so the client's write lands before the close
@@ -204,7 +211,7 @@ fn names_the_step_when_the_daemon_hangs_up() {
 
   let out = yip()
     .args(["daemon", "stop"])
-    .env("XDG_RUNTIME_DIR", &dir)
+    .env("XDG_RUNTIME_DIR", dir.path())
     .output()
     .expect("spawn yip");
   // checked before the join, which blocks forever in accept if the client
@@ -216,7 +223,6 @@ fn names_the_step_when_the_daemon_hangs_up() {
     "got: {stderr}"
   );
   daemon.join().expect("fake daemon thread");
-  std::fs::remove_dir_all(&dir).expect("remove the runtime dir");
 }
 
 #[cfg(unix)]
@@ -227,11 +233,8 @@ fn stop_fails_when_the_daemon_refuses() {
 
   // a daemon built before the layout header can't decode the stop, so it refuses and keeps
   // running. stop then fails with the daemon's message
-  let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("daemon-refuses-stop");
-  // a socket left by an aborted run would fail the bind. none is fine too
-  let _ = std::fs::remove_dir_all(&dir);
-  std::fs::create_dir_all(&dir).expect("create the runtime dir");
-  let listener = UnixListener::bind(dir.join("yip.sock")).expect("bind the fake daemon");
+  let dir = runtime_dir();
+  let listener = UnixListener::bind(dir.path().join("yip.sock")).expect("bind the fake daemon");
   const REFUSAL: &str = "yip: read request: decode: unknown variant\n";
   let daemon = std::thread::spawn(move || {
     let (mut stream, _) = listener.accept().expect("accept the client");
@@ -253,7 +256,7 @@ fn stop_fails_when_the_daemon_refuses() {
 
   let out = yip()
     .args(["daemon", "stop"])
-    .env("XDG_RUNTIME_DIR", &dir)
+    .env("XDG_RUNTIME_DIR", dir.path())
     .output()
     .expect("spawn yip");
   // checked before the join, which blocks forever in accept if the client
@@ -261,5 +264,4 @@ fn stop_fails_when_the_daemon_refuses() {
   assert!(!out.status.success(), "expected non-zero exit");
   assert_eq!(String::from_utf8_lossy(&out.stderr), REFUSAL);
   daemon.join().expect("fake daemon thread");
-  std::fs::remove_dir_all(&dir).expect("remove the runtime dir");
 }
