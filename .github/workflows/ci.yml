@@ -13,3 +13,12 @@ jobs:
     uses: tetra-fox/ci/.github/workflows/check.yml@main
     with:
       free-disk-space: true
+
+  # puts main's package in the binary cache, for hosts and the release build to substitute
+  package:
+    uses: tetra-fox/ci/.github/workflows/nix-package.yml@main
+    with:
+      runs-on: '["ubuntu-latest", "ubuntu-24.04-arm"]'
+      timeout-minutes: 90
+    secrets:
+      cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}

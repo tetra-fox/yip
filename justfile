@@ -33,6 +33,11 @@ check-windows:
 # the gate ci.yml runs on main and on pull requests
 ci: lint test check-windows
 
+# the package as a nix user gets it. apart from ci, since a cold build compiles a static ffmpeg
+flake-check:
+    nix flake check -L
+    nix build --no-link -L .#default
+
 fmt:
     cargo fmt --all
 
