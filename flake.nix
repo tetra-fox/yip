@@ -60,6 +60,9 @@
         ffmpeg = ffmpegStatic pkgs;
         rustPlatform = rustPlatform pkgs;
       };
+      yip-portable = pkgs.callPackage ./portable.nix {
+        inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) yip;
+      };
     });
 
     devShells = ci.lib.eachSystem ci.lib.linux (pkgs: {

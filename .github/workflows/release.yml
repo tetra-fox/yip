@@ -32,12 +32,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: tetra-fox/ci/setup-nix@main
-      # cache.nixos.org has no static ffmpeg. ci.yml's package job pushes main's build
+      # cache.nixos.org has no static ffmpeg. ci.yml's package job pushes main's build,
+      # which the portable binary is repatched from
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ${{ vars.CACHIX_CACHE_NAME }}
           skipPush: true
-      - run: nix build .#yip -L
+      - run: nix build .#yip-portable -L
       - run: install -m755 result/bin/yip ${{ matrix.artifact }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

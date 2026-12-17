@@ -11,12 +11,10 @@
   libdrm,
   ffmpeg,
   pipewire,
-  patchelf,
+  vulkan-loader,
+  libGL,
+  addDriverRunpath,
 }: let
-  sysInterpreter =
-    if stdenv.hostPlatform.isAarch64
-    then "/lib/ld-linux-aarch64.so.1"
-    else "/lib64/ld-linux-x86-64.so.2";
   workspaceToml = lib.importTOML ./Cargo.toml;
   crateToml = lib.importTOML ./crates/yip/Cargo.toml;
 in
@@ -39,7 +37,7 @@ in
       installShellFiles
       # ffmpeg-sys-the-third runs bindgen
       rustPlatform.bindgenHook
-      patchelf
+      addDriverRunpath
     ];
     buildInputs = [
       wayland
@@ -67,10 +65,11 @@ in
         --fish <($out/bin/yip completions fish)
     '';
 
-    # runs off any distro. after postInstall, whose completion probe needs the
-    # unpatched binary
+    # wgpu and wayland-sys dlopen these by name, and nvenc loads the driver's
+    # libnvidia-encode. after fixupPhase, which shrinks the rpath to the NEEDED libs
     postFixup = ''
-      patchelf --set-interpreter ${sysInterpreter} --remove-rpath $out/bin/yip
+      patchelf --add-rpath ${lib.makeLibraryPath [wayland vulkan-loader libGL]} $out/bin/yip
+      addDriverRunpath $out/bin/yip
     '';
 
     meta = {
