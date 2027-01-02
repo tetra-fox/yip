@@ -1,15 +1,15 @@
 {
   description = "yip - fast gpu-accelerated screen capture utility";
 
-  inputs.ci.url = "github:tetra-fox/ci";
+  inputs.devkit.url = "github:tetra-fox/devkit";
 
   outputs = {
     self,
-    ci,
+    devkit,
   }: let
     # nixpkgs' rustc can be older than rust-version
     rustPlatform = pkgs: let
-      toolchain = ci.lib.toolchain pkgs ./rust-toolchain.toml;
+      toolchain = devkit.lib.toolchain pkgs ./rust-toolchain.toml;
     in
       pkgs.makeRustPlatform {
         cargo = toolchain;
@@ -54,7 +54,7 @@
         doCheck = false;
       });
   in {
-    packages = ci.lib.eachSystem ci.lib.linux (pkgs: {
+    packages = devkit.lib.eachSystem devkit.lib.linux (pkgs: {
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.yip;
       yip = pkgs.callPackage ./package.nix {
         ffmpeg = ffmpegStatic pkgs;
@@ -65,12 +65,12 @@
       };
     });
 
-    devShells = ci.lib.eachSystem ci.lib.linux (pkgs: {
+    devShells = devkit.lib.eachSystem devkit.lib.linux (pkgs: {
       default = pkgs.mkShell {
         # the plain ffmpeg, so entering the shell doesn't build the static one
         inputsFrom = [(pkgs.callPackage ./package.nix {rustPlatform = rustPlatform pkgs;})];
         packages = [
-          (ci.lib.toolchain pkgs ./rust-toolchain.toml)
+          (devkit.lib.toolchain pkgs ./rust-toolchain.toml)
           pkgs.just
           pkgs.samply
           pkgs.hyperfine
@@ -78,7 +78,7 @@
         ];
 
         env =
-          ci.lib.mingw pkgs
+          devkit.lib.mingw pkgs
           // {
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
               with pkgs; [
@@ -97,6 +97,6 @@
       };
     });
 
-    formatter = ci.formatter;
+    formatter = devkit.formatter;
   };
 }
